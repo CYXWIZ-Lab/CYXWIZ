@@ -248,6 +248,7 @@ set(ENGINE_SOURCES
     src/core/image_gallery_presentation.cpp
     src/core/sample_gallery_presentation.cpp
     src/core/sample_parts.cpp
+    src/core/graph_sounds.cpp
     src/core/recipe_presentation.cpp
     src/core/leave_out.cpp
     src/core/image_recipe_presentation.cpp

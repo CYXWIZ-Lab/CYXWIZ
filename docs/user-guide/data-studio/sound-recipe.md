@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: data-studio
-last_reviewed: 2026-12-31
+last_reviewed: 2027-01-02
 related:
   - explore-recordings.md
   - profile.md
@@ -25,6 +25,13 @@ changes on the canvas, and the other way round.
 Open a graph with a [set of recordings](explore-recordings.md) and select
 **Prepare**. `examples/cyxgraph/audio/test_15_sound_recipe.cyxgraph` has a
 recipe to try.
+
+A table with a [column of recordings](explore-recordings.md#the-recordings-of-a-table)
+has steps of its own as well: **Table steps** and **Recordings of** *column*, at
+the top of the page, show the one or the other. The second shows the steps behind
+the column's pin of the Data Loader. Two things differ there: an **Audio
+Augmentation** has no place, and a filter is a table step, on the table's own
+columns.
 
 ## The three groups
 

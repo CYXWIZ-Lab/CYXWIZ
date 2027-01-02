@@ -37,6 +37,7 @@ struct GraphFeatures {
     bool normalize = false;      // a Normalize node scales them
     std::string statistics;      // its own: none, same, per_clip, per_bin
     bool can_set = false;        // its settings can be written from here
+    bool parts_known = true;     // false: steps before the Data Split say which rows are in Train
     bool operator==(const GraphFeatures&) const = default;
 };
 

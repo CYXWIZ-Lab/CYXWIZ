@@ -39,6 +39,8 @@ public:
 private:
     void Refresh();
     std::string GraphKey() const;
+    // Of a table, the one that names the recordings; empty: a set, or no index yet.
+    std::string Column() const { return input_.index ? input_.index->column : std::string(); }
     void ListSets();  // the prepared sets, on a task
     void Measure();   // makes the set when there is none, then its statistics, on a task
     void Rebuild() { view_ = sound_profile::Build(input_); }

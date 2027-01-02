@@ -3,15 +3,22 @@
 // (sound_profile_presentation.h); the statistics of the graph's features on
 // the training recordings and the prepared sets in cache/audio
 // (sound_feature_stats.h). The last part is the 400 recordings of
-// examples/datasets/spoken_digits.
+// examples/datasets/spoken_digits. And what a graph makes of the recordings that
+// a column of a table names (graph_sounds.h): the steps behind its pin, and the
+// part of the split that each is in.
 
 #include "audio_file_test_util.h"
+#include "data_column_test_util.h"
 #include "oracle/oracle_test.h"
 
+#include "../src/core/arrow_dataset.h"
 #include "../src/core/audio_manifest.h"
+#include "../src/core/data_types.h"
+#include "../src/core/graph_sounds.h"
 #include "../src/core/path_text.h"
 #include "../src/core/prepared_audio_reader.h"
 #include "../src/core/project_cache_dir.h"
+#include "../src/core/run_pins.h"
 #include "../src/core/sound_feature_stats.h"
 #include "../src/core/sound_index.h"
 #include "../src/core/sound_profile_presentation.h"
@@ -215,6 +222,106 @@ void TestBands(const fs::path& project) {
           "other features have values, not bands");
 }
 
+// What the graph makes of the recordings of a table's column, and the part each
+// is in: that of the rows that name it.
+void TestTable(const fs::path& project) {
+    std::printf("The recordings of a table\n");
+    using data_columns_test::TableOf, data_columns_test::Texts;
+    const std::string name = "talks";
+    const fs::path folder = project / "table";
+    // Twelve rows of six recordings, each in two rows of one speaker, and the
+    // last of them a copy of the first; then a name without a file.
+    std::vector<std::optional<std::string>> files, speakers, words;
+    for (int i = 0; i < 6; ++i)
+        WriteAudio(folder / ("t" + std::to_string(i) + ".wav"), cyxwiz::test::kWav, 8000, Tone(4000, 200.0 + 60.0 * (i % 5), 8000, 0.1 + 0.1 * (i % 5)));
+    for (int row = 0; row < 13; ++row) {
+        files.push_back(row == 12 ? "gone.wav" : "t" + std::to_string(row % 6) + ".wav");
+        speakers.push_back("s" + std::to_string(row == 12 ? 0 : row % 6));
+        words.push_back("word " + std::to_string(row));
+    }
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    registry.RegisterArrowTable(TableOf({{"take", Texts(files)}, {"speaker", Texts(speakers)}, {"word", Texts(words)}}), name);
+    const auto table = registry.GetArrowDataset(name)->GetArrowTable();
+    const auto index = cyxwiz::BuildSoundIndex({table, "take", cyxwiz::PathText(folder)});
+
+    cyxwiz::TrainingConfiguration config;
+    config.dataset_name = config.loader_pins.set_name = name;
+    config.train_ratio = 0.5f;
+    config.val_ratio = config.test_ratio = 0.25f;
+    config.stratified = false;
+    cyxwiz::DataPin heard;
+    heard.name = "heard";
+    heard.type = cyxwiz::kSoundType;
+    heard.columns = {"take"};
+    config.loader_pins.pins = {heard};
+    config.loader_pins.sounds["heard"].features = Mel(12);
+    config.preprocessing.has_normalization = true;
+    config.preprocessing.norm_part = "other";
+
+    const auto sounds = cyxwiz::SoundsOfGraph(config, name, "take");
+    Check(sounds.features == &config.loader_pins.sounds["heard"].features && sounds.pin == "heard" && !sounds.scaled,
+          "the steps are those behind the pin that reads the column; a Normalize of another pin does not scale them");
+    config.preprocessing.norm_part = "heard";
+    Check(cyxwiz::SoundsOfGraph(config, name, "take").scaled, "its own does");
+    Check(!cyxwiz::SoundsOfGraph(config, name, "other").features && !cyxwiz::SoundsOfGraph(config, "another", "take").features &&
+              !cyxwiz::SoundsOfGraph(config, name, "").features && cyxwiz::SoundPartsKey(config, name, "other").empty(),
+          "a column that no pin reads, or of another table, is not read");
+    Check(cyxwiz::SoundColumnToShow(config, "take") == "take" && cyxwiz::SoundColumnToShow(config, "unread") == "take" &&
+              cyxwiz::SoundColumnToShow({}, "take").empty(),
+          "the steps shown are those of a column that is read");
+
+    // One row at a time: a recording can be in rows of two parts.
+    const auto expect = [&](const std::string& what) {
+        const auto of_row = cyxwiz::RunRowParts(config, table, {});
+        const auto parts = cyxwiz::PartsOfSounds(config, name, *index);
+        if (!parts) return Check(false, what + ": the parts are known");
+        std::string wrong;
+        std::vector<size_t> train;
+        for (size_t i = 0; i < 6; ++i) {
+            const int first = of_row[i], second = of_row[i + 6];
+            const std::string wanted = first == second ? std::vector<std::string>{"train", "validation", "test"}[static_cast<size_t>(first)] : "several parts";
+            const int32_t is = parts->of_row[i];
+            if (is < 0 || parts->values[static_cast<size_t>(is)] != wanted) wrong += " t" + std::to_string(i) + " not " + wanted;
+            if (first == 0 || second == 0) train.push_back(i);
+        }
+        Check(wrong.empty() && parts->of_row.size() == 7 && parts->of_row[6] == -1, what + ": the parts are the run's, and a missing file is in none" + wrong);
+        Check(cyxwiz::TrainSoundsOfTable(config, name, *index) == train, what + ": and those of its Train rows are measured");
+    };
+    const std::string free = cyxwiz::SoundPartsKey(config, name, "take");
+    expect("rows drawn freely");
+    config.dataset_roles.policy.group_column = "speaker";
+    Check(cyxwiz::SoundPartsKey(config, name, "take") != free, "a column kept together changes the parts");
+    expect("speakers kept together");
+    const auto grouped = cyxwiz::PartsOfSounds(config, name, *index);
+    Check(grouped && grouped->values.size() == 3, "no recording is in two parts then");
+
+    // What Measure says: on the run's Train rows, without the file that is not there.
+    const auto& entry = *index->recordings;
+    const auto train = cyxwiz::TrainSoundsOfTable(config, name, *index);
+    const auto stats = cyxwiz::MeasureFeaturesOn(entry, Mel(12), [&] { return cyxwiz::TrainSoundsOfTable(config, name, *index); }, {}, [] { return false; });
+    Check(stats.error.empty() && stats.mean.size() == 12 && stats.measured_on == train.size() && stats.usable == 6,
+          "measured on the recordings of the Train rows: " + std::to_string(stats.measured_on) + " " + stats.error);
+    config.dataset_roles.policy.group_column = "nobody";
+    Check(!cyxwiz::PartsOfSounds(config, name, *index), "a split that cannot be made gives no parts");
+    const auto refused = cyxwiz::MeasureFeaturesOn(entry, Mel(12), [&] { return cyxwiz::TrainSoundsOfTable(config, name, *index); }, {}, [] { return false; });
+    Check(Has(refused.error, "'nobody'") && refused.mean.empty(), "and Measure says why: " + refused.error);
+    config.dataset_roles.policy.group_column.clear();
+
+    config.training_data_needs_pipeline_run = true;
+    Check(!cyxwiz::PartsOfSounds(config, name, *index) && cyxwiz::SoundPartsKey(config, name, "take") != free,
+          "rows made by steps before the Data Split are in no part yet");
+    sp::Input in;
+    in.index = index;
+    in.sample_rate = 8000;
+    in.sets_listed = true;
+    in.features = {true, "Mel Spectrogram", 12, true, 60.0, 4000.0, true, "same", true, false};
+    const sp::View view = sp::Build(in);
+    Check(!view.can_measure && Has(view.measure_reason, "before the Data Split") && view.can_use, "so they are not measured here: " + view.measure_reason);
+    const sp::Finding* copy = FindingOf(view, "copy");
+    Check(copy && copy->count == 1 && !copy->fix, "a copy is found, and no step behind the pin leaves it out");
+    registry.UnloadDataset(name);
+}
+
 void TestSpokenDigits() {
     std::printf("examples/datasets/spoken_digits\n");
     const fs::path folder = fs::path(__FILE__).parent_path().parent_path().parent_path() / "examples/datasets/spoken_digits";
@@ -273,6 +380,7 @@ int main() {
         TestHistogram();
         TestSmallSets(project);
         TestBands(project);
+        TestTable(project);
         TestSpokenDigits();
     } catch (const std::exception& e) {
         Check(false, std::string("unexpected: ") + e.what());

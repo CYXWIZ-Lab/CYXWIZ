@@ -6,10 +6,9 @@
 #include "../ui_widgets.h"
 #include "../../core/async_task_manager.h"
 #include "../../core/audio_manifest.h"
-#include "../../core/data_registry.h"
+#include "../../core/graph_sounds.h"
 #include "../../core/live_graph_compile.h"
 #include "../../core/media_row_filter.h"
-#include "../../core/sample_parts.h"
 #include "../../core/sound_index_service.h"
 
 #include <cyxwiz/device.h>
@@ -49,7 +48,7 @@ SoundGalleryView::~SoundGalleryView() {
     if (heard_task_) AsyncTaskManager::Instance().Cancel(heard_task_);
 }
 
-bool SoundGalleryView::Shows(const std::string& dataset) const { return DataRegistry::Instance().IsAudioDataset(dataset); }
+bool SoundGalleryView::Shows(const std::string& dataset) const { return HasRecordings(dataset); }
 
 void SoundGalleryView::SetDataset(const std::string& dataset) {
     if (dataset == dataset_) return;
@@ -65,7 +64,7 @@ uint64_t SoundGalleryView::Refresh() {
     auto index = GetSoundIndex(dataset_);
     // While the graph compiles, the parts stay as they were.
     const TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
-    std::string key = config ? PartsKey(*config, dataset_) : parts_key_;
+    std::string key = config ? SoundPartsKey(*config, dataset_, index ? index->column : std::string()) : parts_key_;
     // Which recordings are left out is a compile's: no key of its own.
     if (config && !key.empty() && !config->excluded_files.empty())
         key += "|left out in " + std::to_string(live_compile_->ResultSerial());
@@ -82,29 +81,14 @@ uint64_t SoundGalleryView::Refresh() {
     ++generation_;
     recordings_.reset();
     if (!index_) return generation_;
-    std::optional<samples::Category> parts;
     left_out_.clear();
-    if (config && GraphReads()) {
-        const AudioManifest& manifest = *index_->manifest;
-        std::vector<size_t> usable = manifest.UsableRows();
-        if (dataset_ == config->dataset_name && !config->excluded_files.empty()) {
-            const std::unordered_set<std::string> files(config->excluded_files.begin(), config->excluded_files.end());
-            std::erase_if(usable, [&](size_t row) {
-                const bool out = files.contains(manifest.rows[row].path);
-                if (out) left_out_.insert(row);
-                return out;
-            });
-        }
-        parts = PartsOfSamples(*config, dataset_, usable, manifest.Labels(), manifest.Groups());
-    }
-    recordings_ = std::make_unique<sg::Recordings>(index_, std::move(parts));
+    recordings_ = std::make_unique<sg::Recordings>(index_, config ? PartsOfSounds(*config, dataset_, *index_, &left_out_) : std::nullopt);
     return generation_;
 }
 
 void SoundGalleryView::RenderWaiting() {
-    RenderIndexWaiting("recordings", GetSoundIndexStatus(dataset_), [this] {
-        if (const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(dataset_)) BuildSoundIndexInBackground(dataset_, *entry);
-    }, [this] { StopSoundIndex(dataset_); });
+    RenderIndexWaiting("recordings", GetSoundIndexStatus(dataset_), [this] { BuildSoundIndexAgain(dataset_); },
+                       [this] { StopSoundIndex(dataset_); });
 }
 
 void SoundGalleryView::Leave() {
@@ -162,11 +146,12 @@ void SoundGalleryView::Show(size_t row) {
 void SoundGalleryView::ReadHeard(size_t row) {
     if (!GraphReads()) return;
     const TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
-    if (!config) return;
+    const AudioPreprocessingConfig* features = config ? SoundsOfGraph(*config, dataset_, index_->column).features : nullptr;
+    if (!features) return;
     const bool left_out = left_out_.contains(row);
-    const std::string key = std::to_string(row) + (left_out ? "|left out|" : "|") + HeardClipKey(config->audio_preprocessing);
+    const std::string key = std::to_string(row) + (left_out ? "|left out|" : "|") + HeardClipKey(*features);
     if (key == heard_key_) return;
-    auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(dataset_);
+    auto entry = RecordingsOf(dataset_);
     if (!entry || entry->manifest != index_->manifest) return;  // loaded again: the index follows
     if (left_out) *entry = WithoutExcludedFiles(std::move(*entry), dataset_, *config);  // and says so
     heard_key_ = key;
@@ -177,7 +162,7 @@ void SoundGalleryView::ReadHeard(size_t row) {
     made->sound.error = "What the model hears was not computed.";
     heard_task_ = AsyncTaskManager::Instance().RunAsync(
         "What the model hears",
-        [entry = *entry, features = config->audio_preprocessing, row, made](LambdaTask&) {
+        [entry = *entry, features = *features, row, made](LambdaTask&) {
             Device::ActivateProcessDeviceOnThisThread();
             *made = HearClip(entry, features, row);
         },

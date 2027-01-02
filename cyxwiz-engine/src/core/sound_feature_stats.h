@@ -31,6 +31,11 @@ struct SoundFeatureStats {
 SoundFeatureStats MeasureSoundFeatures(const DataRegistry::AudioDatasetEntry& entry, const AudioPreprocessingConfig& features,
                                        const SampleSplitSettings& split, const std::function<void()>& measuring,
                                        const std::function<bool()>& stopped);
+// The same on the recordings that `train` gives, by their place in the manifest.
+// What it throws is the error.
+SoundFeatureStats MeasureFeaturesOn(const DataRegistry::AudioDatasetEntry& entry, const AudioPreprocessingConfig& features,
+                                    const std::function<std::vector<size_t>()>& train, const std::function<void()>& measuring,
+                                    const std::function<bool()>& stopped);
 
 // The key of the set a run with these features trains from, on the calling
 // thread's device.

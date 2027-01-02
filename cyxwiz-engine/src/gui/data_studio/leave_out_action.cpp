@@ -10,6 +10,7 @@
 #include "../../core/media_row_filter_index.h"
 #include "../../core/path_text.h"
 #include "../../core/recipe_presentation.h"
+#include "../../core/sound_index_service.h"
 
 #include <imgui.h>
 
@@ -24,6 +25,8 @@ void LeaveOutAction::Read(const std::string& dataset) {
     const auto* live = editor_ ? editor_->GetLiveCompile() : nullptr;
     const TrainingConfiguration* config = live ? live->Config() : nullptr;
     if (!editor_) blocker_ = "No graph is open";
+    else if (const std::string column = SoundColumnOf(dataset); !column.empty())
+        blocker_ = "They are named in a table: a Row Filter on its columns leaves the rows out, in Prepare";
     else if (!config || config->dataset_name != dataset) blocker_ = "The open graph does not train on this set";
     if (!blocker_.empty()) return;
     input_id_ = config->data_source_node_id;

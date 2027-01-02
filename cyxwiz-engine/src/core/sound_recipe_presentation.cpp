@@ -110,12 +110,13 @@ SoundSteps::SoundSteps(const Input& in) {
     const auto& nodes = *in.nodes;
     const auto& links = *in.links;
     const TrainingConfiguration* config = in.config;
-    behind_a_pin_ = config && !config->loader_pins.sounds.empty();
+    const cyxwiz::SoundSteps* const of_pin = config ? config->loader_pins.SoundsOf(in.pin) : nullptr;
+    behind_a_pin_ = of_pin != nullptr;
     if (!config || (!behind_a_pin_ && config->preprocessing_domain != PreprocessingDomain::Audio)) {
         reason_ = "The graph is compiling; its steps show here once it has.";
         return;
     }
-    const AudioPreprocessingConfig& audio = config->audio_preprocessing;
+    const AudioPreprocessingConfig& audio = of_pin ? of_pin->features : config->audio_preprocessing;
     const auto add = [this](const gui::MLNode& node, std::string what, Group group) -> Row& {
         Row row;
         row.node_id = node.id;
@@ -128,7 +129,7 @@ SoundSteps::SoundSteps(const Input& in) {
     };
 
     // What feeds the first of them, or the features when there are none.
-    const auto steps = RecordingStepNodes(nodes, links);
+    const auto steps = RecordingStepNodes(nodes, links, of_pin);
     const gui::MLNode* feature = audio.has_feature_node ? NodeOf(nodes, audio.feature_node_id) : nullptr;
     const gui::MLNode* augment = nullptr;
     for (const auto& node : nodes)
@@ -144,7 +145,7 @@ SoundSteps::SoundSteps(const Input& in) {
         // With their text beside them they can leave by another pin than the first.
         if (source)
             for (const auto& pin : source->outputs)
-                if (source_pin_ < 0 && gui::SavedPinType(*source, pin.id) == kSoundType) source_pin_ = pin.id;
+                if (source_pin_ < 0 && (of_pin ? pin.name == in.pin : gui::SavedPinType(*source, pin.id) == kSoundType)) source_pin_ = pin.id;
     }
     source_ = source ? source->id : -1;
 
@@ -174,8 +175,16 @@ SoundSteps::SoundSteps(const Input& in) {
         row.drop = recipe::Drop::Before;
     };
     if (!batch_features_) add_feature(Group::Once);
+    // A Pitch of another pin's recordings is a step of theirs.
+    const auto reads_these = [&](const gui::MLNode& node) {
+        return std::any_of(links.begin(), links.end(), [&](const gui::NodeLink& link) {
+            return link.to_node == node.id && !node.inputs.empty() && link.to_pin == node.inputs.front().id &&
+                   ((link.from_node == source_ && link.from_pin == source_pin_) ||
+                    std::any_of(steps.begin(), steps.end(), [&](const gui::MLNode* step) { return step->id == link.from_node; }));
+        });
+    };
     for (const auto& node : nodes)
-        if (node.type == NodeType::Pitch && Before(node, nodes, links) && audio.pitch)
+        if (node.type == NodeType::Pitch && audio.pitch && (of_pin ? reads_these(node) : Before(node, nodes, links) != nullptr))
             add(node, "The pitch of every frame, for the training targets", Group::Once).drop = recipe::Drop::Before;
     if (augment) {
         Row& row = add(*augment, AudioAugmentationSummary(audio.augmentation), Group::PerBatch);
@@ -185,7 +194,7 @@ SoundSteps::SoundSteps(const Input& in) {
         row.drop = recipe::Drop::Before;
     }
     if (batch_features_) add_feature(Group::Last);
-    if (config->preprocessing.has_normalization)
+    if (config->preprocessing.has_normalization && (!of_pin || config->preprocessing.norm_part == in.pin))
         if (const gui::MLNode* norm = NodeOf(nodes, config->preprocessing.norm_node_id))
             add(*norm, NormalizeWords(config->preprocessing, feature != nullptr), Group::Last).drop = recipe::Drop::Before;
 
@@ -265,6 +274,7 @@ std::vector<Addition> SoundSteps::Additions(Group group) const {
 }
 
 std::vector<Addition> SoundSteps::Filters() const {
+    if (behind_a_pin_) return {};  // the rows of a table are left out by its own columns, among its steps
     const auto filter = [](const char* label, const char* tip, const std::string& condition, bool dialog = false) {
         Addition step;
         step.label = label;
@@ -299,11 +309,12 @@ bool IsSoundGraph(const std::vector<gui::MLNode>& nodes, const TrainingConfigura
 
 std::shared_ptr<const recipe::Steps> StepsOf(const Input& in) { return std::make_shared<SoundSteps>(in); }
 
-std::vector<const gui::MLNode*> RecordingStepNodes(const std::vector<gui::MLNode>& nodes,
-                                                   const std::vector<gui::NodeLink>& links) {
+std::vector<const gui::MLNode*> RecordingStepNodes(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                                                   const cyxwiz::SoundSteps* of_pin) {
     std::vector<const gui::MLNode*> steps;
     for (const auto& node : nodes) {
         if (!IsRecordingStepNode(node.type)) continue;
+        if (of_pin && std::find(of_pin->node_ids.begin(), of_pin->node_ids.end(), node.id) == of_pin->node_ids.end()) continue;
         const gui::MLNode* before = Before(node, nodes, links);
         if (!before || IsRecordingStepNode(before->type)) continue;
         // The first of a chain, then those that read what it leaves.
@@ -335,13 +346,12 @@ AudioPreprocessingConfig ThroughStep(const AudioPreprocessingConfig& config, con
 }
 
 recipe::Proposal ProposalFor(const std::string& check, size_t count, const recipe::Recipe& recipe,
-                             const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+                             const std::vector<gui::MLNode>& nodes) {
     recipe::Proposal proposal;
     const std::string many = CountText(count) + (count == 1 ? " recording " : " recordings ");
-    const auto steps = RecordingStepNodes(nodes, links);
     const auto step_of = [&](NodeType type, const char* says) {
-        for (const gui::MLNode* step : steps)
-            if (step->type == type) {
+        for (const Row& row : recipe.Rows())
+            if (const gui::MLNode* step = NodeOf(nodes, row.node_id); step && step->type == type) {
                 proposal.present = step->id;
                 proposal.present_text = "'" + step->name + "' " + says;
             }

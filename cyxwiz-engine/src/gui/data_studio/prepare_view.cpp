@@ -3,6 +3,7 @@
 #include "../../core/arrow_dataset.h"
 #include "../../core/data_registry.h"
 #include "../../core/guided_sql.h"
+#include "../../core/live_graph_compile.h"
 #include "../../core/node_metadata_registry.h"
 #include "../../core/sql_step_presentation.h"
 #include "../../core/sql_preview_worker.h"
@@ -116,8 +117,9 @@ PrepareView::~PrepareView() = default;
 void PrepareView::SetPlayer(AudioPlayer* player) { sounds_->SetPlayer(player); }
 
 void PrepareView::ProposeFor(const std::string& check, size_t count) {
+    show_sounds_ = true;  // of a table graph; another has no other page
     recipe_view_.Proposes([this, check, count](const recipe::Recipe& recipe) {
-        return sound_recipe::ProposalFor(check, count, recipe, editor_->GetNodes(), editor_->GetLinks());
+        return sound_recipe::ProposalFor(check, count, recipe, editor_->GetNodes());
     });
 }
 
@@ -133,6 +135,7 @@ void PrepareView::SetGraph(::gui::NodeEditor* editor, const studio::GraphSnapsho
         // IDs can be reused by a different project. Never offer to save the
         // previous query into the new graph or show its results here.
         graph_generation_ = generation;
+        show_sounds_ = false;
         recipe_ = selected_ = loaded_ = -1;
         pick_after_ = -2;
         message_.clear();
@@ -490,6 +493,21 @@ void PrepareView::Render() {
         return;
     }
     if (editor_->GraphGeneration() != graph_generation_) return;  // wait for the next panel refresh
+    // A table whose column names recordings has steps of its own, and those on
+    // the recordings behind the Data Loader's pin.
+    const auto* live = editor_->GetLiveCompile();
+    const std::string column = live && live->Config() ? sounds_->TableColumn(*live->Config()) : std::string();
+    if (!column.empty()) {
+        const std::string recordings = "Recordings of '" + column + "'";
+        const char* const of[] = {"Table steps", recordings.c_str()};
+        int shown = show_sounds_;
+        if (ui::SegmentedControl("##prepare_of", of, 2, &shown)) {
+            show_sounds_ = shown == 1;
+            recipe_view_.Leave();
+        }
+        ImGui::Spacing();
+    }
+    sounds_->ShowTable(show_sounds_);
     // A graph of pictures or recordings prepares those: its recipe, not table steps.
     if (recipe_view_.Shows(editor_)) {
         recipe_view_.show_on_canvas = show_on_canvas;

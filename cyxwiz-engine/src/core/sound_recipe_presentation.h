@@ -18,6 +18,7 @@
 
 namespace cyxwiz {
 struct SoundIndex;
+struct SoundSteps;
 }
 
 namespace cyxwiz::sound_recipe {
@@ -27,19 +28,23 @@ struct Input {
     const std::vector<gui::MLNode>* nodes = nullptr;
     const std::vector<gui::NodeLink>* links = nullptr;
     std::string dataset;
+    // The Data Loader's pin that gives the recordings of a table's column: the
+    // steps are those behind it. Empty: the graph trains on a set of recordings.
+    std::string pin;
     // What the graph's Voice Activity left, once a set was prepared with it.
     std::optional<PreparedAudioActivity> activity;
 };
 
 // Whether the graph's recipe is one of recordings: a Data Input of recordings
-// feeds its training.
+// feeds its training. Not a table's, which has steps of its own besides.
 bool IsSoundGraph(const std::vector<gui::MLNode>& nodes, const TrainingConfiguration* config);
 
 std::shared_ptr<const recipe::Steps> StepsOf(const Input& in);
 
-// The graph's Voice Activity and Even Out the Level, in the order they run.
-std::vector<const gui::MLNode*> RecordingStepNodes(const std::vector<gui::MLNode>& nodes,
-                                                   const std::vector<gui::NodeLink>& links);
+// The graph's Voice Activity and Even Out the Level, in the order they run;
+// `of_pin`: those behind one pin of the Data Loader alone.
+std::vector<const gui::MLNode*> RecordingStepNodes(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                                                   const cyxwiz::SoundSteps* of_pin = nullptr);
 
 // `config` with the steps on whole recordings up to and including node
 // `node_id` alone: what that step makes of a recording.
@@ -49,7 +54,7 @@ AudioPreprocessingConfig ThroughStep(const AudioPreprocessingConfig& config, con
 // What "Fix in Prepare" proposes for a finding (a key of SoundChecks()), with
 // `count` recordings found. No additions and nothing present: no step helps.
 recipe::Proposal ProposalFor(const std::string& check, size_t count, const recipe::Recipe& recipe,
-                             const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+                             const std::vector<gui::MLNode>& nodes);
 
 // The recordings worth hearing the steps on: the quietest one and the one with
 // the most silence, where they are quiet or long enough to be found, then the

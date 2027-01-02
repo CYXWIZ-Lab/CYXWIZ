@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-12-31
+last_reviewed: 2027-01-02
 related:
   - explore.md
   - validate.md
@@ -134,7 +134,9 @@ Properties (they need to be its last operation that is on). The
 A graph whose images go through a **Resize**, or that reads recordings, shows
 its **Recipe** in Prepare instead of the table steps: each step on a sample, as
 a picture or a sound. See [Prepare images with the recipe](image-recipe.md) and
-[Prepare recordings with a recipe](sound-recipe.md).
+[Prepare recordings with a recipe](sound-recipe.md). A table with a Sound column
+on the Data Loader has both: **Table steps** and **Recordings of** *column*, at the
+top of the page.
 
 Changed in 1.0.8: the scale, power and log step view, and the recipes for
 images and recordings.
