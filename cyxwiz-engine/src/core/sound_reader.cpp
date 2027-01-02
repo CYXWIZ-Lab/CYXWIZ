@@ -120,6 +120,11 @@ std::shared_ptr<const ColumnSounds> AmongThose(const ColumnSounds& known, const 
     return sounds;
 }
 
+bool SameSounds(const std::shared_ptr<const ColumnSounds>& a, const std::shared_ptr<const ColumnSounds>& b) {
+    if (!a || !b || a->of_row != b->of_row || !a->entry.manifest != !b->entry.manifest) return false;
+    return !a->entry.manifest || a->entry.manifest->fingerprint == b->entry.manifest->fingerprint;
+}
+
 // The last few columns whose sounds were asked for. The lock is held to look at
 // the list, never while files are: who needs sounds that another caller is
 // reading waits for that caller, and who may not wait does not.
@@ -151,6 +156,7 @@ public:
     std::shared_ptr<const ColumnSounds> Get(const std::shared_ptr<arrow::ChunkedArray>& column, const std::string& folder, int rate,
                                             const AudioManifestProgress& progress, bool look_again) {
         std::shared_ptr<const ColumnSounds> before;
+        std::string problem_before;
         std::unique_lock<std::mutex> lock(mutex_);
         for (auto one = Find(column, folder, rate); one != kept_.end(); one = Find(column, folder, rate)) {
             if (const std::shared_ptr<Reading> reading = one->reading) {  // by another caller
@@ -166,6 +172,7 @@ public:
                 return sounds;
             }
             before = sounds;
+            problem_before = one->problem;
             if (sounds) {
                 lock.unlock();
                 // A file that was not there may be now.
@@ -209,7 +216,9 @@ public:
         CountFilesRead();
         lock.unlock();
         done_.notify_all();
-        if (!stopped) ColumnCheckSourcesChanged();  // how long they are is known: the graph on the canvas compiles again
+        // How long they are is known: the graph on the canvas compiles again.
+        // Not when looking again found what was known: see a batch looks each time.
+        if (!stopped && (failed ? problem_before.empty() || problem != problem_before : !SameSounds(before, sounds))) ColumnCheckSourcesChanged();
         if (failed) std::rethrow_exception(failed);
         return sounds;
     }

@@ -119,6 +119,7 @@ private:
     // See a batch: the reader, what it was opened for, and the batch as drawn.
     struct BatchDrawn;
     cyxwiz::batch_view::BatchPreview preview_;
+    std::string BatchesOf() const;  // the graph, its data and its settings
     std::string preview_key_;
     std::optional<bool> preview_similar_;  // chosen here, to compare; empty: as the setting is
     std::shared_ptr<BatchDrawn> drawn_;

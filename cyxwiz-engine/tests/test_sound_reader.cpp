@@ -14,6 +14,7 @@
 
 #include "core/audio_dataset_batcher.h"
 #include "core/missing_values.h"
+#include "core/normalize_from_training.h"
 #include "core/path_text.h"
 #include "core/pins_batcher.h"
 #include "core/prepared_audio_set.h"
@@ -468,7 +469,10 @@ void TestNotReadYet() {
     Check(PinFormatsOf(run, TableOf({{"file", Texts({"r1.wav", "r3.wav"})}}), "")->unread.size() == 1, "one more file is not");
 
     // Several that look again at once: a file that is not there makes each of them read.
+    // What they find is what was known, so the graph is not compiled again for it.
     std::atomic<int> alike{0};
+    (void)SoundsOfColumn(table->column(0), PathText(folder), 0, {}, true);
+    const uint64_t known = ColumnCheckSourcesGeneration();
     std::vector<std::thread> lookers;
     for (int i = 0; i < 4; ++i)
         lookers.emplace_back([&] {
@@ -481,6 +485,7 @@ void TestNotReadYet() {
         });
     for (std::thread& looker : lookers) looker.join();
     Check(alike == 100, "several that look again at once find the same: " + std::to_string(alike));
+    Check(ColumnCheckSourcesGeneration() == known, "looking again and finding the same is no news for Compile");
 
     // What could not be read is said again, not read again.
     const auto fits_two = TableOf({{"file", Texts({"r0"})}});

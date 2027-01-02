@@ -3,6 +3,8 @@
 // screen, applied or not.
 
 #include "../core/batch_preview_source.h"
+#include "../core/dataset_catalog.h"
+#include "../core/graph_fingerprint.h"
 #include "../core/live_graph_compile.h"
 #include "../core/path_text.h"
 #include "../core/project_manager.h"
@@ -72,6 +74,18 @@ void DataLoaderDialog::OpenBatch(size_t number) {
     preview_.Open([request = std::move(request)]() mutable { return cyxwiz::MakeBatchPreviewSource(std::move(request)); }, number);
 }
 
+std::string DataLoaderDialog::BatchesOf() const {
+    if (!node_editor_) return {};
+    const auto& nodes = node_editor_->GetNodes();
+    std::string of = std::to_string(cyxwiz::EditorGraphHash(nodes, node_editor_->GetLinks(), node_editor_->GetSubgraphs()));
+    for (const MLNode& node : nodes)
+        if (const auto set = node.parameters.find("dataset_name"); node.type == NodeType::DataInput && set != node.parameters.end())
+            if (const auto entry = cyxwiz::DatasetCatalog::Instance().Resolve(set->second)) of += "\n" + std::to_string(entry->generation);
+    for (const auto& [key, value] : settings_.Values())
+        if (key != keys::kSimilarLengths) of += "\n" + key + "=" + value;
+    return of;
+}
+
 void DataLoaderDialog::RenderBatch() {
     const auto& t = ui::CurrentTokens();
     const auto say = [](const ImVec4& colour, const std::string& text) {
@@ -83,13 +97,22 @@ void DataLoaderDialog::RenderBatch() {
     const bool similar_set = settings_.On(keys::kSimilarLengths);
     const bool similar = preview_similar_.value_or(similar_set);
 
-    if (!live || !live->CleanConfig()) {
+    // Another graph, other data or other settings: other batches. The choice
+    // between the two orders is not part of `of`: what was measured for each stays.
+    const std::string of = BatchesOf();
+    const std::string key = of + (similar ? "\nsimilar" : "\nas they come");
+    // In Data Pipeline mode only a graph that can train is compiled.
+    const bool no_model = node_editor_ && node_editor_->GetExecutionMode() == ExecutionMode::DuckDBPipeline && !node_editor_->IsGraphValid();
+    // Preparing a batch can tell Compile something new of the same graph (a
+    // step's table, how long the sounds are): its batches stay meanwhile.
+    const bool compiled_again = live && !live->UpToDate() && preview_.IsOpen() && key == preview_key_;
+
+    if (no_model || !live || (!live->CleanConfig() && !compiled_again)) {
         // Nothing to read the batches of: what is missing, in the order it is put right.
         preview_.Close();
         preview_key_.clear();
         if (!Facts().linked || !Facts().loaded) return say(t.warning, pins_view_.note);
-        if (node_editor_ && node_editor_->GetExecutionMode() == ExecutionMode::DuckDBPipeline && !node_editor_->IsGraphValid())
-            return say(t.warning, "A batch is read as training reads it, so the graph needs a model and a loss first.");
+        if (no_model) return say(t.warning, "A batch is read as training reads it, so the graph needs a model and a loss first.");
         if (!live || !live->UpToDate()) return say(t.running, "Compiling the graph...");
         std::string first;
         for (const auto& issue : live->Config()->issues)
@@ -98,12 +121,6 @@ void DataLoaderDialog::RenderBatch() {
         return say(t.warning, "A batch is read as training reads it, so the graph has to compile first. " + first);
     }
 
-    // Another graph or other settings: other batches. The choice between the two
-    // orders is not part of `of`: what was measured for each stays.
-    std::string of = std::to_string(live->GraphRevision());
-    for (const auto& [key, value] : settings_.Values())
-        if (key != keys::kSimilarLengths) of += "\n" + key + "=" + value;
-    const std::string key = of + (similar ? "\nsimilar" : "\nas they come");
     if (key != preview_key_) {
         if (preview_key_.compare(0, of.size(), of) != 0 || preview_key_.empty()) filler_[0] = filler_[1] = -1.0;
         preview_key_ = key;

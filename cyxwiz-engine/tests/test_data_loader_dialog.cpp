@@ -11,6 +11,7 @@
 #include "../src/core/data_loader_facts.h"
 #include "../src/core/data_parts.h"
 #include "../src/core/live_graph_compile.h"
+#include "../src/core/normalize_from_training.h"
 #include "../src/core/path_text.h"
 #include "../src/gui/data_loader_dialog.h"
 #include "../src/gui/node_editor.h"
@@ -249,7 +250,7 @@ void TestApply(const Graph& graph) {
     Check(s.Node()->parameters == expected && Has(s.Node()->description, "balanced=oversample"), "balancing starts with oversampling, as before");
 }
 
-void TestNotReady(const Graph& graph) {
+void TestSaysWhatIsMissing(const Graph& graph) {
     std::cout << "What it says when something is missing\n";
     Graph no_label = graph;
     for (gui::MLNode& node : no_label.nodes)
@@ -500,6 +501,21 @@ void TestBatch(const Graph& graph) {
     s.Node()->parameters["batch_size"] = "16";
     Check(s.Until([&] { return Has(s.text, "Batch 1 of 1, training, 16 rows"); }) && Has(s.text, "The first 8 rows of 16"),
           "another batch size, another batch");
+
+    // A batch's own preparation can tell Compile something new of the graph.
+    cyxwiz::ColumnCheckSourcesChanged();
+    bool stayed = true, again = false;
+    s.Until([&] {
+        again = again || !s.editor.GetLiveCompile()->UpToDate();
+        stayed = stayed && Has(s.text, "Batch 1 of 1, training, 16 rows") && !Has(s.text, "Reading...");
+        return again && s.editor.GetLiveCompile()->UpToDate();
+    });
+    s.Frame();
+    Check(again && stayed && Has(s.text, "Batch 1 of 1, training, 16 rows"), "the batch stays while the same graph compiles again");
+
+    s.editor.SetExecutionMode(gui::ExecutionMode::DuckDBPipeline);
+    s.Frame();
+    Check(Has(s.text, "Batch 1 of 1, training, 16 rows"), "and in Data Pipeline mode");
 }
 
 void TestNotReady() {
@@ -593,7 +609,7 @@ int main() {
         const Graph graph = TableGraph();
         TestTabs(graph);
         TestApply(graph);
-        TestNotReady(graph);
+        TestSaysWhatIsMissing(graph);
         TestPins(graph);
         TestPinsOfOtherData(graph);
         TestPinsInASubgraph(graph);
