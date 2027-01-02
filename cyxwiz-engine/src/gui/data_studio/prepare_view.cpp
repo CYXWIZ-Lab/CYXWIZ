@@ -153,7 +153,9 @@ void PrepareView::SetGraph(::gui::NodeEditor* editor, const studio::GraphSnapsho
         if (n.recipe && editor_) recipes_.push_back(n.id);
     for (int id : prepare_nodes) {
         const auto* node = NodeById(id);
-        if (node && !node->recipe && snapshot_.RecipeOf(id) < 0) loose_.push_back(id);
+        // A step on pictures or recordings belongs to their recipe; the pipeline cannot run it.
+        if (node && !node->recipe && snapshot_.RecipeOf(id) < 0 && !studio::IsImageStepType(node->type) && !studio::IsSoundStepType(node->type))
+            loose_.push_back(id);
     }
     if (recipe_ >= 0 && std::find(recipes_.begin(), recipes_.end(), recipe_) == recipes_.end()) recipe_ = -1;
     if (recipe_ < 0 && !recipes_.empty() && loose_.empty()) recipe_ = recipes_.front();
