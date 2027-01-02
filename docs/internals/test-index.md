@@ -685,7 +685,7 @@ its own program and exits with a non-zero code when a check fails.
 | Test | What it checks | ctest |
 | --- | --- | --- |
 | `test_async_task_cancellation` | Checks `core/async_task_manager.h` *(no description in the source yet)* | no |
-| `test_child_process` | RunHidden (core/child_process): the Python checks and venv creation start their programs with it, without a shell or a console window. | yes |
+| `test_child_process` | RunHidden (core/child_process): the Python checks start their programs with it, without a shell or a console window. | yes |
 | `test_clean_session` | The jobs of the window Clean a Recording. | yes |
 | `test_compare_session` | The jobs of the window Compare Voices, and what the voice model does for it. | yes |
 | `test_crash_heartbeat_atomic` | The crash heartbeat is replaced atomically, so a reader polling LoadLastRun while heartbeats are written never sees an empty or partial document. | no |
