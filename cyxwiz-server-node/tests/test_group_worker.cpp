@@ -9,18 +9,14 @@
 
 #include "group_worker.h"
 #include "fake_cloud_gateway.h"
+#include "group_worker_fixture.h"
 
 #include "core/debug_run_paths.h"
-#include "core/execution_device_preferences.h"
-#include "core/sha256_digest.h"
 #include "../../cyxwiz-engine/tests/causal_lm_token_window_fixture.h"
 #include "../../cyxwiz-engine/tests/pipeline_rows_fixture.h"
-#include "../../cyxwiz-engine/tests/route_qualification_test_fixture.h"
 
 #include <catch2/catch_test_macros.hpp>
-#include <cyxwiz/device.h>
 
-#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
@@ -43,27 +39,8 @@ namespace {
 
 namespace fs = std::filesystem;
 namespace wire = cyxwiz::protocol;
-
-std::string Sha256Of(const std::string& bytes) {
-    cyxwiz::Sha256Hasher hasher;
-    std::string digest, error;
-    hasher.Update(bytes, error);
-    hasher.Finish(digest, error);
-    return digest;
-}
-
-void SelectArrayFireCpu() {
-    const auto devices = cyxwiz::Device::GetAvailableDevices();
-    const auto cpu = std::find_if(devices.begin(), devices.end(), [](const cyxwiz::DeviceInfo& device) {
-        return device.type == cyxwiz::DeviceType::CPU;
-    });
-    REQUIRE(cpu != devices.end());
-    cyxwiz::test::InstallQualifiedRouteSnapshot(devices);
-    cyxwiz::ClearPendingExecutionDeviceSelection();
-    cyxwiz::SetPendingExecutionDeviceSelection(cyxwiz::DeviceType::CPU, cpu->device_id);
-    cyxwiz::ClearSessionExecutionPolicy();
-    cyxwiz::SetSessionExecutionPolicy(cyxwiz::ExecutionPolicy::Strict);
-}
+using cyxwiz::servernode::test::Options;
+using cyxwiz::servernode::test::Sha256Of;
 
 struct ReceivedUpdate {
     wire::UpdateHeader header;
@@ -335,6 +312,8 @@ public:
         pipeline->set_stages(2);
         pipeline->set_first_layer(first ? 0 : 2);
         pipeline->set_end_layer(first ? 2 : 5);
+        pipeline->add_cut_layers(2);
+        pipeline->set_pieces(1);
         pipeline->set_model_seed(other_job && joins > 1 ? 8 : 7);
         pipeline->set_rejoin_seconds(rejoin_seconds);
         auto* settings = response->mutable_settings();
@@ -448,20 +427,22 @@ private:
         return grpc::Status::OK;
     }
 
-    static bool ReadData(Stream& stream, uint64_t bytes, std::string& data) {
+    // `gradient`: a gradient's bytes, which have a field of their own
+    static bool ReadData(Stream& stream, uint64_t bytes, std::string& data, bool gradient = false) {
         wire::StageMessage piece;
         data.clear();
         while (data.size() < bytes) {
-            if (!stream.Read(&piece) || !piece.has_data()) return false;
-            data += piece.data();
+            if (!stream.Read(&piece) || (gradient ? !piece.has_gradient_data() : !piece.has_data())) return false;
+            data += gradient ? piece.gradient_data() : piece.data();
         }
         return data.size() == bytes;
     }
 
-    static void WriteData(Stream& stream, const std::string& bytes) {
+    static void WriteData(Stream& stream, const std::string& bytes, bool gradient = false) {
         for (size_t offset = 0; offset < bytes.size(); offset += 1000) {
             wire::StageMessage piece;
-            piece.set_data(bytes.substr(offset, 1000));
+            if (gradient) piece.set_gradient_data(bytes.substr(offset, 1000));
+            else piece.set_data(bytes.substr(offset, 1000));
             stream.Write(piece);
         }
     }
@@ -551,7 +532,7 @@ private:
             const wire::StageForward& forward = message.forward();
             const auto& output = forward.output();
             const auto& targets = forward.targets();
-            if (forward.step() != step || output.type() != cyxwiz::protocol::DATA_TYPE_FLOAT32 || output.shape_size() != 2 ||
+            if (forward.step() != step || forward.piece() != 1 || forward.pieces() != 1 || output.type() != cyxwiz::protocol::DATA_TYPE_FLOAT32 || output.shape_size() != 2 ||
                 output.shape(0) != kBatch || output.shape(1) != 32 || targets.type() != cyxwiz::protocol::DATA_TYPE_INT32 ||
                 targets.shape_size() != 1 || targets.shape(0) != kBatch || forward.bytes() != kBatch * 32 * 4 + kBatch * 4) {
                 return Fail("step " + std::to_string(step) + "'s output header: " + forward.ShortDebugString());
@@ -567,6 +548,9 @@ private:
             wire::StageMessage reply;
             auto* backward = reply.mutable_backward();
             backward->set_step(step);
+            backward->set_piece(1);
+            backward->set_pieces(1);
+            backward->set_divisor(1.0);
             backward->mutable_gradient()->set_type(cyxwiz::protocol::DATA_TYPE_FLOAT32);
             backward->mutable_gradient()->add_shape(kBatch);
             backward->mutable_gradient()->add_shape(32);
@@ -576,7 +560,7 @@ private:
             backward->set_last(step == kSteps);
             stream.Write(reply);
             if (step == script.breaks_at) return Break(stream, script);  // the gradient's bytes do not follow
-            WriteData(stream, Floats(kBatch * 32, 0.01f));
+            WriteData(stream, Floats(kBatch * 32, 0.01f), true);
             if (checkpoint) {
                 if (const grpc::Status status = ReadCheckpoint(stream, step, values); !status.ok()) return status;
             }
@@ -594,6 +578,8 @@ private:
             wire::StageMessage message;
             auto* forward = message.mutable_forward();
             forward->set_step(step);
+            forward->set_piece(1);
+            forward->set_pieces(1);
             forward->mutable_output()->set_type(cyxwiz::protocol::DATA_TYPE_FLOAT32);
             forward->mutable_output()->add_shape(kBatch);
             forward->mutable_output()->add_shape(width);
@@ -619,12 +605,12 @@ private:
             if (!reply.has_backward()) return Fail("no gradient for step " + std::to_string(step));
             const wire::StageBackward& backward = reply.backward();
             const auto& gradient = backward.gradient();
-            if (backward.step() != step || gradient.shape_size() != 2 || gradient.shape(0) != kBatch || gradient.shape(1) != 32 ||
+            if (backward.step() != step || backward.piece() != 1 || backward.pieces() != 1 || backward.divisor() != 1.0 || gradient.shape_size() != 2 || gradient.shape(0) != kBatch || gradient.shape(1) != 32 ||
                 backward.bytes() != kBatch * 32 * 4 || !std::isfinite(backward.loss()) || backward.loss() <= 0.0) {
                 return Fail("step " + std::to_string(step) + "'s gradient header: " + backward.ShortDebugString());
             }
             std::string data;
-            if (!ReadData(stream, backward.bytes(), data)) return Fail("step " + std::to_string(step) + "'s gradient bytes");
+            if (!ReadData(stream, backward.bytes(), data, true)) return Fail("step " + std::to_string(step) + "'s gradient bytes");
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 losses.push_back(backward.loss());
@@ -640,16 +626,6 @@ private:
     std::string graph_;
     std::string part_;
 };
-
-cyxwiz::servernode::GroupWorkerOptions Options(int port, const std::string& ticket) {
-    cyxwiz::servernode::GroupWorkerOptions options;
-    options.coordinator_address = "127.0.0.1:" + std::to_string(port);
-    options.ticket = ticket;
-    options.node_version = "test";
-    options.select_device = SelectArrayFireCpu;
-    options.retry_seconds_max = 1.0;
-    return options;
-}
 
 }  // namespace
 
@@ -699,7 +675,7 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
         CHECK(status.latency_ms == 1.5);
 
         std::lock_guard<std::mutex> lock(coordinator.mutex);
-        CHECK(coordinator.protocol_version == 3);
+        CHECK(coordinator.protocol_version == 4);
         CHECK(coordinator.probes == 1);
         REQUIRE(coordinator.descriptions.size() == 1);
         const wire::ModelDescription& description = coordinator.descriptions[0];
@@ -924,7 +900,7 @@ TEST_CASE("A pipeline stage worker trains its stage over the stage link", "[grou
         CHECK(coordinator.problem.empty());
         REQUIRE(status.state == cyxwiz::servernode::GroupWorkerState::Finished);
         CHECK(status.text == "completed: the script is over");
-        CHECK(coordinator.protocol_version == 3);
+        CHECK(coordinator.protocol_version == 4);
         CHECK((status.stage == 0 && status.stages == 2 && status.stage_steps == ScriptedStageCoordinator::kSteps));
         CHECK(status.last_loss == 1.5 - 0.25 * 3);
         CHECK(coordinator.checkpoints == std::vector<uint64_t>{2, 3});

@@ -560,6 +560,7 @@ if(CYXWIZ_BUILD_TESTS)
     # A node's part in a training group (TOFIX166): a scripted coordinator in-process
     add_executable(test_group_worker
         tests/test_group_worker.cpp
+        tests/test_stage_link.cpp
         src/core/lent_devices.cpp
         src/core/node_jobs.cpp
         src/group_worker.cpp
