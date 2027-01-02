@@ -16,7 +16,7 @@ TEST_CASE("Spatial sample shape excludes the runtime batch axis",
     CHECK_THROWS_AS(SpatialSampleElements(shape), std::invalid_argument);
   CHECK_THROWS_AS(SpatialRuntimeShape({2, 3, 4}, 0), std::invalid_argument);
   const auto limit = static_cast<size_t>((std::numeric_limits<int>::max)());
-  if (sizeof(size_t) > sizeof(int)) {
+  if constexpr (sizeof(size_t) > sizeof(int)) {
     CHECK_THROWS_AS(SpatialSampleElements({limit + 1, 1, 1}),
                     std::invalid_argument);
     CHECK_THROWS_AS(SpatialSampleElements({limit, limit, limit}),
