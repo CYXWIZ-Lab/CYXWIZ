@@ -247,6 +247,12 @@ void TestTabs() {
     const auto at = [&tabs](const char* name) { return std::find(tabs.begin(), tabs.end(), name) - tabs.begin(); };
     Check(at("Errors###row_errors") == at("Plots###plots") + 1 && at("Predictions###predictions") == at("Errors###row_errors") + 1, "Errors stands between Plots and Predictions");
     s.Tab("Errors###row_errors");
+    // The rows are put in order off the screen's thread.
+    for (int i = 0; i < 1000 && view.IsRunning(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        s.Frame();
+    }
+    s.Frame();
     Shows(Has(s.text, "Furthest off") && Has(s.text, "Export CSV...") && Has(s.text, "By column value"), "    the other tabs and the buttons stay", s);
     s.Press("Show in the table");
     s.Frame(), s.Frame();
