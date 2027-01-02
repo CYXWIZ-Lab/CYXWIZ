@@ -70,7 +70,7 @@ TEST_CASE("Upsample backward retains geometry without input storage",
 TEST_CASE("Nearest Upsample rejects provider dimensions before device access",
           "[upsample][validation]") {
   BackendLane lane;
-  if (sizeof(size_t) <= sizeof(int))
+  if constexpr (sizeof(size_t) <= sizeof(int))
     SKIP("Oversized metadata fixture requires size_t wider than int");
   const size_t limit = static_cast<size_t>((std::numeric_limits<int>::max)());
   for (const auto &shape : {std::vector<size_t>{limit / 2 + 1, 1, 1, 1},
