@@ -60,6 +60,10 @@ void CheckTrainedRecordings(const TrainedRun* trained, const TrainingConfigurati
 // together cannot be tested on one that keeps those of `now` (its test part
 // would hold rows it trained on, or lack some); empty when they are the same.
 std::string SplitGroupChange(const std::string& kept, const std::string& now);
+// Run Test reads the rows that the run left out: the Data Split it trained with
+// in place of the one `config`, compiled from today's graph, has. Says what it
+// does when they differ; empty when they are the same.
+std::string TakeTrainedSplit(const TrainingConfiguration& trained, TrainingConfiguration& config);
 
 // The batcher a run's held-out test reads, for Run Test (TOFIX242 2.3e): the
 // recipe's own test role, built as the run's batchers are, so Run Test scores

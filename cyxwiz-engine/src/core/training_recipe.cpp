@@ -20,6 +20,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <cstdio>
 #include <stdexcept>
 #include <utility>
 
@@ -356,6 +357,47 @@ std::string SplitGroupChange(const std::string& kept, const std::string& now) {
     return "the model's Data Split " + was + ", and the Data Input now " + is +
            ": its test part would not be the one the model was kept from. Set the group column back and Apply, or "
            "train again";
+}
+
+std::string TakeTrainedSplit(const TrainingConfiguration& trained, TrainingConfiguration& config) {
+    const SplitPolicy& was = trained.dataset_roles.policy;
+    ResolvedDatasetPartitions& now = config.dataset_roles;
+    SplitPolicy& policy = now.policy;
+    // Stratified has no say where the rows of a group, or of a class, stay together.
+    const auto by_class = [](const TrainingConfiguration& run) {
+        return run.stratified && run.dataset_roles.policy.group_column.empty() && !run.dataset_roles.policy.whole_classes;
+    };
+    const bool other_groups = was.group_column != policy.group_column;
+    std::string said;
+    if (other_groups || trained.train_ratio != config.train_ratio || trained.val_ratio != config.val_ratio ||
+        trained.test_ratio != config.test_ratio || by_class(trained) != by_class(config) || trained.split_seed != config.split_seed ||
+        was.shuffle != policy.shuffle || was.whole_classes != policy.whole_classes || trained.excluded_files != config.excluded_files) {
+        char numbers[80];
+        std::snprintf(numbers, sizeof(numbers), "%.2f / %.2f / %.2f, seed %d", trained.train_ratio, trained.val_ratio, trained.test_ratio,
+                      trained.split_seed);
+        said = std::string("the Data Split changed since the model trained; testing the test part of the split it trained with (") + numbers +
+               (!other_groups              ? ")"
+                : was.group_column.empty() ? ", no rows kept together)"
+                                           : ", the rows of each '" + was.group_column + "' in one part)");
+    }
+    config.train_ratio = trained.train_ratio;
+    config.val_ratio = trained.val_ratio;
+    config.test_ratio = trained.test_ratio;
+    config.stratified = trained.stratified;
+    config.split_seed = trained.split_seed;
+    config.excluded_files = trained.excluded_files;
+    policy.shuffle = was.shuffle;
+    policy.whole_classes = was.whole_classes;
+    if (other_groups) {
+        policy.group_column.clear();
+        now.manifest.group_column.clear();
+        if (was.group_column.empty()) {  // as Compile has it without one
+            policy.stratified = now.manifest.stratified = by_class(config) && now.train.storage_kind != DatasetStorageKind::DiskBackedParquet;
+            policy.method = now.manifest.split_method = policy.stratified ? PartitionSplitMethod::Stratified : PartitionSplitMethod::Random;
+        }
+        SetSplitGroupColumn(now, was.group_column);
+    }
+    return said;
 }
 
 TrainingRecipe FailedTrainingRecipe(std::string error) {
