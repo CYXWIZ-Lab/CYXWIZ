@@ -20,7 +20,9 @@
 // nothing else too) and a batch whose last piece is shorter; the model in parts
 // trains bit for bit as in one part, however forwards and backwards alternate;
 // in pieces it trains as whole, within rounding; a batch that counts nothing
-// ends as it does whole; and a piece out of turn is refused. Then each refusal:
+// ends as it does whole; and a piece out of turn is refused. What crosses the
+// cuts as 16-bit values (half_values.h): the packing has PyTorch's bits, and the
+// parts train as PyTorch does with the same rounding at the cut. Then each refusal:
 // a branched graph, a cut between a tied output projection and its
 // Embedding, layers that read padded rows' lengths, cuts outside the
 // layers, global-norm clipping, gradient accumulation and weight decay
@@ -29,6 +31,7 @@
 #include "../src/core/dataset_batcher.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/graph_compiler.h"
+#include "../src/core/half_values.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/model_stage.h"
 #include "../src/core/model_state_layout.h"
@@ -49,7 +52,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -580,7 +585,18 @@ Stages BuildStages(const cyxwiz::TrainingConfiguration& config, const std::vecto
 }
 
 // One batch through the stages, a piece at a time, and the optimizer step
-cyxwiz::StageLoss StepInPieces(Stages& stages, const cyxwiz::Batch& batch, Order order) {
+// What a tensor is after it crossed a cut
+using Crossing = std::function<cyxwiz::Tensor(const cyxwiz::Tensor&)>;
+cyxwiz::Tensor AsItIs(const cyxwiz::Tensor& tensor) { return tensor; }
+
+cyxwiz::Tensor AsHalfValues(const cyxwiz::Tensor& tensor) {
+    const std::vector<float> values = Values(tensor);
+    const auto packed = cyxwiz::PackHalf({reinterpret_cast<const char*>(values.data()), values.size() * sizeof(float)});
+    const std::string floats = cyxwiz::UnpackHalf(packed.bytes, packed.exponent);
+    return cyxwiz::Tensor(tensor.Shape(), floats.data());
+}
+
+cyxwiz::StageLoss StepInPieces(Stages& stages, const cyxwiz::Batch& batch, Order order, const Crossing& crossing = AsItIs) {
     const size_t count = stages.front()->PiecesOf(batch.size);
     const size_t last = stages.size() - 1;
     std::vector<cyxwiz::Tensor> gradients;  // what the last stage gave back, a piece
@@ -589,12 +605,12 @@ cyxwiz::StageLoss StepInPieces(Stages& stages, const cyxwiz::Batch& batch, Order
     const auto backward = [&] {
         const cyxwiz::StagePiece piece{back + 1, count};
         cyxwiz::Tensor gradient = gradients[back++];
-        for (size_t k = last; k-- > 0;) gradient = stages[k]->Backward(gradient, piece, piece.IsLast() ? loss.divisor : std::nan(""));
+        for (size_t k = last; k-- > 0;) gradient = stages[k]->Backward(crossing(gradient), piece, piece.IsLast() ? loss.divisor : std::nan(""));
     };
     for (size_t p = 1; p <= count; ++p) {
         const cyxwiz::StagePiece piece{p, count};
         cyxwiz::Tensor activation = stages.front()->ForwardBatch(batch, piece);
-        for (size_t k = 1; k <= last; ++k) activation = stages[k]->Forward(activation, piece);
+        for (size_t k = 1; k <= last; ++k) activation = stages[k]->Forward(crossing(activation), piece);
         const cyxwiz::Tensor targets = count == 1 ? batch.labels : stages.front()->RowsOf(batch.labels, piece);
         cyxwiz::TrainingStepInput step;
         step.targets = &targets;
@@ -693,49 +709,111 @@ cyxwiz::TrainingConfiguration TorchConfig(const nlohmann::json& example) {
     return config;
 }
 
-void CheckAgainstTorch() {
-    std::ifstream file(CYXWIZ_BATCH_PIECES_FIXTURE);
-    const auto fixture = nlohmann::json::parse(file);
-    const auto features = fixture.at("features").get<std::vector<std::vector<float>>>();
-    const auto sizes = fixture.at("batch_sizes").get<std::vector<size_t>>();
+std::map<std::string, cyxwiz::Tensor> TorchParameters(const nlohmann::json& parameters) {
     std::map<std::string, cyxwiz::Tensor> start;
-    for (const auto& [name, values] : fixture.at("start").items()) {
+    for (const auto& [name, values] : parameters.items()) {
         const auto numbers = values.get<std::vector<float>>();
         const size_t out = name.rfind("layer0", 0) == 0 ? 5 : 3;
         const bool bias = name.find("bias") != std::string::npos;
         start.emplace(name, cyxwiz::Tensor(bias ? std::vector<size_t>{out} : std::vector<size_t>{out, numbers.size() / out}, numbers.data()));
     }
+    return start;
+}
+
+// How far a case's steps in 4 pieces are from PyTorch's, the model cut at each of `cut_sets`
+struct FromTorch {
+    double loss = 0.0;
+    double value = 0.0;
+};
+
+FromTorch StepsFromTorch(const nlohmann::json& fixture, const nlohmann::json& example, const nlohmann::json& start,
+                         const std::vector<std::vector<size_t>>& cut_sets, const Crossing& crossing) {
+    FromTorch worst;
+    const auto name = example.at("name").get<std::string>();
+    const auto config = TorchConfig(example);
+    if (!config.is_valid) return {std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity()};
+    const auto features = fixture.at("features").get<std::vector<std::vector<float>>>();
+    const auto sizes = fixture.at("batch_sizes").get<std::vector<size_t>>();
+    const auto labels = example.at("labels").get<std::vector<int32_t>>();
+    for (const auto& cuts : cut_sets) {
+        Stages stages = BuildStages(config, cuts, 4, TorchParameters(start));
+        size_t row = 0;
+        for (size_t s = 0; s < sizes.size(); ++s) {
+            std::vector<float> flat;
+            for (size_t r = 0; r < sizes[s]; ++r) flat.insert(flat.end(), features[row + r].begin(), features[row + r].end());
+            cyxwiz::Batch batch;
+            batch.data = cyxwiz::Tensor({sizes[s], 6}, flat.data());
+            batch.labels = cyxwiz::Tensor({sizes[s]}, labels.data() + row, cyxwiz::DataType::Int32);
+            batch.size = sizes[s];
+            row += sizes[s];
+            const auto loss = StepInPieces(stages, batch, cuts.size() == 2 ? Order::AllForwardFirst : Order::OneAhead, crossing);
+            const auto& truth = example.at("steps").at(s);
+            worst.loss = Further(worst.loss, std::abs(loss.batch_loss - truth.at("loss").get<double>()));
+            Check(loss.divisor == (example.at("reduction") == "sum" ? 1.0 : truth.at("counted").get<double>()),
+                  name + ": the divisor is what the batch counts (" + std::to_string(loss.divisor) + ")");
+            std::map<std::string, std::vector<float>> expected;
+            for (const auto& [parameter, values] : truth.at("parameters").items()) expected[parameter] = values.get<std::vector<float>>();
+            worst.value = std::max(worst.value, Worst(ParametersOf(stages), expected));
+        }
+    }
+    return worst;
+}
+
+// Values of up to about 5 in float32, three steps
+constexpr double kTorchLoss = 2e-6, kTorchValue = 1e-6;
+
+void CheckAgainstTorch() {
+    std::ifstream file(CYXWIZ_BATCH_PIECES_FIXTURE);
+    const auto fixture = nlohmann::json::parse(file);
     std::printf("against PyTorch %s, 4 pieces\n", fixture.at("torch").get<std::string>().c_str());
     for (const auto& example : fixture.at("cases")) {
         const auto name = example.at("name").get<std::string>();
-        const auto config = TorchConfig(example);
-        if (!config.is_valid) return;
-        const auto labels = example.at("labels").get<std::vector<int32_t>>();
-        double worst_loss = 0.0, worst_value = 0.0;
-        for (const auto& cuts : std::vector<std::vector<size_t>>{{}, {1}, {2}, {1, 2}}) {
-            Stages stages = BuildStages(config, cuts, 4, start);
-            size_t row = 0;
-            for (size_t s = 0; s < sizes.size(); ++s) {
-                std::vector<float> flat;
-                for (size_t r = 0; r < sizes[s]; ++r) flat.insert(flat.end(), features[row + r].begin(), features[row + r].end());
-                cyxwiz::Batch batch;
-                batch.data = cyxwiz::Tensor({sizes[s], 6}, flat.data());
-                batch.labels = cyxwiz::Tensor({sizes[s]}, labels.data() + row, cyxwiz::DataType::Int32);
-                batch.size = sizes[s];
-                row += sizes[s];
-                const auto loss = StepInPieces(stages, batch, cuts.size() == 2 ? Order::AllForwardFirst : Order::OneAhead);
-                const auto& truth = example.at("steps").at(s);
-                worst_loss = Further(worst_loss, std::abs(loss.batch_loss - truth.at("loss").get<double>()));
-                Check(loss.divisor == (example.at("reduction") == "sum" ? 1.0 : truth.at("counted").get<double>()),
-                      name + ": the divisor is what the batch counts (" + std::to_string(loss.divisor) + ")");
-                std::map<std::string, std::vector<float>> expected;
-                for (const auto& [parameter, values] : truth.at("parameters").items()) expected[parameter] = values.get<std::vector<float>>();
-                worst_value = std::max(worst_value, Worst(ParametersOf(stages), expected));
-            }
+        const FromTorch worst = StepsFromTorch(fixture, example, fixture.at("start"), {{}, {1}, {2}, {1, 2}}, AsItIs);
+        std::printf("  %s: worst loss %.3g, worst parameter %.3g\n", name.c_str(), worst.loss, worst.value);
+        Check(worst.loss <= kTorchLoss && worst.value <= kTorchValue, name + ": the steps are PyTorch's");
+    }
+}
+
+// 16-bit values: their bits, and what comes back
+void CheckHalfPacking(const nlohmann::json& packing) {
+    for (const auto& example : packing) {
+        const auto name = "16-bit values, " + example.at("name").get<std::string>();
+        const auto floats = example.at("floats").get<std::vector<uint32_t>>();
+        const auto halves = example.at("halves").get<std::vector<uint32_t>>();
+        const auto back = example.at("back").get<std::vector<uint32_t>>();
+        const auto packed = cyxwiz::PackHalf({reinterpret_cast<const char*>(floats.data()), floats.size() * sizeof(uint32_t)});
+        Check(packed.exponent == example.at("exponent").get<int>(), name + ": the exponent (" + std::to_string(packed.exponent) + ")");
+        Check(packed.exponent >= cyxwiz::kLeastHalfExponent && packed.exponent <= cyxwiz::kMostHalfExponent, name + ": an exponent a receiver takes");
+        const std::string unpacked = cyxwiz::UnpackHalf(packed.bytes, packed.exponent);
+        Check(packed.bytes.size() == floats.size() * 2 && unpacked.size() == floats.size() * 4, name + ": 2 bytes a value, and 4 again");
+        if (packed.bytes.size() != floats.size() * 2 || unpacked.size() != floats.size() * 4) continue;
+        for (size_t i = 0; i < floats.size(); ++i) {
+            uint16_t half = 0;
+            uint32_t value = 0;
+            std::memcpy(&half, packed.bytes.data() + i * sizeof half, sizeof half);
+            std::memcpy(&value, unpacked.data() + i * sizeof value, sizeof value);
+            // Any bits that say "not a number" will do
+            const bool nan = (floats[i] & 0x7fffffffu) > 0x7f800000u;
+            Check(nan ? (half & 0x7fffu) > 0x7c00u && (value & 0x7fffffffu) > 0x7f800000u : half == halves[i] && value == back[i],
+                  name + ": value " + std::to_string(i) + " has PyTorch's bits");
         }
-        std::printf("  %s: worst loss %.3g, worst parameter %.3g\n", name.c_str(), worst_loss, worst_value);
-        // Values of up to about 5 in float32, three steps
-        Check(worst_loss <= 2e-6 && worst_value <= 1e-6, name + ": the steps are PyTorch's");
+    }
+    Check(cyxwiz::PackHalf({}).bytes.empty() && cyxwiz::UnpackHalf({}, 0).empty(), "no values: no bytes");
+}
+
+void CheckRoundingAtTheCut() {
+    std::ifstream file(CYXWIZ_CUT_ROUNDING_FIXTURE);
+    const auto fixture = nlohmann::json::parse(file);
+    CheckHalfPacking(fixture.at("packing"));
+    std::printf("16-bit values at the cuts, against PyTorch %s\n", fixture.at("torch").get<std::string>().c_str());
+    const std::vector<std::vector<size_t>> cut_sets = {{1}, {2}, {1, 2}};  // the values are the same on both sides of the ReLU
+    for (const auto& example : fixture.at("cases")) {
+        const auto name = example.at("name").get<std::string>();
+        const FromTorch worst = StepsFromTorch(fixture, example, example.at("start"), cut_sets, AsHalfValues);
+        const FromTorch plain = StepsFromTorch(fixture, example, example.at("start"), cut_sets, AsItIs);
+        std::printf("  %s: worst loss %.3g, worst parameter %.3g (%.3g without rounding)\n", name.c_str(), worst.loss, worst.value, plain.value);
+        Check(worst.loss <= kTorchLoss && worst.value <= kTorchValue, name + ", rounded at the cut: the steps are PyTorch's");
+        Check(plain.value > 2 * kTorchValue, name + ": without the rounding they would not be");
     }
 }
 
@@ -967,6 +1045,7 @@ int main() {
         CheckPieces(ImageConfig(), "image graph", {{1}, {1, 3}}, 1e-4);
         CheckPieces(weighted, "a loss of weight 0.5", {{2}}, 1e-6);
         CheckAgainstTorch();
+        CheckRoundingAtTheCut();
         CheckNothingCounts();
         CheckPieceOrder();
         CheckTiedStages();

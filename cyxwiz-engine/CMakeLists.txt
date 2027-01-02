@@ -4472,6 +4472,7 @@ target_include_directories(test_model_stage_split PRIVATE
 )
 target_compile_definitions(test_model_stage_split PRIVATE
     CYXWIZ_BATCH_PIECES_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/batch_pieces_pytorch.json"
+    CYXWIZ_CUT_ROUNDING_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cut_rounding_pytorch.json"
 )
 set_target_properties(test_model_stage_split PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
