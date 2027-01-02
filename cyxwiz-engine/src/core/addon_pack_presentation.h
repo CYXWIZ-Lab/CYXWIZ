@@ -99,11 +99,13 @@ std::vector<std::string> PlannedAddOnLines(
     const std::vector<BackendPackManagerRecord>& records);
 
 // The summary's add-on lines: the plan's (PlannedAddOnLines) when it is
-// valid; when the plan is refused, the ticked add-ons and those they need by
-// name, so the summary still shows what was asked for. Install order.
+// valid; when the plan is refused, the add-ons it was asked for by name (the
+// ticked ones, those they need, and those a CPU Engine update reinstalls).
+// selection is what the plan's ticks install (ResolveEffectiveSelection, for
+// the plan's mode). Install order.
 std::vector<std::string> SummaryAddOnLines(
     const BackendPackInstallerPlan& plan,
-    const std::vector<std::string>& ticked_pack_ids,
+    const EffectiveInstallerSelection& selection,
     const std::vector<BackendPackManagerRecord>& records);
 
 // The pack the installer ticks for `--select <id>`: an add-on named by its
@@ -114,6 +116,15 @@ std::vector<std::string> SummaryAddOnLines(
 std::string ResolvePackToSelect(
     const std::vector<BackendPackManagerRecord>& records,
     const std::string& requested, CyxWizInstallerMode mode);
+
+// The user's ticks that stand after the catalog was read again: those whose box
+// can still change, and those of packs that are installed by now, which the
+// plan passes over. Any other tick would have the plan refused, or an add-on it
+// needs held, with no box left to take it back, so it goes; the card says why
+// the add-on cannot be ticked. mode is the installation's, as above.
+std::set<std::string> StandingTicks(
+    const std::vector<BackendPackManagerRecord>& records,
+    const std::set<std::string>& ticked_pack_ids, CyxWizInstallerMode mode);
 
 // What an uninstall confirmation names: "Add-on: Simulation (MuJoCo)" or
 // "Component: <pack id>"; of several add-ons that go together, one's name and

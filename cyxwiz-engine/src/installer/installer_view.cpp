@@ -85,6 +85,14 @@ SelectedPackIds(const std::set<std::string> &selected) {
   return {selected.begin(), selected.end()};
 }
 
+// The packs the user ticked. Ticks belong to the Custom profile; the others
+// install what they name.
+std::set<std::string> TickedPackIds(const InstallerViewState &state) {
+  return state.choice == BackendPackInstallChoice::Custom
+             ? state.custom_selection
+             : std::set<std::string>{};
+}
+
 bool IsAddOn(const BackendPackManagerRecord &record) {
   return record.pack_kind == BackendPackRecordKind::Plugin;
 }
@@ -121,7 +129,8 @@ void ScrollToFocusedCard(InstallerViewState &state, const std::string &pack_id,
 }
 
 // Ticking a component moves to the Custom profile. It starts from what the
-// current profile installs, so a recommended pack is not dropped silently.
+// current profile installs, so a recommended pack is not dropped silently; one
+// that cannot be installed has no box to take it back and stays out.
 void EnterCustomSelection(InstallerViewState &state,
                           const InstallerCatalogState &catalog) {
   if (state.choice == BackendPackInstallChoice::Custom)
@@ -130,6 +139,8 @@ void EnterCustomSelection(InstallerViewState &state,
       ResolveBackendPackInstallerSelection(state.choice, catalog.records);
   state.custom_selection.insert(current.pack_ids.begin(),
                                 current.pack_ids.end());
+  state.custom_selection =
+      StandingTicks(catalog.records, state.custom_selection, catalog.mode);
   state.choice = BackendPackInstallChoice::Custom;
 }
 
@@ -269,11 +280,10 @@ void RenderWorkloads(InstallerViewState &state,
   }
   ImGui::Dummy(ImVec2(0.0f, 14.0f));
   ImGui::Text("What will be installed");
-  // The user's ticks with the add-ons those need, as the plan has them.
-  const auto selected =
-      state.choice == BackendPackInstallChoice::Custom
-          ? ResolveEffectiveSelection(catalog.records, state.custom_selection)
-          : EffectiveInstallerSelection{};
+  // The user's ticks with the add-ons those need, and the add-ons a CPU Engine
+  // update reinstalls in any profile, as the plan has them.
+  const auto selected = ResolveEffectiveSelection(
+      catalog.records, TickedPackIds(state), catalog.mode);
   for (const auto &record : catalog.records) {
     const bool included =
         record.backend == "cpu" ||
@@ -394,12 +404,9 @@ void RenderAddOnCard(InstallerViewState &state,
 void RenderAddOns(InstallerViewState &state,
                   const InstallerCatalogState &catalog,
                   bool operation_running) {
-  const auto cards = BuildAddOnCards(
-      catalog.records,
-      state.choice == BackendPackInstallChoice::Custom
-          ? state.custom_selection
-          : std::set<std::string>{},
-      AddOnCardContext::Installer, catalog.mode);
+  const auto cards =
+      BuildAddOnCards(catalog.records, TickedPackIds(state),
+                      AddOnCardContext::Installer, catalog.mode);
   if (cards.empty())
     return;
   ImGui::Dummy(ImVec2(0.0f, 4.0f));
@@ -1023,6 +1030,9 @@ void RenderSummary(InstallerViewState &state,
       state.choice, catalog.records, SelectedPackIds(state.custom_selection));
   const auto plan =
       BuildBackendPackInstallerPlan(selection, catalog.records, catalog.mode);
+  const auto effective = ResolveEffectiveSelection(
+      catalog.records, {selection.pack_ids.begin(), selection.pack_ids.end()},
+      catalog.mode);
 
   const bool downloads =
       !plan.pack_ids.empty() || !plan.plugin_pack_ids.empty();
@@ -1106,7 +1116,7 @@ void RenderSummary(InstallerViewState &state,
     }
   }
   for (const auto &line :
-       SummaryAddOnLines(plan, selection.pack_ids, catalog.records)) {
+       SummaryAddOnLines(plan, effective, catalog.records)) {
     component(line);
   }
   if (const auto optional = OptionalPacksForThisComputer(catalog.records, selection.pack_ids);

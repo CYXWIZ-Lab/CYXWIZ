@@ -442,9 +442,7 @@ void ApplyNeeds(AddOnCardView& card, const BackendPackManagerRecord& record,
         card.action_hint.clear();
         card.can_install = false;
         card.can_repair = false;
-        // A tick that was possible before the catalog changed can be taken
-        // back: the plan is refused while it stands.
-        card.can_select = selected != nullptr;
+        card.can_select = false;
         if (card.status == AddOnCardStatus::Optional ||
             card.status == AddOnCardStatus::Selected) {
             Status(card, AddOnCardStatus::Unavailable, "Unavailable",
@@ -635,7 +633,7 @@ AddOnCardView BuildCard(const std::string& plugin_id,
         return card;
     }
 
-    const bool selectable = IsBackendPackSelectableForInstaller(*record);
+    const bool selectable = CanPlanInstallPack(*record);
     const bool picked = selected != nullptr;
 
     // Damaged: the installed pack itself (not an update to another pack).
@@ -646,11 +644,7 @@ AddOnCardView BuildCard(const std::string& plugin_id,
         return card;
     }
 
-    if (record->installed && record->update_decision &&
-        record->update_decision->disposition !=
-            runtime::BackendPackUpdateDisposition::Upgrade &&
-        record->update_decision->disposition !=
-            runtime::BackendPackUpdateDisposition::SamePackage) {
+    if (IsUpdateRefused(*record)) {
         Status(card, AddOnCardStatus::UpdateBlocked, "Update blocked",
                InstallerPackPresentationTone::Warning);
         card.explanation = AddOnUpdateWords(*record);
@@ -741,7 +735,7 @@ std::vector<AddOnCardView> BuildAddOnCards(
     }
     const auto* base_update = FindBaseUpdate(records, mode);
     const auto selection =
-        ResolveEffectiveSelection(records, ticked_pack_ids, base_update);
+        ResolveEffectiveSelection(records, ticked_pack_ids, mode);
     std::vector<AddOnCardView> cards;
     cards.reserve(plugin_ids.size());
     for (const auto& plugin_id : plugin_ids) {
@@ -809,12 +803,10 @@ std::vector<std::string> PlannedAddOnLines(
 
 std::vector<std::string> SummaryAddOnLines(
     const BackendPackInstallerPlan& plan,
-    const std::vector<std::string>& ticked_pack_ids,
+    const EffectiveInstallerSelection& selection,
     const std::vector<BackendPackManagerRecord>& records) {
     if (plan.valid) return PlannedAddOnLines(plan, records);
     std::vector<std::string> lines;
-    const auto selection = ResolveEffectiveSelection(
-        records, {ticked_pack_ids.begin(), ticked_pack_ids.end()});
     for (const auto& selected : selection.packs) {
         const auto record = std::find_if(
             records.begin(), records.end(), [&](const auto& candidate) {
@@ -849,6 +841,27 @@ std::string ResolvePackToSelect(
         return {};
     }
     return record->pack_id;
+}
+
+std::set<std::string> StandingTicks(
+    const std::vector<BackendPackManagerRecord>& records,
+    const std::set<std::string>& ticked_pack_ids, CyxWizInstallerMode mode) {
+    // A CPU base update is for the new base's packs: the plan refuses a tick
+    // of one for the old base, installed or not.
+    const bool base_update = FindBaseUpdate(records, mode) != nullptr;
+    std::set<std::string> standing;
+    for (const auto& pack_id : ticked_pack_ids) {
+        const bool installed =
+            !base_update &&
+            std::any_of(records.begin(), records.end(), [&](const auto& record) {
+                return record.pack_id == pack_id && CanPlanInstallPack(record) &&
+                       IsInstalledAndCurrent(record);
+            });
+        if (installed || ResolvePackToSelect(records, pack_id, mode) == pack_id) {
+            standing.insert(pack_id);
+        }
+    }
+    return standing;
 }
 
 PackRemovalWording BuildPackRemovalWording(

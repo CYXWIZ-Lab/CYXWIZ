@@ -135,8 +135,7 @@ private:
           return Block(plugin_id, "has no version for the new CPU Engine yet");
       } else {
         pack = OfferedAddOnPack(records_, plugin_id);
-        const bool installable =
-            pack != nullptr && IsBackendPackSelectableForInstaller(*pack);
+        const bool installable = pack != nullptr && CanPlanInstallPack(*pack);
         installed = pack != nullptr && pack->installed &&
                     !IsDamagedAddOn(*pack) &&
                     !(pack->update_available && installable);
@@ -424,7 +423,12 @@ BackendPackInstallerSelection ResolveBackendPackInstallerSelection(
     selected.insert(pack_id);
   }
   result.pack_ids.assign(selected.begin(), selected.end());
-  result.valid = !result.pack_ids.empty();
+  // A CPU base update needs no optional pack with it.
+  const bool base_update = std::any_of(
+      catalog_records.begin(), catalog_records.end(), [](const auto &record) {
+        return record.backend == "cpu" && record.update_available;
+      });
+  result.valid = base_update || !result.pack_ids.empty();
   result.message =
       result.valid
           ? "Custom packs require explicit consent and local verification"
@@ -445,6 +449,23 @@ bool IsBackendPackSelectableForInstaller(
   return record.backend != "cpu" && record.delivery_metadata_available &&
          CatalogAllowsConsent(record) &&
          CompatibilityAllowsConsent(record);
+}
+
+bool IsUpdateRefused(const BackendPackManagerRecord &record) {
+  using Disposition = runtime::BackendPackUpdateDisposition;
+  return record.installed && record.update_decision &&
+         record.update_decision->disposition != Disposition::Upgrade &&
+         record.update_decision->disposition != Disposition::SamePackage;
+}
+
+bool CanPlanInstallPack(const BackendPackManagerRecord &record) {
+  return IsBackendPackSelectableForInstaller(record) &&
+         !IsUpdateRefused(record);
+}
+
+bool IsInstalledAndCurrent(const BackendPackManagerRecord &record) {
+  return record.installed && record.active && !record.update_available &&
+         !IsDamagedAddOn(record);
 }
 
 bool IsBackendPackRecommended(const BackendPackManagerRecord &record) {
@@ -583,8 +604,8 @@ EffectiveInstallerSelection::Find(const std::string &pack_id) const {
 
 EffectiveInstallerSelection ResolveEffectiveSelection(
     const std::vector<BackendPackManagerRecord> &records,
-    const std::set<std::string> &ticked_pack_ids,
-    const BackendPackManagerRecord *base_update) {
+    const std::set<std::string> &ticked_pack_ids, CyxWizInstallerMode mode) {
+  const auto *base_update = FindBaseUpdate(records, mode);
   EffectiveInstallerSelection result;
   std::map<std::string, InstallerSelectedPack> add_ons;
   const auto choose = [&](const BackendPackManagerRecord &pack,
@@ -604,10 +625,9 @@ EffectiveInstallerSelection ResolveEffectiveSelection(
       continue;
     }
     // A tick that outlived its installation: nothing is installed for it.
-    const bool settled = pack->installed && pack->active &&
-                         !pack->update_available && !IsDamagedAddOn(*pack);
-    const auto needs = settled ? AddOnNeeds{}
-                               : ResolveAddOnNeeds(records, *pack, base_update);
+    const auto needs = IsInstalledAndCurrent(*pack)
+                           ? AddOnNeeds{}
+                           : ResolveAddOnNeeds(records, *pack, base_update);
     if (!needs.blocked.empty() && result.blocked.empty()) {
       result.blocked = AddOnWordsFor(records, pack->plugin_id).title + " " +
                        needs.blocked + ".";
@@ -774,8 +794,8 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
   // What the ticks install: with the add-ons they need, in install order.
   const std::set<std::string> ticked(selection.pack_ids.begin(),
                                      selection.pack_ids.end());
-  const auto effective = ResolveEffectiveSelection(
-      catalog_records, ticked, plan.update_base ? base : nullptr);
+  const auto effective =
+      ResolveEffectiveSelection(catalog_records, ticked, mode);
   if (!effective.blocked.empty()) {
     plan.message = effective.blocked;
     return plan;
@@ -799,12 +819,12 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
         plan.needed_plugin_packs[record->pack_id] = selected.needed_by;
       continue;
     }
-    if (record == catalog_records.end() || record->backend == "cpu" ||
-        !CatalogAllowsConsent(*record) ||
-        !CompatibilityAllowsConsent(*record) ||
-        !record->delivery_metadata_available) {
+    if (record == catalog_records.end() || !CanPlanInstallPack(*record)) {
       plan.message =
-          "A selected pack is not deliverable from the signed catalog";
+          record != catalog_records.end() &&
+                  IsBackendPackSelectableForInstaller(*record)
+              ? record->update_decision->message
+              : "A selected pack is not deliverable from the signed catalog";
       return plan;
     }
     if (base && IsPluginRecord(*record) &&
@@ -820,16 +840,10 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
                      "CPU base runtime set";
       return plan;
     }
-    if (record->installed && record->update_decision &&
-        record->update_decision->disposition != runtime::BackendPackUpdateDisposition::Upgrade &&
-        record->update_decision->disposition != runtime::BackendPackUpdateDisposition::SamePackage) {
-      plan.message = record->update_decision->message;
-      return plan;
-    }
-    if (record->installed && record->active && !record->update_available) {
-      if (!IsDamagedAddOn(*record)) continue;
+    if (IsInstalledAndCurrent(*record))
+      continue;
+    if (record->installed && record->active && !record->update_available)
       plan.repair_plugin_pack_ids.push_back(record->pack_id);
-    }
     if (!AddDownload(plan, *record))
       return plan;
     (IsPluginRecord(*record) ? plan.plugin_pack_ids : plan.pack_ids)

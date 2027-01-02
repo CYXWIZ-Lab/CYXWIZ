@@ -140,6 +140,12 @@ void TestInstallerChoices() {
       cyxwiz::BackendPackInstallChoice::Custom, records);
   Check(!empty_custom.valid,
         "Custom must require an explicit optional-pack choice");
+  auto updating = records;
+  updating.back().update_available = true;
+  Check(cyxwiz::ResolveBackendPackInstallerSelection(
+            cyxwiz::BackendPackInstallChoice::Custom, updating)
+            .valid,
+        "A CPU base update needs no optional pack with it");
   const auto explicit_base = cyxwiz::ResolveBackendPackInstallerSelection(
       cyxwiz::BackendPackInstallChoice::Custom, records, {"base-v1"});
   Check(!explicit_base.valid,
@@ -1271,6 +1277,74 @@ void TestPlanInstallsByNeed() {
   Check(cyxwiz::BuildBackendPackInstallerPlan(selection, records)
                 .plugin_pack_ids == expected,
         "The order does not follow the list");
+
+  // A fresh installation takes them in the same order, after the base
+  auto fresh = records;
+  for (auto &record : fresh)
+    record.companion_base_id = "base-v1";
+  cyxwiz::BackendPackManagerRecord base;
+  base.backend = "cpu";
+  base.pack_id = "base-v1";
+  base.catalog_support = cyxwiz::BackendPackCatalogSupport::Supported;
+  base.delivery_metadata_available = true;
+  base.download_size_bytes = 1000;
+  base.compatibility = records.front().compatibility;
+  fresh.push_back(base);
+  const auto fresh_plan = cyxwiz::BuildBackendPackInstallerPlan(
+      selection, fresh, cyxwiz::CyxWizInstallerMode::FreshInstall);
+  Check(fresh_plan.valid && fresh_plan.install_base &&
+            fresh_plan.plugin_pack_ids == expected &&
+            fresh_plan.needed_plugin_packs == plan.needed_plugin_packs &&
+            fresh_plan.download_size_bytes == 1040 &&
+            fresh_plan.message ==
+                "Install the required CyxWiz Engine/CPU base and 4 add-ons; "
+                "every compute route requires local verification",
+        "A fresh installation installs the needed add-ons too: " +
+            fresh_plan.message);
+  RecordingInstallerPlatform platform;
+  Check(cyxwiz::installer::ExecuteInstallerPlan(platform, fresh_plan)
+                .succeeded &&
+            platform.calls ==
+                std::vector<std::string>{"base:base-v1", "plugin:b-alone-v1",
+                                         "plugin:z-worlds-v1",
+                                         "plugin:m-editor-v1",
+                                         "plugin:a-tools-v1"},
+        "The base goes first");
+
+  // A needed add-on the plan would refuse blocks the need with its own reason:
+  // one that is damaged while the update policy keeps the installed version
+  using Disposition = cyxwiz::runtime::BackendPackUpdateDisposition;
+  for (const auto disposition :
+       {Disposition::SamePackage, Disposition::Upgrade, Disposition::Downgrade,
+        Disposition::Ambiguous, Disposition::Unknown}) {
+    auto damaged = records;
+    for (auto &record : damaged) {
+      if (record.pack_id != "z-worlds-v1")
+        continue;
+      record.installed = true;
+      record.installed_pack_id = "z-worlds-v0";
+      record.update_available = disposition == Disposition::Upgrade;
+      record.update_decision = cyxwiz::runtime::BackendPackUpdateDecision{
+          disposition, "The update policy's words"};
+      record.files_checked = true;
+      record.files_error = "No trusted signature";
+      Check(cyxwiz::CanPlanInstallPack(record) ==
+                (disposition == Disposition::SamePackage ||
+                 disposition == Disposition::Upgrade),
+            "Only the same package or an upgrade is installed over another");
+    }
+    const auto needs = cyxwiz::ResolveAddOnNeeds(damaged, damaged.back());
+    const auto repair = cyxwiz::BuildBackendPackInstallerPlan(selection, damaged);
+    Check(needs.blocked.empty() == repair.valid,
+          "The walk of the needs and the plan agree: " + repair.message);
+    const bool refused = disposition != Disposition::SamePackage &&
+                         disposition != Disposition::Upgrade;
+    Check(repair.valid != refused &&
+              (!refused ||
+               repair.message.ends_with("com.example.z-worlds add-on, which is "
+                                        "damaged and cannot be repaired now.")),
+          "The plan names the need, not the update policy: " + repair.message);
+  }
 
   RecordingInstallerPlatform failing;
   failing.failing_id = "z-worlds-v1";

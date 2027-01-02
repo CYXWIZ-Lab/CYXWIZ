@@ -43,6 +43,11 @@ An add-on that needs another one selects it too: see
 Neither **Recommended** nor **CPU only** installs an add-on: you choose it.
 **CPU only** never removes an installed add-on.
 
+**Check for updates** (**Refresh catalog** in a fresh installation) keeps your
+ticks. Only an add-on or GPU pack that can no longer be installed loses its
+tick, and so does one the catalog now lists in another version; its card shows
+what is offered, or why it cannot be ticked.
+
 From the Engine, **Preferences > Devices > Installed packs > Add-ons > Install add-on...**
 opens the installer with the add-on ticked.
 
@@ -116,7 +121,8 @@ it is repaired, updated or reinstalled in the same run.
 
 When a needed add-on cannot be installed, the add-on that needs it cannot be
 ticked either. Its card names the missing one and says why, for example that
-the current signed release does not offer it.
+the current signed release does not offer it, or that it is damaged and the
+catalog has no package that can repair it.
 
 A package names the add-ons it needs, not their versions. The Engine checks
 the versions when it starts: an add-on whose need is not met does not start,
@@ -126,7 +132,8 @@ and the [Plugin Manager](../main-window/plugin-manager.md) shows the reason.
 
 An add-on is built for one CPU Engine release. An update of the CPU Engine
 also installs the new release's version of every installed add-on: the
-installation summary lists it as reinstalled for the new CPU Engine, and its
+installation summary lists it as reinstalled for the new CPU Engine, **What
+will be installed** on the **Workloads** tab lists it in every profile, and its
 card reads **Comes with the Engine update**. When the new release has no
 version of an add-on yet, a warning at the top of the summary and on its card
 says the Engine will stop loading it; after the update its card shows

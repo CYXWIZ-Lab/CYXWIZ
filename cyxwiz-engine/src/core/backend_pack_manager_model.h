@@ -183,6 +183,20 @@ bool HasSelectableCustomBackendPack(
 bool IsBackendPackSelectableForInstaller(
     const BackendPackManagerRecord &record);
 
+// The update policy keeps the installed version: the catalog's pack is older,
+// or cannot be compared with it safely.
+bool IsUpdateRefused(const BackendPackManagerRecord &record);
+
+// Whether the plan can install, update or repair a pack: the catalog offers it
+// here and its update is not refused. The plan, the walk of an add-on's needs
+// and the add-on cards all ask this, so that none of them offers a pack the
+// plan then refuses.
+bool CanPlanInstallPack(const BackendPackManagerRecord &record);
+
+// Installed in the version the catalog has, and not damaged: a tick of it
+// changes nothing.
+bool IsInstalledAndCurrent(const BackendPackManagerRecord &record);
+
 bool IsBackendPackRecommended(const BackendPackManagerRecord &record);
 
 // The CPU base update an installation's plan applies: the catalog's one CPU
@@ -280,14 +294,13 @@ struct EffectiveInstallerSelection {
 };
 
 // What the user's own ticks install: those packs, the add-ons they need, and
-// with a CPU base update the installed add-ons' packs for the new base. The
-// one place that decides it: the plan, the cards and the summary all ask here,
-// so a tick is only ever stored as the user's own and an add-on stops being
-// selected with the add-on that needed it.
+// with the CPU base update that mode applies (FindBaseUpdate) the installed
+// add-ons' packs for the new base. The one place that decides it: the plan,
+// the cards and the summary all ask here, so a tick is only ever stored as the
+// user's own and an add-on stops being selected with the add-on that needed it.
 EffectiveInstallerSelection ResolveEffectiveSelection(
     const std::vector<BackendPackManagerRecord> &records,
-    const std::set<std::string> &ticked_pack_ids,
-    const BackendPackManagerRecord *base_update = nullptr);
+    const std::set<std::string> &ticked_pack_ids, CyxWizInstallerMode mode);
 
 // The packs that go when one installed pack is uninstalled, in the order to
 // remove them: the installed add-ons that need it, through the chain, each
