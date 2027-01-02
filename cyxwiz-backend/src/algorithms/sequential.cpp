@@ -1193,6 +1193,10 @@ size_t LayerNormModule::CachedElementsPerSample(const std::vector<size_t>& sampl
     return ElementCount(sample_input_shape);
 }
 
+size_t RMSNormModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
+    return ElementCount(sample_input_shape);
+}
+
 size_t GroupNormModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     return ElementCount(sample_input_shape);
 }

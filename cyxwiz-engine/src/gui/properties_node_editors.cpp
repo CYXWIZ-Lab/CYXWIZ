@@ -5,6 +5,10 @@
 // nodes, and the generic key/value editor). Every row goes through
 // properties_rows so it carries its truth chip and the shared look.
 #include "properties_node_editors.h"
+#include "../core/file_dialogs.h"
+#include "../core/node_metadata_registry.h"
+#include <charconv>
+#include <limits>
 #include "node_editor.h"
 #include "../core/rl/replay_buffer.h"
 #include "../core/rl_graph_presentation.h"
@@ -22,6 +26,7 @@
 #include "rl_setting_field.h"
 #include <cyxwiz/device.h>
 #include <imgui.h>
+#include <imgui_stdlib.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <optional>
@@ -531,7 +536,97 @@ void RenderRlNodeFacts(MLNode& node, RenderNodePropertiesContext context) {
     properties_rows::Status("");
 }
 
+namespace {
+void LanguageProperties(MLNode& node, const cyxwiz::NodeMetadata& metadata,
+                        RenderNodePropertiesContext context) {
+    namespace ui = cyxwiz::ui;
+    static const std::map<std::string, std::string> labels = {
+        {"graph", "Decoder graph"}, {"checkpoint", "Checkpoint directory"}, {"package", "Frozen package (optional)"},
+        {"prompts", "Prompts (JSONL)"}, {"pairs", "Reviewed pairs (JSONL)"}, {"seed", "Seed"},
+        {"folder", "Output directory"}, {"scorer", "Reward model (JSON)"}, {"epochs", "Epochs"},
+        {"rate", "Learning rate"}, {"cycles", "Rollout cycles"}, {"passes", "Passes per batch"},
+        {"microbatch", "Microbatch size"}, {"answers", "Answers per prompt"}, {"tokens", "Maximum new tokens"},
+        {"clip", "Policy clip"}, {"kl", "KL weight"}, {"discount", "Discount"}, {"lambda", "GAE lambda"},
+        {"value_clip", "Value clip"}, {"value_weight", "Value loss weight"}, {"normalize", "Normalize advantages"},
+        {"bootstrap", "Bootstrap at token limit"}, {"context_terminal", "Treat full context as terminal"},
+        {"per_token", "Weight by token count"}
+    };
+    Note(metadata.brief_description.c_str());
+    ImGui::PushID(node.id);
+    for (const auto& spec : metadata.parameters) {
+        const auto& key = spec.name;
+        const auto it = node.parameters.find(key);
+        std::string value = it == node.parameters.end() ? "" : it->second;
+        const auto label = labels.find(key);
+        const char* title = label == labels.end() ? key.c_str() : label->second.c_str();
+        ImGui::PushID(key.c_str());
+        bool changed = false;
+        bool remember = true;
+        if (spec.type == "bool") {
+            bool enabled = value == "true";
+            changed = ImGui::Checkbox(title, &enabled);
+            if (changed) value = enabled ? "true" : "false";
+        } else if (spec.type == "directory" || spec.type == "file") {
+            ui::FieldLabel(title);
+            // A selection change removes the field before deactivation is
+            // delivered. Write through, coalescing one undo per activation.
+            static ImGuiID recorded = 0;
+            const auto id = ImGui::GetID("##path");
+            ImGui::SetNextItemWidth(-1);
+            changed = ImGui::InputText("##path", &value);
+            if (ImGui::IsItemActivated()) recorded = 0;
+            if (changed) {
+                remember = recorded != id;
+                recorded = id;
+            }
+            if (ui::SecondaryButton(spec.type == "directory" ? "Choose folder..." : "Choose file...")) {
+                auto path = spec.type == "directory" ? cyxwiz::FileDialogs::SelectFolder(title)
+                                                      : cyxwiz::FileDialogs::OpenFile(title);
+                if (path) {
+                    changed = true;
+                    value = *path;
+                }
+            }
+        } else {
+            ui::FieldLabel(title);
+            double x = 0;
+            auto parsed = std::from_chars(value.data(), value.data() + value.size(), x);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || !std::isfinite(x))
+                x = std::numeric_limits<double>::quiet_NaN();
+            const bool integral = spec.type == "int";
+            const double high = key == "seed" ? double(UINT32_MAX) : key == "passes" ? 12 :
+                key == "tokens" ? 8192 : key == "answers" || key == "microbatch" ? 64 : integral ? 1000 :
+                key == "value_weight" || key == "kl" ? 10 : key == "clip" ? .999999 : 1;
+            const double low = key == "seed" || key == "kl" || key == "value_clip" || key == "lambda" ?
+                0 : integral ? 1 : key == "rate" ? 1.e-8 : 1.e-6;
+            if (ui::NumberField("##value", &x, {low, high, 0, integral ? "%.0f" : "%.8g",
+                                              ImGui::GetContentRegionAvail().x}) && std::isfinite(x)) {
+                char buffer[64];
+                auto result = std::to_chars(buffer, buffer + sizeof(buffer), integral ? std::round(x) : x,
+                                            std::chars_format::general, integral ? 12 : 9);
+                if (result.ec == std::errc{}) {
+                    value.assign(buffer, result.ptr);
+                    changed = true;
+                }
+            }
+        }
+        if (changed && (it == node.parameters.end() || it->second != value)) {
+            if (remember && context.node_editor) context.node_editor->RememberForUndo();
+            node.parameters[key] = std::move(value);
+            context.invalidate_shapes();
+        }
+        ImGui::PopID();
+    }
+    ImGui::PopID();
+}
+}  // namespace
+
 void RenderNodeProperties(MLNode& node, RenderNodePropertiesContext context) {
+    if (IsLanguageTrainingNode(node.type)) {
+        if (const auto* metadata = cyxwiz::NodeMetadataRegistry::Instance().GetMetadata(node.type))
+            LanguageProperties(node, *metadata, context);
+        return;
+    }
     const auto publish_simulation_parameter =
         [&](const char* key) {
             if (!context.node_editor) return;

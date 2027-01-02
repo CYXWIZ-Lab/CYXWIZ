@@ -186,6 +186,39 @@ void CheckPreferenceRunTest() {
     state.tokenizer = cyxwiz::CheckpointTokenizerFromConfig(config);  // the run's vocabulary, as a run keeps it
     Check(cyxwiz::SaveTrainingCheckpoint(folder, cyxwiz::CheckpointKind::Best, *policy, *policy_built.optimizer, state,
                                          error), ("save the reference: " + error).c_str());
+    // Run Test can recover a reference from the completed run even when
+    // the graph has no reference field. Reject edits to the objective.
+    {
+        auto trained = config;
+        auto reference = cyxwiz::OpenCheckpoint(folder, error);
+        Check(reference.has_value(), "open the frozen reference");
+        const cyxwiz::PreferenceReferenceIdentity identity{folder.string(), reference->ModelPayloadDigest()};
+        Check(!identity.digest.empty(), "the saved reference has a payload digest");
+        identity.AttachForTesting(trained);
+        auto current = config;
+        current.loss_params["beta"] = "0.50";
+        cyxwiz::TestExecutor run(current, dataset, "", cyxwiz::TestDatasetScope::EntireProvidedDataset);
+        run.SetModel(policy);
+        run.SetTrainedRun({trained, nullptr});
+        run.Test(2);
+        const auto m = run.GetMetrics();
+        Check(m.is_complete && m.preference_pairs == 3 && std::abs(m.test_loss - std::log(2.0f)) < 1e-5,
+              "Run Test restores the reference and accepts equivalent beta");
+        const auto refuse = [&](const char* reason) {
+            cyxwiz::TestExecutor edited(current, dataset, "", cyxwiz::TestDatasetScope::EntireProvidedDataset);
+            edited.SetModel(policy);
+            edited.SetTrainedRun({trained, nullptr});
+            std::string message;
+            try { edited.Test(2); } catch (const std::exception& e) { message = e.what(); }
+            Check(message.find(reason) != std::string::npos && !edited.IsTesting() &&
+                  !edited.GetMetrics().is_complete, reason);
+        };
+        current.loss_params["beta"] = "0.25";
+        refuse("preference loss beta changed");
+        current.loss_type = gui::NodeType::CrossEntropyLoss;
+        refuse("loss changed");
+        Check(!cyxwiz::TrainedGraphChange(current, trained).empty(), "single-response to DPO also refused");
+    }
     // Each source of the reference: the loss's Reference checkpoint, and the
     // Data Loader's Initialize from checkpoint
     for (int source = 0; source < 2; ++source) {

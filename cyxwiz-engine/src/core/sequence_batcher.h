@@ -14,6 +14,7 @@
 #include <numeric>
 #include <optional>
 #include <random>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -96,6 +97,18 @@ public:
           test_indices_(std::move(config_.test_indices)),
           rng_(config_.seed) {
         config_.batch_size = std::max<size_t>(1, config_.batch_size);
+        if (config_.create_causal_lm_targets) {
+            // A response mask covers shifted targets, one fewer than the input ids.
+            // Validate both sides before any batch can index a shortened mask.
+            const auto check_mask = [](const auto& ids, const auto& mask) {
+                if (!mask.empty() && mask.size() + 1 != ids.size())
+                    throw std::invalid_argument("causal sequence target mask must have one entry per shifted token");
+            };
+            for (const auto& sample : samples_) {
+                check_mask(sample.word_ids, sample.target_mask);
+                check_mask(sample.rejected_word_ids, sample.rejected_target_mask);
+            }
+        }
         sequence_length_ = ResolveSequenceLength();
         if (config_.pad_to_longest_row) {
             row_steps_.reserve(samples_.size());
@@ -268,6 +281,14 @@ public:
     }
 
     size_t GetNumSamples() const override { return ActiveIndices().size(); }
+
+    // The immutable sample positions consumed by the synchronous training pass.
+    // Row IDs are user data and may repeat. This view expires at the next reset.
+    std::span<const size_t> FixedTrainingPositions(size_t rows) const {
+        if (config_.shuffle || !config_.create_causal_lm_targets || current_phase_ != BatcherPhase::Train ||
+            rows == 0 || current_index_ < rows || current_index_ > ActiveIndices().size()) return {};
+        return std::span<const size_t>(ActiveIndices()).subspan(current_index_ - rows, rows);
+    }
 
     // The length every batch is padded to: the batcher's (the context).
     size_t SequenceLength() const { return sequence_length_; }

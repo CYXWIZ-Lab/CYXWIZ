@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-31
 related:
   - generation-previews.md
   - start-from-pretrained-weights.md
@@ -208,65 +208,88 @@ Dashboard's Generations tab after each pass. See
 
 ## Preference tuning (DPO)
 
-After supervised fine-tuning you can tune the model on preference pairs: for
-each prompt, an answer you prefer (chosen) and one you do not (rejected). The
-model learns to favour the chosen answer over the rejected one, measured
-against a frozen copy of where it started (the reference model).
+Direct preference optimization (DPO) trains a language model on two answers
+to the same prompt. Each row supplies a chosen answer and a rejected answer.
+The Engine keeps both windows together when it shuffles or splits the rows.
+Keep all rows for a prompt in the same split.
 
-1. In the **Text Tokenizer** of Step 3, keep the **Response column** for the
-   chosen answer and set the **Rejected column** (`rejected_text_col`) to the
-   rejected answer. Each row becomes one pair: two windows with the same
-   prompt, kept together in one row so no shuffle or split can part them.
-2. In the training graph, replace the CrossEntropy loss with **Preference
-   Loss (DPO)**. Keep `ignore_index` at `-100`.
-3. Optional: set **beta** (default `0.1`). A larger beta keeps the model
-   closer to the reference; a smaller one lets it move further.
-4. Choose the reference model. Leave **Reference checkpoint** empty to use
-   the weights the run starts from (the Data Loader's **Start from**), or set
-   it to a checkpoint folder, usually the supervised fine-tuning run's best.
-   A resumed run needs the Reference checkpoint set.
-5. Set a small learning rate (preference tuning usually runs below the
-   supervised fine-tuning rate) and start training.
+1. In **Text Tokenizer > Length**, set **Output** to **Causal document windows**.
+2. Set **Response column** to the chosen answer and **Rejected column** to
+   the other answer. Use separate columns for the prompt, document ID, split
+   and both answers. Leave the classification label empty.
+3. Replace the cross-entropy loss with **Preference Loss (DPO)**. Keep
+   `ignore_index` at `-100` and start with the default **beta** of `0.1`.
+4. In **Preference setup**, check the chosen and rejected column names.
+   **Edit tokenizer** opens the connected tokenizer when the Engine can
+   identify a single one. If your graph reads prepared windows, check the
+   pair columns at the source.
+5. In the Data Loader, initialize the policy from your supervised checkpoint.
+   Leave **Reference checkpoint** empty to freeze those starting weights.
+   To use a separate frozen model, set **Reference checkpoint** on the loss.
+6. Start training with a small learning rate. In the
+   [Training Dashboard](../../main-window/training-dashboard.md#the-cards),
+   compare **Train** with **Validation**. Use **Held-out test** for the final
+   evaluation.
 
-For each pair the margin is how much more the model favours the chosen
-answer over the rejected one than the reference does, with each answer's
-log-probability summed over its tokens. The loss is the mean of
--log sigmoid(beta x margin) over the batch's pairs:
+When the policy and reference give identical scores, the margin is zero
+and the pair loss is ln 2 (about 0.693). A positive margin means the
+policy has shifted toward the chosen answer relative to the reference.
+Token accuracy measures the chosen answer only. Smoke Run and Local Debug
+score the chosen window with cross-entropy. Use a full run to see pair loss.
 
-- At the first batch the model is the reference, so every margin is 0 and
-  the loss is ln 2 (0.693). The loss falls below it as the model learns.
-- The log line of a reported batch adds `margin=` (the batch's mean margin)
-  and `reward_acc=` (the share of its pairs with a margin above 0).
-- Validation reports the same loss; token accuracy is measured on the
-  chosen answers.
-- Each epoch's **Margin** (the mean over its pairs) and **Reward accuracy**
-  (the share of its pairs with a margin above 0), for training and
-  validation, show in the Training Dashboard's **Sequence Metrics** card and
-  on its **Metrics** chart; the held-out test line adds the test pairs'
-  margin and reward accuracy. See
-  [Training Dashboard](../../main-window/training-dashboard.md#the-cards).
-- **Run Test** on the trained model reports the same pair loss, with the
-  test pairs' margin and reward accuracy, against the same reference: the
-  loss's Reference checkpoint, else the Data Loader's **Initialize from
-  checkpoint**. With neither set it stops with the message below (a copy of
-  the tested model would make every margin 0).
-- The **Smoke Run** and the Studio Debugger's **Local Debug** have no reference
-  model: they score the chosen window with cross-entropy and say so (*the
-  Smoke Run scores the chosen window with cross-entropy; the preference loss
-  needs a full run*).
+Keep the original reference checkpoint. With a version 2 checkpoint, the
+Engine saves the reference location and a digest of its weights. Resume
+and **Run Test** can recover that reference and reject changed weights.
+For older checkpoints or an initial weights file without a saved reference,
+supply the original reference checkpoint explicitly. Keep the loss and
+beta unchanged when you test a trained model.
 
-Each batch runs the model forward three times (the chosen window, the
-rejected window, then the chosen window again for its gradient) and the
-reference model twice, so a step takes about three times as long as
-supervised fine-tuning, and the reference doubles the memory the weights
-take. The reference is never trained and never saved in checkpoints.
+Allow memory for both models. Each training batch uses three policy
+forward passes. The frozen reference scores both answers. For eligible
+fixed-order runs, the Engine can reuse those scores in later epochs.
 
-The run stops at start when it does not train on token windows, or when it
-has neither a Reference checkpoint nor a **Start from** weight source:
-*Preference tuning needs a reference model: set the loss's Reference
-checkpoint or the Data Loader's Initialize from checkpoint*. Windows built
-without a Rejected column stop the run at its first batch: *Preference Loss
-(DPO) needs token-window pairs: set the Tokenizer's Rejected column*.
+## Train a policy with a reward model
+
+Start with a trainable causal decoder, its graph and a checkpoint.
+Keep a compatible frozen decoder for the reference and reward model.
+Keep your reviews, prompts and checkpoints in a private project.
+
+1. In **Tools > Text > Language Model Generation**, choose **Human feedback**.
+2. Choose **Open pairs** to load a JSON Lines queue. Review each pair
+   and choose **Save and next**. Use **Tie** for equally good answers and
+   **Abstain** when you cannot judge them. Neither counts as a win.
+3. Choose **Export log** to save the reviewed pairs.
+4. On an empty CyxGraph canvas, open the graph menu and choose
+   **Language training > Fit reward model**.
+5. In **Human preferences**, select the exported log. Set **Frozen
+   reference** to the reference decoder and **Training output** to a
+   writable folder outside your checkpoints.
+6. Press **F5** to fit the ranking head. Keep the resulting `reward.json`
+   together with the identity of its frozen decoder.
+7. On a new empty canvas, choose **Language training > PPO** to train
+   with a value head, or **Language training > GRPO** to compare multiple
+   answers to each prompt.
+8. Select **Prompts** and supply a JSON Lines file with a unique `id`,
+   a `prompt` and a shared `template` per row. In **Rollouts**, set the
+   answer count and token limit. GRPO needs at least two answers per prompt.
+9. Set **Language policy** to your trainable graph and checkpoint.
+   Use the same **Frozen reference** as in the reward workflow.
+   In **Reward model**, select the fitted scorer. Set **Training output**
+   to a writable parent folder.
+10. In the learner, set **Rollout cycles** and **Passes per batch**.
+    Each cycle samples new answers and each pass reuses that cycle's batch.
+    Three cycles with four passes produce twelve optimizer updates.
+11. Press **F5**. With animation enabled, green lights show collection
+    and amber lights show policy updates. In **Language training**, use
+    **Rewards** to inspect responses and scores for the current batch.
+12. After the run finishes, [load its candidate](../evaluation/language-model-generation.md)
+    and compare it with the starting model on independent prompts.
+    A higher reward alone does not establish better answers.
+
+To inspect a batch before training, open **Rollouts** in **Language Model
+Generation**. For an interruption, choose **Stop and keep a checkpoint**.
+To resume, open the same graph and choose **Train > Resume a run**.
+Keep the sources, settings and previous cycle checkpoints in place.
 
 ## Train at a longer context
 

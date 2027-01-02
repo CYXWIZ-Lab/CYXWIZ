@@ -12,6 +12,11 @@ on:
     branches:
       - Nodes_Implementation
   workflow_dispatch:
+    inputs:
+      oneapi_dpo:
+        description: Also test the Engine DPO step on Windows with oneAPI CPU
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -293,6 +298,31 @@ jobs:
           cmake --build build --config Release --target tool_node_reference_dump tool_menu_reference_dump --parallel
           python3 scripts/docs/generate_node_reference.py build/bin/tool_node_reference_dump --check
           python3 scripts/docs/generate_menu_reference.py build/bin/tool_menu_reference_dump --check
+
+      # The CPU CTest label forces the CPU backend. Run the same executable
+      # directly to verify the oneAPI route on an explicit manual request.
+      - name: Install Intel OpenCL CPU runtime
+        if: runner.os == 'Windows' && inputs.oneapi_dpo
+        uses: ./.github/actions/oneapi-cpu
+
+      - name: Run the Engine DPO step on oneAPI CPU
+        if: runner.os == 'Windows' && inputs.oneapi_dpo
+        shell: pwsh
+        timeout-minutes: 20
+        env:
+          ONEAPI_DEVICE_SELECTOR: opencl:cpu
+          AF_BACKEND: oneapi
+          CYXWIZ_TEST_ARRAYFIRE_BACKEND: oneapi
+          CYXWIZ_ENABLE_UNCERTIFIED_ONEAPI_TRAINING: '1'
+          OMP_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
+        run: |
+          $log = "$env:RUNNER_TEMP\oneapi-dpo.log"
+          .\build\bin\Release\test_preference_step.exe 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Select-String -Quiet -Path $log -Pattern '^test device: oneapi ')) {
+            throw "DPO test did not confirm a oneAPI device"
+          }
 
       - name: Check the tests left the user's CyxWiz folders alone
         if: ${{ !cancelled() && steps.user-folders.outcome == 'success' }}

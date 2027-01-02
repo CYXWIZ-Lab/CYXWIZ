@@ -655,7 +655,7 @@ Tensor TensorShapeModule::Backward(const Tensor& grad_output) {
             return SelectionGradient(grad_output, original_shape_, static_cast<size_t>(normalized_dim_ + 1),
                                      normalized_indices_);
         } catch (const af::exception& e) {
-            throw std::runtime_error(std::string("TensorIndexSelect backward: ") + e.what());
+            throw std::runtime_error(std::string("TensorIndexSelect backward failed on the ArrayFire device: ") + e.what());
         }
     }
 
