@@ -873,6 +873,7 @@ void TestExecutor::KeepRowResults(const TrainingStepInput& step, const Tensor& p
             keep = m.CheckRegressionBudget(batch.size, output_width);
         });
         if (!keep) return;
+        const size_t value_count = batch.size * output_width;
         const float* pred_data = predictions.Data<float>();
         const float* target_data = batch.labels.Data<float>();
         UpdateMetrics([&](TestingMetrics& m) {
