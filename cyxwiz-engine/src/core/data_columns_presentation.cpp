@@ -554,7 +554,7 @@ std::vector<UseChoice> UseChoicesOf(const ColumnsFacts& facts, const ColumnRow& 
          "the last time. The label is then the time, a number above 0. Every row needs both. With another loss it is an input.\n"
          "The Data Split of the graph can name another label and event.",
          label_first},
-        {ColumnUse::Group, UseWord(ColumnUse::Group), "Kept out of the inputs: the rows of one group belong together, as those of one person do.", ""},
+        {ColumnUse::Group, UseWord(ColumnUse::Group), "Kept out of the inputs. The rows of one group, as those of one person, stay in one part of the split.", ""},
         {ColumnUse::Weight, UseWord(ColumnUse::Weight),
          "Kept out of the inputs: how much a row counts. To draw rows by it, choose it as the Weight column on the Data Loader.", ""},
         {ColumnUse::Id, UseWord(ColumnUse::Id), "Kept out of the inputs: it names the row.", ""},
@@ -673,13 +673,13 @@ const std::vector<SettingRule>& SettingRules() {
         rate.type = kSoundType;
         rate.key = kSampleRateReading;
         rate.label = "Sample rate";
-        rate.help = "The samples a second every recording is read at: one with another rate is changed to it. Empty: the files' own, and then all of "
-                    "them need the same one.";
+        rate.help = "The samples a second every recording is read at: one with another rate is changed to it. Empty: the "
+                    "rate that most of the files have.";
         rate.least = 1;
         rate.most = 384000;
         rate.clear = "As in the files";
         rate.after = [](const Values& values) {
-            return std::string(ValueOf(values, kSampleRateReading).empty() ? "Hz, the files' own" : "Hz") + ", one channel; each recording is read whole";
+            return std::string(ValueOf(values, kSampleRateReading).empty() ? "Hz, that of most files" : "Hz") + ", one channel; each recording is read whole";
         };
         all.push_back(rate);
 
@@ -812,7 +812,7 @@ CardLine MadeLine(const MadeOfSound& made) {
     line.hover = made.frames;
     line.tone = made.warning.empty() ? CheckTone::Plain : CheckTone::Warning;
     line.show_node = made.node;
-    line.link = made.node >= 0 ? "Show on canvas" : "Add a Mel Spectrogram";
+    line.link = made.node >= 0 ? "Show on canvas" : made.can_add ? "Add a Mel Spectrogram" : "";
     return line;
 }
 

@@ -420,6 +420,13 @@ data_columns_view::MadeOfSound SoundBecomes(FeatureAfterInput found, const Audio
     return made;
 }
 
+data_columns_view::MadeOfSound SoundWithoutPin() {
+    data_columns_view::MadeOfSound made;
+    made.words = "Nothing yet: no pin of the Data Loader gives it. Add one there, and put a Mel Spectrogram after it.";
+    made.can_add = false;
+    return made;
+}
+
 std::string FeatureNodeKey(const std::vector<::gui::MLNode>& nodes, FeatureAfterInput found, int node_id) {
     std::string key = std::to_string(static_cast<int>(found)) + '|' + std::to_string(node_id);
     const auto node = std::find_if(nodes.begin(), nodes.end(), [&](const ::gui::MLNode& n) { return n.id == node_id; });
@@ -1194,9 +1201,9 @@ RecordingsAsTable ReadRecordingsAsTable(const Parameters& params, const std::fil
         if (columns.types.count(group)) table.group = group;
         else if (!group.empty()) columns.roles[group] = "group";
     }
-    // Only these were read.
-    for (int i = 0; i < static_cast<int>(names.size()); ++i)
-        if (!used.count(i)) columns.roles[names[static_cast<size_t>(i)]] = "ignore";
+    // Only these were read; the others stay in the file.
+    if (used.size() < names.size())
+        for (const int i : used) columns.loaded.push_back(names[static_cast<size_t>(i)]);
     return table;
 }
 
@@ -1208,7 +1215,7 @@ std::string RecordingsAsTable::PinsOf(const std::string& saved, const std::vecto
         for (std::string& column : pin.columns)
             if (const auto name = renamed.find(column); name != renamed.end()) column = name->second;
         const bool reads = pin.from != DataPin::From::Columns ||
-                           std::any_of(pin.columns.begin(), pin.columns.end(), [&](const std::string& column) { return !columns.roles.count(column); });
+                           std::any_of(pin.columns.begin(), pin.columns.end(), [&](const std::string& column) { return columns.Loads(column) && !columns.roles.count(column); });
         if (reads || (p < wired.size() && wired[p])) kept.push_back(std::move(pin));
     }
     return kept.empty() ? saved : PinsText(kept);

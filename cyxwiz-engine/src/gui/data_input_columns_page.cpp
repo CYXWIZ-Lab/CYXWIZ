@@ -452,8 +452,9 @@ std::string DataInputColumnsPage::ReadSounds(const MLNode& node, const NodeEdito
             has_pin = std::find(columns.begin(), columns.end(), static_cast<int>(c)) != columns.end();
             if (has_pin) found = sounds::FindFeatureAfterPin(nodes, links, loader->id, loader->outputs[p].id, feature, &made_by);
         }
-        if (!has_pin) found = sounds::FindFeatureAfterInput(nodes, links, node.id, feature, &made_by);
-        const auto& made = facts_.made_of[set[c].name] = sounds::SoundBecomes(found, feature, made_by);
+        const bool no_pin = !has_pin && loader != nodes.end() && HasSavedPins(*loader);
+        if (!has_pin && !no_pin) found = sounds::FindFeatureAfterInput(nodes, links, node.id, feature, &made_by);
+        const auto& made = facts_.made_of[set[c].name] = no_pin ? sounds::SoundWithoutPin() : sounds::SoundBecomes(found, feature, made_by);
         text += fmt::format("\n{}\n{}\n{}\n{}", set[c].name, made.words, made.warning, made.node);
         if (counted == set.end() || (!counts_in.empty() ? counts_in != set[c].name : !facts_.feature.empty())) continue;
         facts_.feature = sounds::FeatureNodeKey(nodes, found, made_by);

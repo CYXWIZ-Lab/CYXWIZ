@@ -33,7 +33,7 @@ void DataInputDialog::Apply() {
     if (!node_) return;
     // One Undo step puts back what the user changed.
     const auto old = std::exchange(old_recordings_, std::nullopt);
-    if (old && !old->problem.empty()) {
+    if (old && !old->problem.empty() && !CloudSourceChosen()) {
         apply_success_ = false;
         apply_status_message_ = "The file of the recordings cannot be read: " + old->problem;
         old_recordings_ = old;

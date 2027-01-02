@@ -280,7 +280,8 @@ Under the types, **Used as** has the uses:
 | **Input** | The model reads it |
 | **Label** | What the model learns to give. One column; no column is the label until you choose one. A column whose name looks like one is offered with **Use it**. How training reads it, and when it refuses it, is in [How training reads the label](../user-guide/training/labels-and-targets.md). |
 | **Event** | Read with the label by a loss that takes both, such as [Cox Loss](../reference/nodes/training/cox-loss.md): the label is then a time, and the event says whether it was reached (1) or not (0) |
-| **Group**, **Weight**, **ID** | Kept out of the inputs, with a mark of what the column is |
+| **Group** | Kept out of the inputs. The rows of one group, as those of one person, stay in one part of the split, unless the Data Split names another column under **Keep together** |
+| **Weight**, **ID** | Kept out of the inputs, with a mark of what the column is |
 | **Not used** | Kept out of the inputs |
 
 These are the same settings as the roles in Data Studio's
@@ -308,7 +309,7 @@ type. Only what you change is saved with the node (`column_reading`).
 
 | Type | Setting | What it does |
 | --- | --- | --- |
-| **Sound** | **Sample rate** | Every recording is read at this rate, as one channel. Empty, the rate is the files' own, and all of them need the same one |
+| **Sound** | **Sample rate** | Every recording is read at this rate, as one channel. Empty, it is the rate that most of the files have |
 | **Text** | **Read as** | Each character is one token. **Lower case**, on until you turn it off, reads *A* and *a* as one |
 | **Number list** | **Counted in** | What the numbers count in a sound: **Only numbers** (nothing, until you choose), **This Mel's frames**, **Other frames** with their hop and sample rate, **Seconds** or **Milliseconds** |
 | **Number list** | **In the sound**, **For the text** | The columns the numbers are about, when more than one Sound or Text column is in use |

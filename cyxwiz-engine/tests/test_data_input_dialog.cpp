@@ -779,7 +779,7 @@ std::string Utterances() {
 void TestOldRecordings(const std::string& utterances) {
     std::printf("A graph of recordings with their texts, saved before they were columns\n");
     Graph g = TableGraph({{"file_category", "paired_speech"}, {"file_path", utterances}, {"file_type", "csv"}, {"sample_rate", "8000"}, {"audio_durations", "column"},
-                          {"audio_durations_unit", "seconds"}, {"audio_lowercase", "false"}, {"audio_group_col", "speaker"}, {"label_column", ""}});
+                          {"audio_durations_unit", "seconds"}, {"audio_lowercase", "false"}, {"audio_group_col", "speaker"}, {"label_column", ""}, {"skip_rows", "1"}, {"max_rows", "5"}, {"missing_value_tokens", "low"}});
     g.Node(g.loader).parameters["pins"] = "text: text(text); speaker: category(speaker); audio: sound(file); durations: number_list(durations) as=int32";
     Screen s(g);
     const Params before = s.Saved();
@@ -797,6 +797,9 @@ void TestOldRecordings(const std::string& utterances) {
     Check(s.Saved("column_types") == "{\"durations\":\"number_list\",\"file\":\"sound\",\"speaker\":\"category\",\"text\":\"text\"}" &&
               s.Saved("column_reading") == "{\"durations\":{\"counted_in\":\"seconds\"},\"file\":{\"sample_rate\":\"8000\"},\"text\":{\"lower_case\":\"false\"}}",
           "and saves its types and how each is read: " + s.Saved("column_types") + " " + s.Saved("column_reading"));
+    const auto loaded = cyxwiz::DataRegistry::Instance().GetArrowDataset(s.Saved("dataset_name"));
+    Check(loaded && loaded->GetArrowTable()->num_rows() == 40 && loaded->GetArrowTable()->GetColumnByName("speaker")->null_count() == 0,
+          "every row is there: it had read no limit, no lines to skip and no words for missing values");
     std::string left;
     for (const auto& [key, value] : s.Saved())
         if (key.rfind("audio_", 0) == 0 || value == "paired_speech") left += " " + key;

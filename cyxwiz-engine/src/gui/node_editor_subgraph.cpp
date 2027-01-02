@@ -1025,6 +1025,7 @@ void NodeEditor::AddModelInputStepAfter(int input_id, NodeType type, const std::
                 request.output = loader->outputs[p].id;
                 break;
             }
+        if (request.output < 0) return;  // not after another column's pin
     }
     pending_steps_after_.push_back(std::move(request));
 }

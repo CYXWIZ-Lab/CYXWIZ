@@ -444,11 +444,13 @@ private:
     // A node saved when recordings with their texts were one use of a file: shown
     // as the table it is, and saved so by Apply. Nothing of it changes before.
     void ReadOldRecordings();
+    void ForgetOldRecordings();  // another file or folder was chosen: nothing is known of its columns
     void RenderOldRecordings();
     std::optional<cyxwiz::audio_input_view::RecordingsAsTable> old_recordings_;
     // The Data Loaders' pins that read such a file's columns, by the names a
     // table gives them.
     void FollowOldRecordings(const cyxwiz::audio_input_view::RecordingsAsTable& old);
+    std::vector<int> SplitsOfRows() const;  // the Data Splits that divide this node's rows
     // What the first line of the file says against the format options.
     void RenderFormatHint();
     std::string first_line_, first_line_of_;

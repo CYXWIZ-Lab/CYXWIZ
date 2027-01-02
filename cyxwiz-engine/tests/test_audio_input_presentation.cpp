@@ -512,7 +512,8 @@ void TestFeatureAfterPin() {
     Check(Has(made.frames, "as many frames as each clip has"), "and what a recording gives: " + made.frames);
     cyxwiz::AudioPreprocessingConfig none;
     Check(view::FindFeatureAfterPin(nodes, links, 1, 12, none, &id) == view::FeatureAfterInput::None && id == -1, "a pin without a feature node after it finds none");
-    Check(view::SoundBecomes(view::FeatureAfterInput::None, none, -1).node == -1, "its card can then add one");
+    Check(view::SoundBecomes(view::FeatureAfterInput::None, none, -1).node == -1 && view::SoundBecomes(view::FeatureAfterInput::None, none, -1).can_add, "its card can then add one");
+    Check(!view::SoundWithoutPin().can_add && Has(view::SoundWithoutPin().words, "no pin of the Data Loader gives it"), "a column no pin gives has nowhere to put one");
     const auto invalid = view::SoundBecomes(view::FeatureAfterInput::Invalid, none, 2);
     Check(invalid.node == 2 && Has(invalid.warning, "not valid"), "one with wrong settings is to be opened: " + invalid.warning);
 }
@@ -537,7 +538,7 @@ void TestRecordingsAsTable() {
     const auto table = view::ReadRecordingsAsTable(before, named);
     Check(table.problem.empty() && table.delimiter == ',' && table.has_header && std::string(table.Format()) == "csv", "the file is read as it was: " + table.problem);
     Check(table.columns.types == Types{{"file", "sound"}, {"text", "text"}, {"speaker", "category"}, {"durations", "number_list"}}, "its columns have their types");
-    Check(table.columns.roles == Types{{"notes", "ignore"}}, "a column it did not read stays out of use");
+    Check(table.columns.roles.empty() && table.columns.loaded == std::vector<std::string>{"file", "text", "speaker", "durations"}, "a column it did not read stays in the file");
     Check(table.columns.readings == ColumnReadings{{"file", {{"sample_rate", "8000"}}},
                                                    {"text", {{"lower_case", "false"}}},
                                                    {"durations", {{"counted_in", "frames"}, {"hop", "256"}, {"rate", "22050"}}}},
@@ -545,12 +546,12 @@ void TestRecordingsAsTable() {
 
     // The durations were found while training: the column was not read.
     const auto align = view::ReadRecordingsAsTable({{"file_category", "paired_speech"}}, named);
-    Check(align.columns.roles == Types{{"durations", "ignore"}, {"notes", "ignore"}} && !align.columns.types.count("durations"), "durations nobody read stay out of use");
+    Check(align.columns.loaded == std::vector<std::string>{"file", "text", "speaker"} && align.columns.roles.empty() && !align.columns.types.count("durations"), "durations nobody read stay there too");
     Check(align.columns.readings == ColumnReadings{{"file", {{"sample_rate", "16000"}}}}, "a node that saved no sample rate had 16000 Hz, and lower case is how a text is read");
 
     // A group of its own is the column's use; of one that a pin reads too it is the split's setting.
     const auto grouped = view::ReadRecordingsAsTable({{"file_category", "paired_speech"}, {"audio_group_col", "notes"}}, named);
-    Check(grouped.columns.roles.at("notes") == "group" && grouped.group.empty(), "a group column is used as Group");
+    Check(grouped.columns.roles.at("notes") == "group" && grouped.columns.Loads("notes") && grouped.group.empty(), "a group column is used as Group");
     const auto both = view::ReadRecordingsAsTable({{"file_category", "paired_speech"}, {"audio_group_col", "speaker"}}, named);
     Check(both.columns.types.at("speaker") == "category" && !both.columns.roles.count("speaker") && both.group == "speaker",
           "a speaker column that was the group too stays an input, and the Data Split keeps its rows together");
@@ -561,7 +562,7 @@ void TestRecordingsAsTable() {
                                                     {"audio_filename_col", "column 1"}, {"audio_text_col", "column 3"}},
                                                    plain);
     Check(pipes.delimiter == '|' && !pipes.has_header && pipes.quote == '\0' && pipes.columns.types == Types{{"f0", "sound"}, {"f2", "text"}} &&
-              pipes.columns.roles == Types{{"f1", "ignore"}} && pipes.renamed.at("column 3") == "f2",
+              pipes.columns.loaded == std::vector<std::string>{"f0", "f2"} && pipes.renamed.at("column 3") == "f2",
           "a file without a header gives the columns a table's names");
     const auto tabs = Written("cyxwiz_recordings_tabs.csv", "file\ttext\na.wav\tone\n");
     Check(std::string(view::ReadRecordingsAsTable({{"file_category", "paired_speech"}}, tabs).Format()) == "tsv", "a file that found its own tabs is a TSV");

@@ -126,7 +126,7 @@ void Press(ColumnsFacts& facts, const std::string& column, const std::string& ke
 
 void TestSettings() {
     ColumnsFacts facts = FactsOf(Recordings());
-    Check(Drawn(Card(facts, "file")) == "Settings of a Sound column | Sample rate: [] Hz, the files' own, one channel; each recording is read whole", Drawn(Card(facts, "file")));
+    Check(Drawn(Card(facts, "file")) == "Settings of a Sound column | Sample rate: [] Hz, that of most files, one channel; each recording is read whole", Drawn(Card(facts, "file")));
     Check(Drawn(Card(facts, "text")) == "Settings of a Text column | Read as: (Characters) (Lower case)" &&
               Setting(Card(facts, "text"), kLowerCaseReading).note == "\"Yes\" and \"yes\" are the same text",
           Drawn(Card(facts, "text")) + "; " + Setting(Card(facts, "text"), kLowerCaseReading).note);
