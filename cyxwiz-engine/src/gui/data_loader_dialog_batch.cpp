@@ -80,7 +80,7 @@ std::string DataLoaderDialog::BatchesOf() const {
     std::string of = std::to_string(cyxwiz::EditorGraphHash(nodes, node_editor_->GetLinks(), node_editor_->GetSubgraphs()));
     for (const MLNode& node : nodes)
         if (const auto set = node.parameters.find("dataset_name"); node.type == NodeType::DataInput && set != node.parameters.end())
-            if (const auto entry = cyxwiz::DatasetCatalog::Instance().Resolve(set->second)) of += "\n" + std::to_string(entry->generation);
+            of += "\n" + std::to_string(cyxwiz::DatasetCatalog::Instance().GenerationOf(set->second));
     for (const auto& [key, value] : settings_.Values())
         if (key != keys::kSimilarLengths) of += "\n" + key + "=" + value;
     return of;
