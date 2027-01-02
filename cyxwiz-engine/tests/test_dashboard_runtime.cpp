@@ -340,7 +340,7 @@ void TestManyRows(const fs::path& root) {
     for (int i = 0; i < kRows; ++i) {
         (void)path.Append("clips/" + std::to_string(i) + ".wav");
         (void)who.Append("speaker " + std::to_string(i % 40));
-        (void)level.Append((i * 7919LL) % kRows);
+        (void)level.Append(static_cast<double>((i * 7919LL) % kRows));
     }
     std::shared_ptr<arrow::Array> a, b, c;
     (void)path.Finish(&a);
