@@ -32,7 +32,10 @@ public:
     int GetEmbeddingDim() const { return embedding_dim_; }
     int GetPaddingIdx() const { return padding_idx_; }
     bool IsFrozen() const { return frozen_; }
-    void SetFrozen(bool frozen) { frozen_ = frozen; }
+    void SetFrozen(bool frozen) {
+        if (frozen_ != frozen) InvalidateForward();
+        frozen_ = frozen;
+    }
 
     // Tied output projection (weight sharing): a later layer that projects
     // with this table hands its weight gradient here during its backward; the
@@ -42,6 +45,13 @@ public:
     const Tensor& GetWeight() const { return weight_; }
 
 private:
+    // The module validates and converts IDs before entering the layer.
+    friend class EmbeddingModule;
+    void InvalidateForward() {
+        if (!cached_indices_.Shape().empty()) cached_indices_ = Tensor();
+        if (!pending_weight_gradient_.Shape().empty()) pending_weight_gradient_ = Tensor();
+    }
+
     int num_embeddings_;
     int embedding_dim_;
     int padding_idx_;

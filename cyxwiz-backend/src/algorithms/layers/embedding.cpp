@@ -80,6 +80,11 @@ EmbeddingLayer::EmbeddingLayer(int num_embeddings, int embedding_dim,
         throw std::invalid_argument(
             "EmbeddingLayer: embedding_dim must be >= 1");
     }
+    // Keep the native constructor within the same flat index range as
+    // the SDK, before initializing either the weight or its gradient.
+    if (num_embeddings_ > std::numeric_limits<int>::max() / embedding_dim_) {
+        throw std::invalid_argument("EmbeddingLayer: table exceeds the device index range");
+    }
     if (padding_idx_ < -1 || padding_idx_ >= num_embeddings_) {
         throw std::invalid_argument(
             "EmbeddingLayer: padding_idx must be -1 or a valid token id");
@@ -136,6 +141,7 @@ void EmbeddingLayer::NormalizeEmbeddings() {
 }
 
 Tensor EmbeddingLayer::Forward(const Tensor& input) {
+    InvalidateForward();
     const auto& shape = input.Shape();
     if (input.GetDataType() != DataType::Int32) {
         throw std::invalid_argument(
@@ -154,8 +160,9 @@ Tensor EmbeddingLayer::Forward(const Tensor& input) {
     }
     const size_t total_indices = batch_size * sequence_length;
 
-    // Cache indices for backward pass
-    cached_indices_ = input.Clone();
+    if (total_indices > static_cast<size_t>(std::numeric_limits<int>::max()) / embedding_dim_) {
+        throw std::invalid_argument("EmbeddingLayer::Forward: output exceeds the device index range");
+    }
 
     try {
         if (max_norm_ > 0.0f) {
@@ -167,7 +174,6 @@ Tensor EmbeddingLayer::Forward(const Tensor& input) {
         // device copy per token - 69 of ~280 ms per Berean step). Padding and
         // out-of-range ids give zero rows, as before. Ids are read where they
         // live (a host batch uploads once; device ids stay put).
-        (void)CheckedIntDim(total_indices, "embedding token count");
         const af::array ids = input.GetRowMajorFlatArray();
         const af::array valid = (ids >= 0) && (ids < num_embeddings_) && (ids != padding_idx_);
         const af::array safe_ids = af::select(valid, ids, 0.0);
@@ -184,7 +190,11 @@ Tensor EmbeddingLayer::Forward(const Tensor& input) {
                                   static_cast<size_t>(embedding_dim_)}
             : std::vector<size_t>{sequence_length,
                                   static_cast<size_t>(embedding_dim_)};
-        return Tensor::FromSemanticArray(output, output_shape);
+        auto result = Tensor::FromSemanticArray(output, output_shape);
+        // Retain the device IDs used for this gather, never a second host
+        // copy. Publish the saved state only after the forward succeeded.
+        if (!frozen_) cached_indices_ = Tensor::FromRowMajorFlatArray(ids, shape);
+        return result;
     } catch (const af::exception& e) {
         ThrowEmbeddingDeviceError("EmbeddingLayer::Forward", e);
     }
@@ -216,7 +226,6 @@ Tensor EmbeddingLayer::Backward(const Tensor& grad_output) {
                 "EmbeddingLayer::Backward: grad_output shape or dtype mismatch");
         }
 
-        (void)total_indices;
         // Initialize gradient accumulator
         af::array dw = af::constant(0.0f, af::dim4(num_embeddings_, embedding_dim_));
 
@@ -225,15 +234,29 @@ Tensor EmbeddingLayer::Backward(const Tensor& grad_output) {
             sequence_length,
             static_cast<size_t>(embedding_dim_));
 
-        // Scatter-add token rows into the table in one pass, on the device:
-        // keep valid tokens, sort by id, sum rows per id (sumByKey), assign once.
         const af::array ids = cached_indices_.GetRowMajorFlatArray();
         const af::array valid = (ids >= 0) && (ids < num_embeddings_) && (ids != padding_idx_);
-        const af::array row_array = af::where(valid);
-        if (row_array.elements() > 0) {
-            const af::array key_array = ids(row_array);
-            const af::array token_rows = af::lookup(grad, row_array, 0);
-            if (row_array.elements() == 1) {
+        // Small batches can reuse the forward's select kernels and skip
+        // where's prefix scans, count readback and two indexed gathers.
+        // Bound both sorting work and the temporary masked gradient. Keep
+        // compaction for long or wide batches that may be mostly padding.
+        constexpr size_t max_masked_rows = 4096;
+        constexpr size_t max_masked_bytes = 1024 * 1024;
+        af::array key_array, token_rows;
+        if (total_indices <= max_masked_rows && grad_output.NumBytes() <= max_masked_bytes) {
+            key_array = af::select(valid, ids, 0.0);
+            // Select exact zeros even when padding gradients are NaN/Inf.
+            // A real row zero still contributes its full gradient.
+            token_rows = af::select(af::tile(valid, 1, embedding_dim_), grad, 0.0);
+        } else {
+            const af::array rows = af::where(valid);
+            if (rows.elements() > 0) {
+                key_array = ids(rows);
+                token_rows = af::lookup(grad, rows, 0);
+            }
+        }
+        if (!key_array.isempty()) {
+            if (key_array.elements() == 1) {
                 // sumByKey needs a key vector; one token is a direct row write.
                 dw(key_array, af::span) = token_rows;
             } else {
@@ -276,7 +299,7 @@ Tensor EmbeddingLayer::GetEmbedding(int index) const {
 
     Tensor result({static_cast<size_t>(embedding_dim_)}, DataType::Float32);
     const float* src =
-        weight_.ReadData<float>() + index * embedding_dim_;
+        weight_.ReadData<float>() + static_cast<size_t>(index) * embedding_dim_;
     std::memcpy(result.MutableData<float>(), src,
                 embedding_dim_ * sizeof(float));
     return result;
@@ -291,8 +314,9 @@ void EmbeddingLayer::SetEmbedding(int index, const Tensor& embedding) {
         throw std::invalid_argument("Embedding dimension mismatch");
     }
 
+    InvalidateForward();
     float* dst =
-        weight_.MutableData<float>() + index * embedding_dim_;
+        weight_.MutableData<float>() + static_cast<size_t>(index) * embedding_dim_;
     std::memcpy(dst, embedding.ReadData<float>(),
                 embedding_dim_ * sizeof(float));
 }
@@ -307,6 +331,7 @@ void EmbeddingLayer::LoadPretrainedWeights(const Tensor& weights, bool freeze) {
             "shape [num_embeddings, embedding_dim]");
     }
 
+    InvalidateForward();
     weight_ = weights.Clone();
     frozen_ = freeze;
 

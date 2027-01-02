@@ -10,6 +10,7 @@
 #include <cmath>
 #include <vector>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <stdexcept>
 
@@ -319,6 +320,84 @@ TEST_CASE("EmbeddingModule - device ids, scatter-add and refusals", "[embedding]
     REQUIRE_THROWS_AS(embed.Forward(Tensor({1, 2}, outside.data(), DataType::Int64)), std::runtime_error);
     const std::vector<int32_t> negative = {-1, 0};
     REQUIRE_THROWS_AS(embed.Forward(Tensor({1, 2}, negative.data(), DataType::Int32)), std::runtime_error);
+}
+
+TEST_CASE("EmbeddingLayer - reject unindexable tables before allocation", "[embedding]") {
+    REQUIRE_THROWS_AS(EmbeddingLayer(65536, 65536), std::invalid_argument);
+    REQUIRE_THROWS_AS(EmbeddingModule(65536, 65536), std::invalid_argument);
+}
+
+// Opt in with [embedding_wide]. The table and gradient alone need 128 MiB.
+TEST_CASE("EmbeddingModule - Float32 vocabulary bounds round down above 2^24", "[.][embedding_wide]") {
+    EmbeddingModule embed(16777220, 1);
+    const float valid = 16777218.0f;
+    const int32_t last = 16777219;
+    const float outside = 16777220.0f;  // nearest Float32 to the last valid integer
+    const int64_t wrapping = 4294967296LL;
+    REQUIRE(embed.Forward(Tensor({1, 1}, &valid, DataType::Float32)).NumElements() == 1);
+    REQUIRE(embed.Forward(Tensor({1, 1}, &last, DataType::Int32)).NumElements() == 1);
+    REQUIRE_THROWS_WITH(embed.Forward(Tensor({1, 1}, &outside, DataType::Float32)),
+                        "EmbeddingModule: token id 16777220.000000 at position 0 is not an integer in the vocabulary range [0, 16777220)");
+    REQUIRE_THROWS_WITH(embed.Forward(Tensor({1, 1}, &wrapping, DataType::Int64)),
+                        "EmbeddingModule: token id 4294967296.000000 at position 0 is not an integer in the vocabulary range [0, 16777220)");
+}
+
+TEST_CASE("EmbeddingModule - invalid forward and weight replacement invalidate saved IDs", "[embedding][backward]") {
+    EmbeddingModule embed(4, 2, 3);
+    const std::vector<int32_t> valid = {0, 1, 3};
+    const std::vector<float> bad = {1, 1.5f, -1};
+    const Tensor input({1, 3}, valid.data(), DataType::Int32);
+    const Tensor grad = FilledTensor({1, 3, 2}, 1.0f);
+    embed.Forward(input);
+    REQUIRE_THROWS_WITH(embed.Forward(Tensor({1, 3}, bad.data(), DataType::Float32)),
+                        "EmbeddingModule: token id 1.500000 at position 1 is not an integer in the vocabulary range [0, 4)");
+    REQUIRE_THROWS_WITH(embed.Backward(grad), "EmbeddingLayer::Backward called before a valid Forward");
+
+    embed.Forward(input);
+    embed.Backward(grad);
+    embed.Backward(grad);
+    embed.SetParameters(embed.GetParameters());
+    REQUIRE_THROWS_WITH(embed.Backward(grad), "EmbeddingLayer::Backward called before a valid Forward");
+
+    auto& layer = embed.GetLayer();
+    layer.Forward(input);
+    layer.AddPendingWeightGradient(FilledTensor({4, 2}, 2.0f));
+    layer.SetFrozen(true);
+    layer.SetFrozen(false);
+    REQUIRE_THROWS_WITH(layer.Backward(grad), "EmbeddingLayer::Backward called before a valid Forward");
+    layer.Forward(input);
+    layer.SetFrozen(false);
+    layer.Backward(grad);
+    REQUIRE(layer.GetGradients().at("weight").ReadData<float>()[0] == 1.0f);
+    layer.Forward(input);
+    REQUIRE_THROWS_AS(layer.Forward(grad), std::invalid_argument);
+    REQUIRE_THROWS_WITH(layer.Backward(grad), "EmbeddingLayer::Backward called before a valid Forward");
+}
+
+TEST_CASE("EmbeddingLayer - masked scatter preserves row zero and ignores nonfinite padding", "[embedding][backward]") {
+    EmbeddingLayer embed(4, 2, 3);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const auto check = [&](const std::vector<int32_t>& ids, const std::vector<float>& grad,
+                           const std::vector<float>& expected) {
+        embed.Forward(Tensor({1, ids.size()}, ids.data(), DataType::Int32));
+        embed.Backward(Tensor({1, ids.size(), 2}, grad.data(), DataType::Float32));
+        const Tensor dw = embed.GetGradients().at("weight");
+        REQUIRE(dw.Shape() == std::vector<size_t>{4, 2});
+        REQUIRE(std::equal(expected.begin(), expected.end(), dw.ReadData<float>()));
+    };
+    check({0, 3, 1, -1, 0, 4}, {1, 2, nan, inf, 5, 6, inf, nan, 3, 4, nan, inf}, {4, 6, 5, 6, 0, 0, 0, 0});
+    check({3, 3}, {nan, inf, inf, nan}, std::vector<float>(8, 0));
+    check({3}, {nan, inf}, std::vector<float>(8, 0));
+    check({2}, {7, 8}, {0, 0, 0, 0, 7, 8, 0, 0});
+
+    // A long, mostly padded row takes the compact path.
+    std::vector<int32_t> ids(4097, 3);
+    std::vector<float> grad(2 * ids.size(), nan);
+    ids.back() = 0;
+    grad[grad.size() - 2] = 4;
+    grad.back() = 6;
+    check(ids, grad, {4, 6, 0, 0, 0, 0, 0, 0});
 }
 
 TEST_CASE("SequenceFeatureFusionModule - device concat and gradient split", "[embedding][backward]") {
@@ -997,4 +1076,59 @@ TEST_CASE("GRU - Deterministic with same input", "[gru][determinism]") {
     Tensor out2 = gru2.Forward(input);
 
     REQUIRE(TensorsApproxEqual(out1, out2, 1e-5f));
+}
+
+TEST_CASE("Tied projection checks the saved forward and expanded logits", "[embedding][tied]") {
+    EmbeddingModule embedding(3, 2);
+    TiedOutputProjectionModule head(embedding, true);
+    const Tensor input = Tensor::Zeros({1, 2, 2});
+    const Tensor dy = Tensor::Zeros({1, 2, 3});
+    REQUIRE_THROWS_AS(head.Backward(dy), std::runtime_error);
+    head.Forward(input);
+    REQUIRE_THROWS_AS(head.Backward(Tensor::Zeros({1, 2, 3}, DataType::Int32)), std::runtime_error);
+    REQUIRE_THROWS_AS(head.Backward(Tensor::Zeros({2, 1, 3})), std::runtime_error);
+    REQUIRE_THROWS_AS(head.Forward(Tensor::Zeros({1, 2, 3})), std::runtime_error);
+    REQUIRE_THROWS_AS(head.Backward(dy), std::runtime_error);
+    head.Forward(input);
+    REQUIRE_THROWS_AS(head.SetParameters({{"bias", Tensor::Zeros({3}, DataType::Int32)}}), std::invalid_argument);
+    head.SetParameters({{"bias", Tensor::Zeros({3})}});
+    REQUIRE_THROWS_AS(head.Backward(dy), std::runtime_error);
+
+    // Both operands are small. Their product would contain 2^31 logits.
+    EmbeddingModule wide(65536, 1);
+    TiedOutputProjectionModule expanded(wide);
+    REQUIRE_THROWS_AS(expanded.Forward(Tensor::Zeros({1, 32768, 1})), std::invalid_argument);
+}
+
+TEST_CASE("Tied projection shares one table gradient and preserves frozen input gradients", "[embedding][tied]") {
+    const float weights[] = {1, 0, 0, 2, 1, -1};
+    const int32_t ids[] = {0, 1};
+    const float upstream[] = {1, 2, 3, 4, 5, 6};
+    const Tensor tokens({1, 2}, ids, DataType::Int32);
+    const Tensor dy({1, 2, 3}, upstream, DataType::Float32);
+    const auto check = [](const Tensor& value, const std::vector<float>& expected) {
+        REQUIRE(value.NumElements() == expected.size());
+        const float* data = value.ReadData<float>();
+        for (size_t i = 0; i < expected.size(); ++i) REQUIRE(data[i] == expected[i]);
+    };
+    for (bool frozen : {false, true}) {
+        CAPTURE(frozen);
+        EmbeddingModule embedding(3, 2);
+        embedding.LoadPretrainedWeights(Tensor({3, 2}, weights, DataType::Float32), frozen);
+        TiedOutputProjectionModule head(embedding, true);
+        const Tensor logits = head.Forward(embedding.Forward(tokens));
+        check(logits, {1, 0, 1, 0, 4, -2});
+        for (int pass = 0; pass < 2; ++pass) {
+            const Tensor dx = head.Backward(dy);
+            check(dx, {4, 1, 10, 4});
+            check(head.GetGradients().at("bias"), {5, 7, 9});
+            embedding.Backward(dx);
+            if (frozen) {
+                check(embedding.GetGradients().at("weight"), {0, 0, 0, 0, 0, 0});
+            } else {
+                // dY^T X + the two gathered rows' dX. Each pass consumes the projection contribution once.
+                check(embedding.GetGradients().at("weight"), {5, 9, 12, 14, 3, 12});
+            }
+        }
+    }
 }

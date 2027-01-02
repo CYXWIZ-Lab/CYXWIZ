@@ -630,6 +630,7 @@ void TestSavedSequenceClassifier(const char* dump_path) {
     if (!cyxwiz::test::LoadExampleGraph(path, nodes, links, error)) Check(false, path.string() + ": " + error);
     const auto config = cyxwiz::GraphCompiler{}.Compile(nodes, links, /*allow_unloaded_data=*/true);
     Check(config.is_valid && config.bert_encoder_graph.has_cls_extraction, "BERT starter: " + config.error_message);
+    Check(config.sequence_batch.tag_column.empty(), "The CLS label is a row target, never a tag column");
     TestPreparedSequenceTable(nodes, links);
     auto built = cyxwiz::BuildExecutableFromConfig(config);
     Check(built.ok() && built.loss && built.optimizer, "BERT starter build: " + built.error_message);
@@ -729,6 +730,42 @@ void TestSavedSequenceClassifier(const char* dump_path) {
 #ifdef CYXWIZ_HAS_ONNX_EXPORT
     Check(matches, "BERT ONNX Runtime logits differ from native");
 #endif
+}
+
+void TestSavedTokenColumns() {
+    using T = gui::NodeType;
+    const auto path = cyxwiz::test::FindRepoRoot() / "examples/cyxgraph/task51_bert_encoder_contracts"
+                                                   "/bert_token_classifier_contract.cyxgraph";
+    std::vector<gui::MLNode> nodes;
+    std::vector<gui::NodeLink> links;
+    std::string error;
+    if (!cyxwiz::test::LoadExampleGraph(path, nodes, links, error)) Check(false, path.string() + ": " + error);
+    const auto input = std::find_if(nodes.begin(), nodes.end(), [](const auto& n) { return n.type == T::DataInput; });
+    const auto split = std::find_if(nodes.begin(), nodes.end(), [](const auto& n) { return n.type == T::DataSplit; });
+    Check(input != nodes.end() && split != nodes.end(), "BERT token starter needs a source and a split");
+    const auto compile = [&] { return cyxwiz::GraphCompiler{}.Compile(nodes, links, /*allow_unloaded_data=*/true); };
+    const auto saved = compile();
+    Check(saved.is_valid && saved.sequence_batch.enabled && saved.sequence_batch.token_column == "token_ids" &&
+              saved.sequence_batch.tag_column == "tag_ids" && saved.sequence_batch.max_sequence_length == 8,
+          "Saved BERT token classifier should read its aligned labels without requiring ner_tags: " + saved.error_message);
+    split->parameters["label_column"] = "split_tags";
+    Check(compile().sequence_batch.tag_column == "split_tags", "The connected split's label wins");
+    input->parameters["tag_column"] = "explicit_tags";
+    Check(compile().sequence_batch.tag_column == "explicit_tags", "Explicit tag mapping wins over table labels");
+    input->parameters.erase("tag_column");
+    input->parameters["causal_lm"] = "true";
+    const auto causal = compile();
+    Check(causal.sequence_batch.create_causal_lm_targets && causal.sequence_batch.tag_column.empty(),
+          "Causal targets must not acquire a tag mapping");
+    input->parameters.erase("causal_lm");
+    for (auto& n : nodes) {
+        n.name = "NER";
+        n.parameters.erase("model_family");
+        n.parameters.erase("bert_style");
+    }
+    const auto ner = compile();
+    Check(ner.is_valid && ner.sequence_batch.enabled && ner.sequence_batch.tag_column.empty(),
+          "An ordinary tagging graph keeps the default ner_tags column even with an encoder");
 }
 
 void TestBertTokenClassificationGraphContract() {
@@ -1007,6 +1044,7 @@ int main(int argc, char** argv) {
     Check(argc == 1 || (argc == 3 && std::string(argv[1]) == "--dump-bert"),
           "usage: test_bert_encoder_contracts [--dump-bert trace.json]");
     TestBertSequenceClassificationGraphContract();
+    TestSavedTokenColumns();
     TestBertTokenClassificationGraphContract();
     TestRegressionHeadsAreNoClassifier();
     TestBertGraphRejectsUnsupportedSegmentIds();
