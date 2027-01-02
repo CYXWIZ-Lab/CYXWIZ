@@ -577,7 +577,7 @@ JobExecutor::Trained JobExecutor::RunTraining(const std::string& job_id, JobStat
     if (start.closed_in && route && (device.shares_host_memory || !device.shares_host_memory_known)) {
         // What its owner lends is this computer's own memory. It is for the job, and its program needs some besides
         start.closed_in->memory =
-            std::max(start.closed_in->memory, core::LentDeviceBytes(route->type, route->device_id) + (1ull << 30));
+            std::max<std::uint64_t>(start.closed_in->memory, core::LentDeviceBytes(route->type, route->device_id) + (1ull << 30));
     }
     state->program = std::make_unique<JobProgram>(
         start, [state] { return JobOrders{state->should_cancel, state->stop_with_checkpoint, state->is_paused}; });
