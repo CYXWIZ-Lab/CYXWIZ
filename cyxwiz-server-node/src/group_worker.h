@@ -12,13 +12,16 @@
 // worker builds only its stage and, over one stream to the coordinator for
 // the whole job, takes each step's activation (or rows, the first stage),
 // sends its output on, takes the gradient back and sends its input's
-// gradient back, and sends its whole state when a checkpoint is due. When the
+// gradient back, and sends its whole state when a checkpoint is due. A step's
+// batch travels in pieces when the model allows it, so that the stages work at
+// the same time; each steps its optimizer once a batch. When the
 // stream breaks, or the coordinator ends it because another stage dropped, the
 // worker keeps its stage built, joins again and is restored to the job's last
 // checkpoint, with every other stage.
 //
 // Every call is opened by this node. The worker runs on a thread of its own,
-// which is the only thread that touches the model.
+// which is the only thread that touches the model; while a stage trains, two
+// more read and write its stream (stage_link.h).
 
 #include <atomic>
 #include <cstdint>
