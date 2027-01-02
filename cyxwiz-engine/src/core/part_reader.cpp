@@ -552,7 +552,8 @@ public:
     void CountMissing(const PartPreparation& preparation, std::vector<MissingColumn>& missing) const override {
         TableReader::CountMissing(preparation, missing);
         if (IsText(Column())) return;
-        for (const auto& chunk : RowsTheRunReads(columns_.front(), preparation)->chunks()) {
+        const auto read = RowsTheRunReads(columns_.front(), preparation);  // may be made here: held while it is gone over
+        for (const auto& chunk : read->chunks()) {
             for (int64_t i = 0; i < chunk->length(); ++i) {
                 if (chunk->IsNull(i)) continue;
                 const List list = ListAt(*chunk, i);
