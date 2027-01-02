@@ -582,6 +582,25 @@ bool ReadConflicts(const Json& conflicts, VerifiedBackendPackManifest& output,
     return true;
 }
 
+// The add-ons a plugin pack needs: absent, or plugin ids, sorted, each once and
+// never the pack's own (plugin_requires in backend_pack_contract.py; both
+// suites run redist/tests/fixtures/plugin_requires_cases.json).
+bool ReadPluginRequires(const Json& signed_body,
+                        VerifiedBackendPackManifest& output,
+                        std::string& error) {
+    output.plugin_requires.clear();
+    if (!signed_body.contains("plugin_requires")) return true;
+    if (!ReadIdentifierArray(signed_body["plugin_requires"], output.plugin_requires, error) ||
+        output.plugin_requires.empty() ||
+        !std::is_sorted(output.plugin_requires.begin(), output.plugin_requires.end()) ||
+        std::binary_search(output.plugin_requires.begin(), output.plugin_requires.end(),
+                           output.plugin_id)) {
+        error = "Plugin pack requirements are invalid";
+        return false;
+    }
+    return true;
+}
+
 // Components, licenses and archive: the same rules for every manifest schema.
 bool ReadPayloadInventory(const Json& signed_body,
                           VerifiedBackendPackManifest& output,
@@ -659,11 +678,12 @@ bool VerifyPluginManifestBody(
     const std::string& client_version, const std::string& platform,
     const std::string& architecture) {
     std::string pack_kind;
-    // The plugin's own name and description are additive: a pack made before
-    // them has neither. Every other field is exact.
-    const std::size_t optional_fields =
-        (signed_body.is_object() && signed_body.contains("plugin_name") ? 1 : 0) +
-        (signed_body.is_object() && signed_body.contains("plugin_description") ? 1 : 0);
+    // The plugin's own name, its description and the plugins it needs are
+    // additive: a pack made before them has none. Every other field is exact.
+    std::size_t optional_fields = 0;
+    for (const char* field : {"plugin_name", "plugin_description", "plugin_requires"}) {
+        if (signed_body.is_object() && signed_body.contains(field)) ++optional_fields;
+    }
     if (!HasExactKeys(
             signed_body,
             {"pack_id", "pack_kind", "plugin_id", "package_version", "platform",
@@ -701,6 +721,7 @@ bool VerifyPluginManifestBody(
         return false;
     }
     output.kind = BackendPackManifestKind::PluginPack;
+    if (!ReadPluginRequires(signed_body, output, error)) return false;
     if (!ReadReleaseRange(signed_body["cyxwiz_release"], output, error) ||
         (!installed_evidence &&
          (!VersionAtLeast(client_version, output.minimum_cyxwiz_release) ||

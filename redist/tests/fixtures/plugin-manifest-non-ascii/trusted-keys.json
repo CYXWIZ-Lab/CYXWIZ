@@ -4,7 +4,7 @@
     {
       "key_id": "pack-fixture",
       "algorithm": "ed25519",
-      "public_key": "KggPuqb0AMTCJBH20vIN2uItd7QWuiIejeKgG5vZRHo",
+      "public_key": "bZiCSO0CYMavjhzITkSUByljrt4YL-q6cpLWiEIBjNY",
       "roles": [
         "pack"
       ],

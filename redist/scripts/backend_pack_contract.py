@@ -275,6 +275,23 @@ def _validate_conflicts(value: Any, pack_id: str) -> None:
         raise ContractError("signed.conflicts must be unique and exclude this pack")
 
 
+def plugin_requires(value: Any, field: str, plugin_id: str) -> list[str]:
+    """The plugin ids of the add-ons a plugin pack needs: sorted, each once.
+
+    The bootstrapper's verifier applies the same rule (ReadPluginRequires in
+    backend_pack_metadata_verifier.cpp); both suites run
+    redist/tests/fixtures/plugin_requires_cases.json.
+    """
+    ids = [_identifier(item, f"{field}[]") for item in _list(value, field)]
+    if not ids:
+        raise ContractError(f"{field} must not be empty: a pack that needs no add-on leaves it out")
+    if ids != sorted(set(ids)):
+        raise ContractError(f"{field} must be sorted and name each plugin once")
+    if plugin_id in ids:
+        raise ContractError(f"{field} must not name the pack's own plugin")
+    return ids
+
+
 def _validate_payload(signed: Mapping[str, Any]) -> None:
     component_paths = _validate_components(signed["components"])
     licenses = _list(signed["licenses"], "signed.licenses")
@@ -414,14 +431,16 @@ def validate_plugin_pack_manifest(document: Any) -> None:
             "architecture", "cyxwiz_release", "companion_base_id", "conflicts",
             "support_status", "components", "licenses", "archive", "generated_utc",
         },
-        # The plugin's own words, from its plugin.json; a pack made before
-        # the manifest carried them has neither.
-        {"plugin_name", "plugin_description"},
+        # The plugin's own words and the plugins it needs, from its
+        # plugin.json; a pack made before the manifest carried them has none.
+        {"plugin_name", "plugin_description", "plugin_requires"},
     )
     pack_id = _identifier(signed["pack_id"], "signed.pack_id")
     if signed["pack_kind"] != "plugin_pack":
         raise ContractError("a schema-2 manifest must be a plugin_pack")
-    _identifier(signed["plugin_id"], "signed.plugin_id")
+    plugin_id = _identifier(signed["plugin_id"], "signed.plugin_id")
+    if "plugin_requires" in signed:
+        plugin_requires(signed["plugin_requires"], "signed.plugin_requires", plugin_id)
     if "plugin_name" in signed:
         display_text(signed["plugin_name"], "signed.plugin_name", PLUGIN_NAME_MAX_BYTES)
     if "plugin_description" in signed:

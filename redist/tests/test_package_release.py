@@ -36,6 +36,12 @@ EXAMPLE_FILES = [
 PLUGIN_MANIFEST_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "plugin-manifest-non-ascii"
 NON_ASCII_PLUGIN_NAME = "Simulaci\u00f3n \u00fc"
 NON_ASCII_PLUGIN_DESCRIPTION = "F\u00edsica para rob\u00f3tica: p\u00e9ndulos, \u6d41\u4f53 \U0001F30A."
+# The add-ons that plugin needs, as its plugin.json lists them and as signed.
+FIXTURE_PLUGIN_DEPENDENCIES = [
+    {"id": "org.example.liquidos", "version": ">=1.0.0"},
+    {"id": "com.example.robot-worlds", "version": "^2.1.0"},
+]
+FIXTURE_PLUGIN_REQUIRES = ["com.example.robot-worlds", "org.example.liquidos"]
 
 SIGN_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "sign_pack_manifest.py"
 SIGN_SPEC = importlib.util.spec_from_file_location("sign_pack_manifest", SIGN_SCRIPT)
@@ -774,6 +780,8 @@ class PackageReleaseTests(unittest.TestCase):
         # This plugin.json has no name or description: the manifest has neither
         self.assertNotIn("plugin_name", signed)
         self.assertNotIn("plugin_description", signed)
+        # It lists no dependencies: no plugin_requires either
+        self.assertNotIn("plugin_requires", signed)
         self.assertEqual("cyxwiz-base-1.2.3-1-windows-x86_64", signed["companion_base_id"])
         self.assertEqual("diagnostic", signed["support_status"])
         sources = {item["path"]: item["source"] for item in signed["components"]}
@@ -851,6 +859,45 @@ class PackageReleaseTests(unittest.TestCase):
         package_release.validate_pack_manifest(manifest)
 
     @unittest.skipUnless(sys.platform == "win32", "Plugin packs are qualified on Windows first")
+    def test_plugin_pack_manifest_carries_the_plugins_dependencies(self) -> None:
+        plugin = self.create_plugin()
+        self.set_plugin_json(plugin, id="com.example.world-editor")
+        for dependencies, expected in (
+            # The ids alone, sorted; two version limits on one plugin name it once
+            ([{"id": "org.example.fluid-lab", "version": "*"}, {"id": "com.example.robot-worlds"}],
+             ["com.example.robot-worlds", "org.example.fluid-lab"]),
+            ([{"id": "com.example.robot-worlds", "version": ">=1.0.0"},
+              {"id": "com.example.robot-worlds", "version": "<2.0.0"}],
+             ["com.example.robot-worlds"]),
+            # None: the field is left out
+            ([], None),
+            (None, None),
+        ):
+            self.set_plugin_json(plugin, dependencies=dependencies)
+            _, archive = package_release.build_package(self.plugin_pack_args(plugin), self.script)
+            manifest = json.loads(archive.with_suffix(".zip.manifest.json").read_text(encoding="utf-8"))
+            package_release.validate_pack_manifest(manifest)
+            self.assertEqual(expected, manifest["signed"].get("plugin_requires"))
+            self.assertEqual(expected is not None, "plugin_requires" in manifest["signed"])
+
+    @unittest.skipUnless(sys.platform == "win32", "Plugin packs are qualified on Windows first")
+    def test_plugin_pack_refuses_dependencies_it_cannot_sign(self) -> None:
+        plugin = self.create_plugin()
+        self.set_plugin_json(plugin, id="com.example.world-editor")
+        for dependencies, message in (
+            ({"id": "com.example.robot-worlds"}, "\"dependencies\" is not a list"),
+            (["com.example.robot-worlds"], "has no plugin id"),
+            ([{"version": ">=1.0.0"}], "has no plugin id"),
+            ([{"id": ""}], "has no plugin id"),
+            ([{"id": 7}], "has no plugin id"),
+            ([{"id": "com.example.Robot Worlds"}], "is not a canonical identifier"),
+            ([{"id": "com.example.world-editor"}], "must not name the pack's own plugin"),
+        ):
+            self.set_plugin_json(plugin, dependencies=dependencies)
+            with self.assertRaisesRegex(package_release.PackageError, message):
+                package_release.build_package(self.plugin_pack_args(plugin), self.script)
+
+    @unittest.skipUnless(sys.platform == "win32", "Plugin packs are qualified on Windows first")
     def test_packaging_signs_a_plugin_manifest_with_a_non_ascii_name(self) -> None:
         """Python's half of the cross-language round trip.
 
@@ -869,7 +916,7 @@ class PackageReleaseTests(unittest.TestCase):
         plugin = self.create_plugin()
         self.set_plugin_json(
             plugin, id="org.example.simulacion", name=NON_ASCII_PLUGIN_NAME,
-            description=NON_ASCII_PLUGIN_DESCRIPTION,
+            description=NON_ASCII_PLUGIN_DESCRIPTION, dependencies=FIXTURE_PLUGIN_DEPENDENCIES,
         )
         args = self.artifact_args(
             "plugin", "--plugin-dir", str(plugin),
@@ -894,6 +941,7 @@ class PackageReleaseTests(unittest.TestCase):
         package_release.validate_pack_manifest(manifest)
         self.assertEqual(NON_ASCII_PLUGIN_NAME, manifest["signed"]["plugin_name"])
         self.assertEqual(NON_ASCII_PLUGIN_DESCRIPTION, manifest["signed"]["plugin_description"])
+        self.assertEqual(FIXTURE_PLUGIN_REQUIRES, manifest["signed"]["plugin_requires"])
         signed_bytes = archive.with_suffix(".zip.signed.json").read_bytes()
         self.assertEqual(package_release.canonical_json_bytes(manifest["signed"]), signed_bytes)
         # The canonical bytes carry the text as UTF-8, not as \u escapes
@@ -922,6 +970,7 @@ class PackageReleaseTests(unittest.TestCase):
         self.assertEqual(2, manifest["schema_version"])
         self.assertEqual(NON_ASCII_PLUGIN_NAME, manifest["signed"]["plugin_name"])
         self.assertEqual(NON_ASCII_PLUGIN_DESCRIPTION, manifest["signed"]["plugin_description"])
+        self.assertEqual(FIXTURE_PLUGIN_REQUIRES, manifest["signed"]["plugin_requires"])
         self.assertEqual(
             (PLUGIN_MANIFEST_FIXTURE / "signed.json").read_bytes(),
             package_release.canonical_json_bytes(manifest["signed"]),
