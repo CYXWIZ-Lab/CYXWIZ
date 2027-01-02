@@ -371,7 +371,9 @@ void DataLoaderDialog::RenderBalance() {
 void DataLoaderDialog::RenderAdvanced() {
     const auto& t = ui::CurrentTokens();
     const int workers = settings_.Int("num_workers");
-    const bool files = Facts().loaded && !Facts().table;
+    const auto& pins = pins_.Pins();
+    const bool files = (Facts().loaded && !Facts().table) ||
+                       std::any_of(pins.begin(), pins.end(), [](const cyxwiz::DataPin& pin) { return pin.type == cyxwiz::kPictureType || pin.type == cyxwiz::kSoundType; });
     Whole("Worker threads", "num_workers", 0, 64,
           files         ? "threads that read the files when they are prepared; 0 = every CPU core"
           : workers > 1 ? "CPU column conversion"
