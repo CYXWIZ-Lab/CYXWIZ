@@ -5,6 +5,7 @@
 #include "test_regression_rows.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -146,10 +147,108 @@ bool IsFailedRun(const TestingMetrics& m) {
     return !m.is_complete && !m.status_message.empty();
 }
 
+// Scatter row indices into descending score ranges before comparing them.
+// This keeps the exact double scores, bounds the auxiliary storage and lets
+// a background request stop between small sorts, even for very large runs.
+static bool OrderRegressionErrors(std::vector<double>& errors, std::vector<int>& order,
+                                  const std::function<bool()>& cancelled) {
+    const size_t n = errors.size();
+    const bool sorted = std::is_sorted(errors.begin(), errors.end(), std::greater<double>{});
+    if (sorted) std::vector<double>().swap(errors);
+    const auto before = [&](int a, int b) {
+        const double x = errors[static_cast<size_t>(a)], y = errors[static_cast<size_t>(b)];
+        return x != y ? x > y : a < b;
+    };
+    constexpr size_t block = 16384;
+    const auto sort_range = [&](size_t first, size_t end) {
+        if (cancelled && cancelled()) return false;
+        if (end - first < 2) return true;
+        auto begin = order.begin() + first, finish = order.begin() + end;
+        if (!cancelled || end - first < block) {
+            std::sort(begin, finish, before);
+            return true;
+        }
+        // Skewed data can still leave one large range. Interrupt the serial
+        // sort without changing its ordering predicate or adding a merge buffer.
+        struct SortCancelled {};
+        size_t comparisons = 0;
+        try {
+            std::sort(begin, finish, [&](int a, int b) {
+                if (++comparisons % block == 0 && cancelled()) throw SortCancelled{};
+                return before(a, b);
+            });
+        } catch (const SortCancelled&) {
+            return false;
+        }
+        return true;
+    };
+    if (sorted || n < block) {
+        order.reserve(n);
+        for (size_t i = 0; i < n; ++i) {
+            if (i % block == 0 && cancelled && cancelled()) return false;
+            order.push_back(static_cast<int>(i));
+        }
+        return sorted || sort_range(0, n);
+    }
+    // Scores are finite nonnegative means or -1 for missing. The last
+    // range is reserved for missing rows, which retain their original order.
+    constexpr size_t ranges = 256;
+    std::array<size_t, ranges + 1> offsets{};
+    const double high = *std::max_element(errors.begin(), errors.end());
+    const auto bucket = [high](double value) -> size_t {
+        if (value < 0) return ranges;
+        if (high <= 0) return 0;
+        return ranges - 1 - static_cast<size_t>((value / high) * (ranges - 1));
+    };
+    for (size_t i = 0; i < n; ++i) {
+        if (i % block == 0 && cancelled && cancelled()) return false;
+        ++offsets[bucket(errors[i])];
+    }
+    size_t start = 0;
+    for (auto& count : offsets) {
+        const size_t length = count;
+        count = start;
+        start += length;
+    }
+    order.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+        if (i % block == 0 && cancelled && cancelled()) return false;
+        order[offsets[bucket(errors[i])]++] = static_cast<int>(i);
+    }
+    start = 0;
+    for (size_t i = 0; i < ranges; ++i) {
+        if (offsets[i] != start && !sort_range(start, offsets[i])) return false;
+        start = offsets[i];
+    }
+    return true;
+}
+
 double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t limit, std::vector<int>& order) {
+    return RankRegressionRows(m, rows, limit, order, {});
+}
+
+double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t limit, std::vector<int>& order,
+                          const std::function<bool()>& cancelled) {
     order.clear();
-    if (!rows.count || !rows.FitsView()) return NAN;
+    const auto kept = KeptRegressionRows(m);
+    if (!rows.count || rows.problem || !rows.FitsView() || rows.count != kept.count || rows.width != kept.width ||
+        (cancelled && cancelled())) return NAN;
     limit = std::min(limit, rows.count);
+    double bias = 0.0;
+    size_t measured = 0;
+    if (!limit) {
+        // The overview needs only the signed bias. Avoid both the ranking
+        // storage and the per-row absolute error reduction.
+        for (size_t i = 0; i < m.regression_truth.size(); ++i) {
+            if (i && i % 4096 == 0 && cancelled && cancelled()) return NAN;
+            const double e = static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
+            if (!std::isfinite(e)) continue;
+            bias += e;
+            ++measured;
+        }
+        if (cancelled && cancelled()) return NAN;
+        return measured ? bias / static_cast<double>(measured) : NAN;
+    }
     // The panel needs every row. The evaluation node usually needs only
     // twenty, so keep its worst k rows in a heap instead of sorting the run.
     struct Entry { double error; int index; };
@@ -160,13 +259,12 @@ double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t l
     std::vector<double> errors;
     if (limit == rows.count) errors.reserve(rows.count);
     else heap.reserve(limit);
-    double bias = 0.0;
-    size_t measured = 0;
     for (size_t row = 0; row < rows.count; ++row) {
         double absolute = 0.0;
         size_t count = 0;
         for (size_t target = 0; target < rows.width; ++target) {
             const size_t i = row * rows.width + target;
+            if (i && i % 4096 == 0 && cancelled && cancelled()) return NAN;
             const double e = static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
             if (!std::isfinite(e)) continue;
             bias += e;
@@ -177,7 +275,7 @@ double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t l
         const Entry item{count ? absolute / static_cast<double>(count) : -1.0, static_cast<int>(row)};
         if (limit == rows.count) {
             errors.push_back(item.error);
-        } else if (limit && (heap.size() < limit || worse(item, heap.front()))) {
+        } else if (heap.size() < limit || worse(item, heap.front())) {
             if (heap.size() == limit) {
                 std::pop_heap(heap.begin(), heap.end(), worse);
                 heap.pop_back();
@@ -186,15 +284,20 @@ double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t l
             std::push_heap(heap.begin(), heap.end(), worse);
         }
     }
-    order.reserve(limit);
+    if (cancelled && cancelled()) return NAN;
     if (limit == rows.count) {
-        for (size_t i = 0; i < limit; ++i) order.push_back(static_cast<int>(i));
-        std::sort(order.begin(), order.end(), [&](int a, int b) {
-            return worse({errors[static_cast<size_t>(a)], a}, {errors[static_cast<size_t>(b)], b});
-        });
+        if (!OrderRegressionErrors(errors, order, cancelled)) {
+            order.clear();
+            return NAN;
+        }
     } else {
         std::sort_heap(heap.begin(), heap.end(), worse);
+        order.reserve(limit);
         for (const auto& item : heap) order.push_back(item.index);
+    }
+    if (cancelled && cancelled()) {
+        order.clear();
+        return NAN;
     }
     return measured ? bias / static_cast<double>(measured) : NAN;
 }
@@ -209,7 +312,7 @@ std::string ClassName(const TestingMetrics& m, int index) {
     return "Class " + std::to_string(index);
 }
 
-View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
+static View BuildTestView(const TestingMetrics& m, const TestingMetrics* previous, bool rank_regression) {
     View v;
     v.kind = m.causal_lm_mode ? "causal_lm" : m.regression_mode ? "regression"
            : MeasuredInsteadOfAccuracy(m.measure) ? m.measure->task
@@ -405,7 +508,7 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
     // target value) and the rows by their mean |error|, largest first.
     if (m.regression_mode) {
         const auto rows = KeptRegressionRows(m);
-        const double bias = RankRegressionRows(m, rows, rows.count, v.largest_errors);
+        const double bias = RankRegressionRows(m, rows, rank_regression ? rows.count : 0, v.largest_errors);
         if (std::isfinite(bias)) {
             v.facts.emplace_back("Bias", (bias >= 0.0 ? "+" : "") + Fixed(bias, 4) +
                                              (bias > 0.0 ? " (predicts high)" : bias < 0.0 ? " (predicts low)" : ""));
@@ -418,6 +521,14 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
         v.comparison_note = std::move(comparison.note);
     }
     return v;
+}
+
+View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
+    return BuildTestView(m, previous, true);
+}
+
+View BuildUnrankedView(const TestingMetrics& m, const TestingMetrics* previous) {
+    return BuildTestView(m, previous, false);
 }
 
 ThresholdFigures threshold_detail::AtPoint(const ROCCurveData& roc, int positives, int negatives, size_t at) {

@@ -73,11 +73,16 @@ public:
                 else task.MarkFailed(result->error);
             },
             nullptr,
-            [this, alive, result, ticket](bool, const std::string&) {
+            [this, alive, result, ticket](bool success, const std::string& error) {
                 if (alive.expired() || ticket != ticket_) return;  // cancelled or asked again since
                 task_id_ = 0;
-                if (result->ok()) answer_ = result;
-                else error_ = result->error == "Cancelled." ? std::string() : result->error;
+                // A task can be cancelled before work runs or throw before
+                // assigning its answer. A default answer may still say ok().
+                if (success && result->ok()) {
+                    answer_ = result;
+                } else if (result->error != "Cancelled.") {
+                    error_ = result->error.empty() ? error : result->error;
+                }
             },
             alive_);
     }
