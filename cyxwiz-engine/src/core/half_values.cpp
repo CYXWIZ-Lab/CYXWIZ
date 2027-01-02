@@ -33,10 +33,7 @@ HalfValues PackHalf(std::string_view floats) {
         if (size > largest && std::isfinite(size)) largest = size;
     }
     HalfValues packed;
-    if (largest > 0.0f) {
-        std::frexp(largest, &packed.exponent);  // largest < 2^exponent
-        packed.exponent -= kLargestAt;
-    }
+    if (largest > 0.0f) packed.exponent = std::ilogb(largest) + 1 - kLargestAt;  // largest < 2^(ilogb + 1)
     // As a double: the scale of a very small value is more than a float holds.
     const double scale = std::ldexp(1.0, -packed.exponent);
     packed.bytes.resize(count * sizeof(uint16_t));
