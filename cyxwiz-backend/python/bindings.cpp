@@ -364,8 +364,11 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("set_active", &cyxwiz::Device::SetActive)
         .def("is_active", &cyxwiz::Device::IsActive)
         .def_static("get_available_devices", &cyxwiz::Device::GetAvailableDevices)
+        // GetCurrentDevice reuses thread-local storage on every query,
+        // including is_active(). Keep a snapshot owned by the Python caller.
         .def_static("get_current_device", &cyxwiz::Device::GetCurrentDevice,
-                   py::return_value_policy::reference);
+                   py::return_value_policy::copy,
+                   "Return a snapshot of this thread's active device, or None if unavailable.");
 
     BindTensor(m);
 
