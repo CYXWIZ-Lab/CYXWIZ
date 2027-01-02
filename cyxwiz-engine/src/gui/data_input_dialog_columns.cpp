@@ -161,12 +161,18 @@ void DataInputDialog::ForgetOldRecordings() {
     columns_page_->Restore(node_->parameters);
 }
 
+std::string DataInputDialog::OldRecordingsProblem() const {
+    std::string why = old_recordings_->problem;
+    if (!why.empty() && why.back() == '.') why.pop_back();
+    return "'" + cyxwiz::PathText(cyxwiz::PathFromText(file_path_).filename()) + "' cannot be read: " + why + ". Choose the file again on the Source tab.";
+}
+
 void DataInputDialog::RenderOldRecordings() {
     if (!old_recordings_ || !file_path_[0]) return;
     const auto& t = cyxwiz::ui::CurrentTokens();
     if (old_recordings_->problem.empty() && old_recordings_->renamed.empty()) return;  // another file was chosen
     if (!old_recordings_->problem.empty()) {
-        cyxwiz::ui::NoticeLine("The file of the recordings cannot be read: " + old_recordings_->problem + " Choose it again on the Source tab.", t.warning);
+        cyxwiz::ui::NoticeLine(OldRecordingsProblem(), t.warning);
         return;
     }
     cyxwiz::ui::NoticeLine("This graph was saved by an older version, with recordings and their texts as one use of a file. They are columns of a table now, "

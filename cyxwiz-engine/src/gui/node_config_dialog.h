@@ -445,6 +445,7 @@ private:
     // as the table it is, and saved so by Apply. Nothing of it changes before.
     void ReadOldRecordings();
     void ForgetOldRecordings();  // another file or folder was chosen: nothing is known of its columns
+    std::string OldRecordingsProblem() const;  // why its file is not read, and what to do
     void RenderOldRecordings();
     std::optional<cyxwiz::audio_input_view::RecordingsAsTable> old_recordings_;
     // The Data Loaders' pins that read such a file's columns, by the names a

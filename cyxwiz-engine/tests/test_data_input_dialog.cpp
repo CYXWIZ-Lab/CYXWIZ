@@ -809,8 +809,8 @@ void TestOldRecordings(const std::string& utterances) {
     Check(s.Pins() == pins && !Has(s.text, "older version"), "the Data Loader keeps its pins: " + s.Pins());
     Check(s.KeptTogether() == "speaker", "and the Data Split keeps a speaker's rows together, as before: " + s.KeptTogether());
     s.Undo();
-    Check(s.Saved("file_category") == "paired_speech" && s.Saved("audio_durations_unit") == "seconds" && s.Saved("column_reading") == "(not there)" && !s.CanUndo(),
-          "one Undo gives the old graph back");
+    Check(s.Saved("file_category") == "paired_speech" && s.Saved("audio_durations_unit") == "seconds" && s.Saved("column_reading").empty() && !s.CanUndo(),
+          "one Undo gives the old graph back: " + s.Saved("file_category") + ", " + s.Saved("audio_durations_unit") + ", " + s.Saved("column_reading") + (s.CanUndo() ? ", and another Undo is left" : ""));
     Check(s.KeptTogether().empty(), "the Data Split too");
     Check(Has(s.text, "saved by an older version"), "and the window shows it: " + OnOneLine(s.text));
 
@@ -847,10 +847,12 @@ void TestTextsAsWritten() {
     Check(Has(s.text, "007"), "and the page shows it: " + OnOneLine(s.text));
     const std::string again = s.Apply();
     Check(Has(again, "Already loaded"), "once: " + again);
-    s.OpenRow(0);
-    s.Choose("Numbers##type_numbers");
+    s.Choose("Numbers##type_numbers");  // its card is still open
     s.Apply();
     Check(cells() == numbers, "without the choice they are numbers again: " + cells());
+    s.Undo();
+    s.Apply();
+    Check(cells() == "string 007 nan 042 null", "an Undo to Text does not keep the numbers that are loaded: " + cells());
 }
 
 // A table with sounds and numbers counted in them: what Apply finds.
@@ -862,7 +864,7 @@ void TestWhatApplyFinds(const std::string& utterances, const std::string& people
     s.OpenRow(3);
     Check(Has(s.text, "Only numbers") && Has(s.text, "given to the graph as they are"), "a number list begins as only numbers: " + OnOneLine(s.text));
     s.Choose("This Mel's frames##set_counted_in");
-    Check(s.Saved("column_reading") == "(not there)", "a setting is the page's until Apply");
+    Check(s.Saved("column_reading").empty(), "a setting is the page's until Apply");
     s.Apply();
     Check(s.Saved("column_reading") == "{\"durations\":{\"counted_in\":\"mel_frames\"}}", "then the node's: " + s.Saved("column_reading"));
     Check(s.Until([&] { return Has(s.text, "0 of 40 rows usable"); }), "the rows that can be used are counted: " + OnOneLine(s.text));
@@ -886,7 +888,7 @@ void TestWhatApplyFinds(const std::string& utterances, const std::string& people
     s.Until([&, frames = 0]() mutable { return ++frames > 40; });
     Check(stand_in.asked == asked && Has(s.text, "40 of 40 rows usable"), "a second Apply does not read them again");
     s.Undo();
-    Check(s.Saved("column_reading") == "{\"durations\":{\"counted_in\":\"mel_frames\"}}" && Has(s.text, "Settings changed since"), "an Undo of the setting says the same: " + OnOneLine(s.text));
+    Check(s.Saved("column_reading") == "{\"durations\":{\"counted_in\":\"mel_frames\"}}" && Has(s.text, "Settings changed since"), "an Undo of the setting says the same, of the table that is loaded: " + OnOneLine(s.text));
 
     stand_in.waits = true;
     s.Apply();

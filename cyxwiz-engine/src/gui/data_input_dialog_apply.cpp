@@ -32,17 +32,15 @@ namespace fs = std::filesystem;
 namespace gui {
 void DataInputDialog::Apply() {
     if (!node_) return;
-    // One Undo step puts back what the user changed.
-    const auto old = std::exchange(old_recordings_, std::nullopt);
-    if (old && !old->problem.empty() && !CloudSourceChosen()) {
+    if (old_recordings_ && !old_recordings_->problem.empty() && !CloudSourceChosen()) {
         apply_success_ = false;
-        apply_status_message_ = "The file of the recordings cannot be read: " + old->problem;
-        old_recordings_ = old;
+        apply_status_message_ = OldRecordingsProblem();
         return;
     }
+    const auto old = std::exchange(old_recordings_, std::nullopt);
     if (old || columns_page_->ChangesLoad()) has_changes_ = true;
     const bool edited = has_changes_ || columns_page_->Changed();
-    auto parameters_before = node_->parameters;
+    auto parameters_before = node_->parameters;  // one Undo step puts back what the user changed
     if (old) {
         cyxwiz::audio_input_view::EraseRecordingKeys(node_->parameters);
         node_->parameters["file_category"] = data_input::FileCategoryParam(file_category_);
@@ -196,17 +194,6 @@ void DataInputDialog::ApplyToNode() {
     // auto-detect, surprising users who explicitly asked for disk-backed.
     node_->parameters["force_disk_backed"] = force_disk_backed_ ? "true" : "false";
 
-    // Persist audio layout + FlatWithCSV fields so reopen restores them.
-    // Without this, picking FlatWithCSV and a labels CSV, closing the dialog,
-    // and reopening would silently reset to ClassSubdirs and lose the CSV
-    // path, causing the next Apply to fail with "no class subdirectories".
-    node_->parameters["audio_layout"] =
-        std::to_string(static_cast<int>(audio_layout_));
-    node_->parameters["audio_labels_csv"] = audio_labels_csv_;
-    node_->parameters["audio_filename_col"] = audio_filename_col_;
-    node_->parameters["audio_label_col"] = audio_label_col_;
-    node_->parameters["audio_group_col"] = audio_group_col_;
-
     // Source-specific parameters
     {
         node_->parameters["file_type"] =
@@ -243,6 +230,12 @@ void DataInputDialog::ApplyToNode() {
             node_->parameters["labels_csv"] = labels_csv_;
             node_->parameters["image_layout"] = std::to_string(static_cast<int>(image_layout_));
         } else if (file_category_ == FileCategory::Audio) {
+            // A node that is opened again shows them, and its next Apply loads the same set.
+            node_->parameters["audio_layout"] = std::to_string(static_cast<int>(audio_layout_));
+            node_->parameters["audio_labels_csv"] = audio_labels_csv_;
+            node_->parameters["audio_filename_col"] = audio_filename_col_;
+            node_->parameters["audio_label_col"] = audio_label_col_;
+            node_->parameters["audio_group_col"] = audio_group_col_;
             node_->parameters["sample_rate"] = std::to_string(sample_rate_);
             node_->parameters["max_duration"] = std::to_string(duration_sec_);
             node_->parameters["audio_clip_mode"] = cyxwiz::AudioClipModeWord(clip_mode_);
