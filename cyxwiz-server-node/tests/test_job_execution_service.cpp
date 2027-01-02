@@ -3599,6 +3599,20 @@ TEST_CASE("The program and its libraries are opened to jobs once", "[closed_in]"
     fs::rename(folder / "elsewhere" / "other.dll", folder / "other.dll");  // as an installer moves files in
     CHECK(OpenProgramToJobs(program) == std::vector{folder / "other.dll"});
     CHECK(OpenProgramToJobs(program).empty());
+
+    // Copied there by an administrator: all may change it, and the node's account may not say who else
+    PSECURITY_DESCRIPTOR rights = nullptr;
+    REQUIRE(ConvertStringSecurityDescriptorToSecurityDescriptorA("D:P(A;;0x1301bf;;;WD)(A;;0x1301bf;;;OW)", SDDL_REVISION_1,
+                                                                 &rights, nullptr));
+    REQUIRE(SetFileSecurityW(program.c_str(), DACL_SECURITY_INFORMATION, rights));
+    LocalFree(rights);
+    std::string why;
+    try {
+        OpenProgramToJobs(program);
+    } catch (const std::runtime_error& e) {
+        why = e.what();
+    }
+    CHECK(why == "jobs may not read the node's own files, which have to belong to the account that it runs under");
     fs::remove_all(folder);
 }
 

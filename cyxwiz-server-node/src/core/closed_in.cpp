@@ -267,17 +267,20 @@ std::vector<fs::path> OpenProgramToJobs(const fs::path& program) {
     const auto every_container = SidOf("S-1-15-2-1");  // as Windows opens its own folder, and Program Files
     const auto opened = [&](const fs::path& path) { return Rights(path).Allow(kReads, {jobs.get(), every_container.get()}); };
     std::vector<fs::path> done;
-    const auto open = [&](const fs::path& path, DWORD inheritance = NO_INHERITANCE) {
-        if (opened(path)) return;
-        if (const DWORD error = Give(path, jobs.get(), kReads, inheritance)) {
-            spdlog::warn("The programs of jobs may not read {}: {}", PathText(path), Words(error));
-        } else {
-            done.push_back(path);
-        }
+    const auto open = [&](const fs::path& path, DWORD inheritance = NO_INHERITANCE) -> DWORD {
+        if (opened(path)) return ERROR_SUCCESS;
+        const DWORD error = Give(path, jobs.get(), kReads, inheritance);
+        if (error) spdlog::warn("The programs of jobs may not read {}: {}", PathText(path), Words(error));
+        else done.push_back(path);
+        return error;
     };
 
     OpenDesktopTo(jobs.get(), every_container.get());
-    open(program);
+    // Put there by an administrator, a file is not the node's to open, and no job could begin. Renters
+    // read this too: which file it is stands in the log
+    if (open(program) == ERROR_ACCESS_DENIED) {
+        throw std::runtime_error("jobs may not read the node's own files, which have to belong to the account that it runs under");
+    }
     std::set<fs::path> folders{program.parent_path()};
     for (const auto& library : LoadedLibraries()) {
         if (!opened(library)) folders.insert(library.parent_path());

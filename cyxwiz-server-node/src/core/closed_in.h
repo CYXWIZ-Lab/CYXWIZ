@@ -53,7 +53,8 @@ private:
 
 // Lets the programs of jobs read the job program and the libraries beside it, and those beside
 // the ones that this process uses, for they are the same. No other file in these folders. Only
-// where that is not so yet. Returns the files and folders it opened.
+// where that is not so yet. Returns the files and folders it opened. Throws std::runtime_error when
+// this account may not open the program itself.
 std::vector<std::filesystem::path> OpenProgramToJobs(const std::filesystem::path& program);
 
 // Takes the containers off Windows's list that a node left there when it was ended. Only when no
