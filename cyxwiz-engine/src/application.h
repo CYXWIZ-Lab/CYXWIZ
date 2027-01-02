@@ -41,7 +41,7 @@ private:
     void UpdateWindowTitle();
     void RenderPythonWait();
     void MainLoop();
-    void HandleInput();
+    void HandleInput(unsigned& deferred_wakes);
     void Update(float delta_time);
     void Render();
     void LoadFonts(ImGuiIO& io);

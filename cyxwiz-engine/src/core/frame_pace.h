@@ -25,6 +25,22 @@ constexpr FramePace PaceOf(bool minimised, bool idle, bool keep_full_rate, bool 
     return FramePace::Full;
 }
 
+// The platform wait may return on unrelated messages. Poll once before
+// entering this loop so even an overdue frame handles input. Count time
+// spent drawing the last frame towards the interval, never restart it.
+template <typename Clock, typename Wait, typename Active>
+bool WaitForIdleFrame(double deadline, Clock now, Wait wait, Active active, unsigned& deferred_wakes) {
+    if (active()) return true;
+    for (;;) {
+        const double remaining = deadline - now();
+        if (remaining <= 0.0) return false;
+        wait(remaining);
+        if (active()) return true;
+        if (now() >= deadline) return false;
+        ++deferred_wakes;
+    }
+}
+
 // "Full speed", "30 frames a second (another window is in front)", ...
 constexpr const char* PaceText(FramePace pace) {
     switch (pace) {

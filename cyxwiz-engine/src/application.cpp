@@ -377,12 +377,16 @@ static bool ShowStartupWindow(GLFWwindow* window) {
 #endif
 
 bool CyxWizApp::Initialize() {
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
     // Setup GLFW
     glfwSetErrorCallback(glfw_error_callback);
     if (!glfwInit()) {
         spdlog::error("Failed to initialize GLFW");
         return false;
     }
+
+    const auto glfw_ready = Clock::now();
 
     // GL version configuration - try multiple versions for macOS compatibility
     const char* glsl_version = nullptr;
@@ -445,6 +449,7 @@ bool CyxWizApp::Initialize() {
         return false;
     }
 
+    const auto window_created = Clock::now();
     // Load window icon
     load_window_icon(window_);
 
@@ -458,15 +463,24 @@ bool CyxWizApp::Initialize() {
     glfwFocusWindow(window_);
 #endif
 
+    const auto decorated = Clock::now();
     glfwMakeContextCurrent(window_);
     glfwSwapInterval(1); // Enable vsync
+    const auto context_ready = Clock::now();
 
     // Initialize GLAD - Load OpenGL function pointers
     if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress)) {
         spdlog::error("Failed to initialize GLAD");
         return false;
     }
+    const auto gl_ready = Clock::now();
     spdlog::info("Window ready: OpenGL {}.{}", GLVersion.major, GLVersion.minor);
+    using Seconds = std::chrono::duration<double>;
+    spdlog::info("Window startup (s): GLFW {:.3f}, create {:.3f}, decorate/show {:.3f}, "
+                 "make current and vsync {:.3f}, GL loader {:.3f}",
+                 Seconds(glfw_ready - start).count(), Seconds(window_created - glfw_ready).count(),
+                 Seconds(decorated - window_created).count(), Seconds(context_ready - decorated).count(),
+                 Seconds(gl_ready - context_ready).count());
 
     // Setup Dear ImGui context
     IMGUI_CHECKVERSION();
@@ -642,6 +656,11 @@ bool CyxWizApp::Initialize() {
 
 int CyxWizApp::Run() {
     last_frame_time_ = glfwGetTime();
+    const double loop_start = last_frame_time_;
+    bool workspace_presented = false;
+    double sample_start = loop_start, input_seconds = 0.0, frame_seconds = 0.0;
+    unsigned presented = 0, early_wakes = 0, deferred_wakes = 0;
+    auto sample_pace = cyxwiz::CurrentFramePace();
 
     while (running_) {
         // Check if user is trying to close the window
@@ -664,11 +683,11 @@ int CyxWizApp::Run() {
             }
         }
 
-        double current_time = glfwGetTime();
-        float delta_time = static_cast<float>(current_time - last_frame_time_);
-        last_frame_time_ = current_time;
-
-        HandleInput();
+        const double current_time = glfwGetTime();
+        HandleInput(deferred_wakes);
+        const double after_input = glfwGetTime();
+        const float delta_time = static_cast<float>(after_input - last_frame_time_);
+        last_frame_time_ = after_input;
         Update(delta_time);
         // A minimised window has nothing to show: keep background work and
         // event handling going, skip the frame (TOFIX129 step 0.7).
@@ -677,6 +696,36 @@ int CyxWizApp::Run() {
             continue;
         }
         Render();
+        // Render returns after the main window's buffer swap. A toolbar
+        // layout or the Python wait screen is not the first workspace frame.
+        const double swapped = glfwGetTime();
+        if (!workspace_presented && main_window_) {
+            workspace_presented = true;
+            spdlog::debug("First workspace frame swapped {:.3f} s after entering the run loop",
+                          swapped - loop_start);
+        }
+        const auto pace = cyxwiz::CurrentFramePace();
+        if (!log_idle_transitions_ || sample_pace != pace) {
+            sample_pace = pace;
+            sample_start = swapped;
+            input_seconds = frame_seconds = 0.0;
+            presented = early_wakes = deferred_wakes = 0;
+        } else {
+            ++presented;
+            input_seconds += after_input - current_time;
+            frame_seconds += swapped - after_input;
+            if (pace == cyxwiz::FramePace::Idle && after_input - current_time < IDLE_FRAME_TIME * 0.9)
+                ++early_wakes;
+            if (swapped - sample_start >= 5.0) {
+                spdlog::debug("Frame sample: {} swaps in {:.2f} s, events {:.2f} ms/frame, "
+                              "update to swap {:.2f} ms/frame, {} short idle waits, {} deferred wakes",
+                              presented, swapped - sample_start, 1000.0 * input_seconds / presented,
+                              1000.0 * frame_seconds / presented, early_wakes, deferred_wakes);
+                sample_start = swapped;
+                input_seconds = frame_seconds = 0.0;
+                presented = early_wakes = deferred_wakes = 0;
+            }
+        }
     }
 
     return 0;
@@ -810,7 +859,26 @@ void CyxWizApp::HandleCloseRequest() {
     ImGui::EndPopup();
 }
 
-void CyxWizApp::HandleInput() {
+// GLFW callbacks have queued these events, but ImGui will only consume
+// them at NewFrame. This includes input sent to a detached panel.
+static bool PendingWindowActivity(GLFWwindow* window) {
+    if (glfwWindowShouldClose(window) || glfwGetWindowAttrib(window, GLFW_ICONIFIED)) return true;
+    for (const auto& event : ImGui::GetCurrentContext()->InputEventsQueue) {
+        if (event.Type != ImGuiInputEventType_MouseViewport) return true;
+    }
+    int width, height;
+    glfwGetWindowSize(window, &width, &height);
+    const auto size = ImGui::GetIO().DisplaySize;
+    if (size.x != width || size.y != height) return true;
+    for (const auto* viewport : ImGui::GetPlatformIO().Viewports) {
+        if (viewport != ImGui::GetMainViewport() &&
+            (viewport->PlatformRequestClose || viewport->PlatformRequestResize || viewport->PlatformRequestMove))
+            return true;
+    }
+    return false;
+}
+
+void CyxWizApp::HandleInput(unsigned& deferred_wakes) {
     double current_time = glfwGetTime();
 
     // Check for ACTUAL user activity (not just "ImGui wants input")
@@ -829,15 +897,30 @@ void CyxWizApp::HandleInput() {
 
     // Training, a plugin with something moving (a running simulation) and a
     // sound's playhead need the full frame rate without input.
-    const bool keep_full_rate = cyxwiz::TrainingManager::Instance().IsTrainingActive() ||
-                                cyxwiz::plugin::EnginePluginContext::FullFrameRateRequested() ||
-                                (main_window_ && main_window_->SoundPlaying());
+    const auto needs_animation = [this] {
+        return cyxwiz::TrainingManager::Instance().IsTrainingActive() ||
+               cyxwiz::plugin::EnginePluginContext::FullFrameRateRequested() ||
+               (main_window_ && main_window_->SoundPlaying());
+    };
+    const bool keep_full_rate = needs_animation();
 
     if (has_activity || keep_full_rate) {
         last_activity_time_ = current_time;
         is_idle_ = false;
     } else if (current_time - last_activity_time_ > IDLE_TIMEOUT) {
         is_idle_ = true;
+    }
+
+    // Pump even if rendering the last frame used the entire interval.
+    // A click, resize or close must interrupt the wait before the next swap.
+    if (is_idle_ && !glfwGetWindowAttrib(window_, GLFW_ICONIFIED)) {
+        glfwPollEvents();
+        if (cyxwiz::WaitForIdleFrame(last_frame_time_ + IDLE_FRAME_TIME, glfwGetTime, glfwWaitEventsTimeout,
+                                     [&] { return PendingWindowActivity(window_) || needs_animation(); },
+                                     deferred_wakes)) {
+            last_activity_time_ = glfwGetTime();
+            is_idle_ = false;
+        }
     }
 
     const bool focused = glfwGetWindowAttrib(window_, GLFW_FOCUSED) != 0 || gui::SeparateWindowFocused();
@@ -853,9 +936,7 @@ void CyxWizApp::HandleInput() {
     }
 
     switch (pace) {
-        case cyxwiz::FramePace::Idle:
-            // Use wait with timeout for reduced CPU/GPU usage when idle
-            glfwWaitEventsTimeout(IDLE_FRAME_TIME);
+        case cyxwiz::FramePace::Idle:  // events pumped up to the idle deadline above
             break;
         case cyxwiz::FramePace::NotInFront:
             // Another window has focus: 30 frames a second is plenty for a
@@ -971,7 +1052,7 @@ void CyxWizApp::Render() {
             start_page_->SetPythonStatus(std::move(status));
         }
         python_setup_->Render();
-        if (python_setup_->Settled()) python_configured_ = true;
+        if (!python_configured_ && python_setup_->Settled()) python_configured_ = true;
         // A project was chosen before the scan finished: say why the
         // workspace has not opened yet.
         if (!start_page_ && project_selected_ && python_setup_->Scanning()) RenderPythonWait();

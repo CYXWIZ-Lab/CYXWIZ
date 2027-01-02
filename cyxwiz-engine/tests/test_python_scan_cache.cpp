@@ -47,6 +47,21 @@ int main() {
         return it->second;
     };
 
+    ScanResult startup = scan;
+    startup.found.resize(1);
+    startup.configured_only = true;
+    const auto preferred = ScanCacheFromJson(ScanCacheToJson(CacheOf(startup, "3.12", stamp_of)));
+    Check(preferred && preferred->configured_only, "a preferred-only check keeps its scope on disk");
+    const auto& path = startup.found.front().path;
+    const auto ready = ResultFromCache(*preferred, path, "3.12", stamp_of);
+    Check(ready && ready->configured_ok && ready->configured_only, "reopen the same configured runtime");
+    Check(!ResultFromCache(*preferred, "", "3.12", stamp_of), "clearing the preference requires discovery");
+    Check(!ResultFromCache(*preferred, scan.found.back().path, "3.12", stamp_of), "different preference");
+    Check(!ScanCacheFromJson(R"({"version":1,"configured_only":"bad","interpreters":[]})"),
+          "invalid cache field types trigger validation");
+    const auto old = ScanCacheFromJson(R"({"version":1,"interpreters":[]})");
+    Check(old && !old->configured_only, "existing cache files describe a full scan");
+
     const ScanCache cache = CacheOf(scan, "3.12", stamp_of);
     Check(cache.entries.size() == 2, "both interpreters cached");
     const auto back = ScanCacheFromJson(ScanCacheToJson(cache));

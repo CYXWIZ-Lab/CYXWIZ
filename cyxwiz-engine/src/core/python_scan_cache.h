@@ -5,7 +5,8 @@
 // PC). The cache is used while every interpreter it lists is still there
 // unchanged (same size and modified time), one of them is usable, the saved
 // path is among them, and the Engine needs the same Python as when it was
-// written. Anything else, or "Scan again" in the Python dialog, scans fully.
+// written. A preferred-only result is valid just for that configured path.
+// Opening the chooser or using "Scan again" discovers all alternatives.
 
 #include "python_setup_presentation.h"
 
@@ -31,6 +32,7 @@ struct ScanCache {
         FileStamp stamp;
     };
     std::vector<Entry> entries;
+    bool configured_only = false;
 };
 
 std::string ScanCacheToJson(const ScanCache& cache);
@@ -45,7 +47,7 @@ std::optional<FileStamp> StampOfFile(const std::string& path);
 std::optional<ScanResult> ResultFromCache(const ScanCache& cache, const std::string& configured,
                                           const std::string& required, const StampOf& stamp_of);
 
-// A cache of a full scan's result.
+// Preserve whether this was a startup check or a full inventory.
 ScanCache CacheOf(const ScanResult& scan, const std::string& required, const StampOf& stamp_of);
 
 }  // namespace cyxwiz::pythonsetup

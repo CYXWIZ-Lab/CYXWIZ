@@ -76,9 +76,14 @@ pythonsetup::ScanResult RunScan(std::string configured, std::filesystem::path ca
             configured_listed = true;
         }
     }
-    for (const auto& p : core::PythonDetector::FindAllPythonInstallations()) {
-        if (configured_listed && p.executable_path == configured) continue;
-        r.found.push_back(ToCandidate(p));
+    // A validated preference (including the bundled runtime) already wins.
+    // Starting the editor does not require probing unrelated interpreters.
+    r.configured_only = use_cache && r.configured_ok && r.found.front().path == configured;
+    if (!r.configured_only) {
+        for (const auto& p : core::PythonDetector::FindAllPythonInstallations()) {
+            if (configured_listed && p.executable_path == r.found.front().path) continue;
+            r.found.push_back(ToCandidate(p));
+        }
     }
     r.scanned = true;
     r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -174,6 +179,8 @@ PythonSetupDialog::Outcome PythonSetupDialog::Render() {
     options.size = ImVec2(700.0f, 440.0f);
     options.min_size = ImVec2(520.0f, 380.0f);
     if (!BeginDialog(kTitle, options)) return Outcome::None;
+    // Also handles opening the chooser while the initial check is still pending.
+    if (scan_.configured_only && !scanning_) StartScan(false);
     const Tokens& t = CurrentTokens();
     const pythonsetup::PythonView view = View();
 

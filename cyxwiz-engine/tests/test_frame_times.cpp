@@ -88,6 +88,31 @@ int main() {
               std::string(cyxwiz::PaceText(FramePace::Minimised)) == "Not drawing (the window is minimised)",
           "the pace in words");
 
+    // An idle frame is due 100 ms after the preceding update, even if
+    // drawing took 14 ms and unrelated messages arrive during the wait.
+    double now = 0.014;
+    unsigned wakes = 0;
+    int waits = 0;
+    bool active = false;
+    auto idle = [&](auto wait) {
+        return cyxwiz::WaitForIdleFrame(0.1, [&] { return now; }, wait, [&] { return active; }, wakes);
+    };
+    const bool interrupted = idle([&](double seconds) {
+        ++waits;
+        if (waits == 1) Check(Near(seconds, 0.086), "render time counts towards the deadline");
+        if (waits == 2) Check(Near(seconds, 0.063), "a notification does not restart the timeout");
+        now = waits == 1 ? 0.037 : waits == 2 ? 0.064 : 0.101;
+    });
+    Check(!interrupted && waits == 3 && wakes == 2, "two early wakes coalesced into one idle frame");
+    const auto no_wait = [](double) { Check(false, "must not block"); };
+    Check(!idle(no_wait), "an overdue frame proceeds immediately");
+    now = 0.01;
+    active = true;
+    Check(idle(no_wait), "queued input skips the wait");
+    active = false;
+    Check(idle([&](double) { now = 0.018; active = true; }) && Near(now, 0.018) && wakes == 2,
+          "live input interrupts the wait without counting as a deferred wake");
+
     if (g_failures != 0) {
         std::cerr << g_failures << " of " << g_checks << " checks failed\n";
         return 1;

@@ -26,6 +26,7 @@ struct ScanResult {
     std::vector<Candidate> found;       // every interpreter the scan found, best first
     double seconds = 0.0;
     bool from_cache = false;            // the last scan's result, nothing changed since
+    bool configured_only = false;       // defer discovery of alternatives until the chooser opens
 };
 
 struct PythonView {

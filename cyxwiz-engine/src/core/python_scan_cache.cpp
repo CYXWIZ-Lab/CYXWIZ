@@ -10,6 +10,7 @@ std::string ScanCacheToJson(const ScanCache& cache) {
     nlohmann::json j;
     j["version"] = ScanCache::kVersion;
     j["required"] = cache.required;
+    j["configured_only"] = cache.configured_only;
     j["interpreters"] = nlohmann::json::array();
     for (const auto& e : cache.entries) {
         const Candidate& c = e.candidate;
@@ -26,12 +27,13 @@ std::string ScanCacheToJson(const ScanCache& cache) {
     return j.dump(2);
 }
 
-std::optional<ScanCache> ScanCacheFromJson(const std::string& text) {
+std::optional<ScanCache> ScanCacheFromJson(const std::string& text) try {
     const auto j = nlohmann::json::parse(text, nullptr, false);
     if (j.is_discarded() || !j.is_object() || j.value("version", 0) != ScanCache::kVersion) return std::nullopt;
     if (!j.contains("interpreters") || !j["interpreters"].is_array()) return std::nullopt;
     ScanCache cache;
     cache.required = j.value("required", std::string());
+    cache.configured_only = j.value("configured_only", false);
     for (const auto& i : j["interpreters"]) {
         if (!i.is_object()) return std::nullopt;
         ScanCache::Entry e;
@@ -48,6 +50,9 @@ std::optional<ScanCache> ScanCacheFromJson(const std::string& text) {
         cache.entries.push_back(std::move(e));
     }
     return cache;
+} catch (const nlohmann::json::exception&) {
+    // A cache with the wrong field types should trigger validation, not abort startup.
+    return std::nullopt;
 }
 
 std::optional<FileStamp> StampOfFile(const std::string& path) {
@@ -66,6 +71,9 @@ std::optional<FileStamp> StampOfFile(const std::string& path) {
 std::optional<ScanResult> ResultFromCache(const ScanCache& cache, const std::string& configured,
                                           const std::string& required, const StampOf& stamp_of) {
     if (cache.entries.empty() || cache.required != required) return std::nullopt;
+    if (cache.configured_only && (configured.empty() || cache.entries.size() != 1 ||
+                                  cache.entries.front().candidate.path != configured))
+        return std::nullopt;
     bool any_usable = false, configured_listed = configured.empty();
     for (const auto& e : cache.entries) {
         const auto now = stamp_of(e.candidate.path);
@@ -77,6 +85,7 @@ std::optional<ScanResult> ResultFromCache(const ScanCache& cache, const std::str
     ScanResult r;
     r.scanned = true;
     r.from_cache = true;
+    r.configured_only = cache.configured_only;
     r.configured_path = configured;
     r.configured_path_set = !configured.empty();
     // The saved path first, as a full scan lists it.
@@ -93,6 +102,7 @@ std::optional<ScanResult> ResultFromCache(const ScanCache& cache, const std::str
 ScanCache CacheOf(const ScanResult& scan, const std::string& required, const StampOf& stamp_of) {
     ScanCache cache;
     cache.required = required;
+    cache.configured_only = scan.configured_only;
     for (const auto& c : scan.found) {
         const auto stamp = stamp_of(c.path);
         if (!stamp) continue;
