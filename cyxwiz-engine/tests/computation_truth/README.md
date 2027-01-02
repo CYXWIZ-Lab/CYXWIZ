@@ -1371,6 +1371,20 @@ generator with torch 2.10 (the Engine's python-embed has it). The same test
 checks OrthogonalWeights (torch.nn.init.orthogonal_'s contract: W W^T or
 W^T W is gain^2 I, one seed one matrix), which the PPO networks start from.
 
+Whole PPO updates have a reference as well: generate_ppo_update_fixture.py
+runs the PPO.learn of a real Stable-Baselines3 (a tiny Gaussian or choice
+policy and a value network, 2 copies, rollouts of 6 steps) on an environment
+that plays recorded observations and rewards, with the shuffles of its rollout
+buffer pinned to recorded orders. fixtures/ppo_update_sb3.json keeps the
+starting weights and, for every update, the rollout, the orders, the learning
+rate, the count of optimizer steps, the weights after and the logged numbers,
+for a constant rate, a linear rate to 0 (whose last update is a step of size
+0) and to a rate above 0, a target KL that ends an update inside an epoch (the
+minibatch that passes it is not stepped), and a choice policy. Run it with a
+Python that has stable_baselines3 and torch (recorded with 2.7.1 and 2.10.0).
+No test replays it yet: PpoTrainer has no entry that takes a given rollout and
+minibatch orders.
+
 SAC (cyxwiz/rl/sac.h; TOFIX216 S2) writes its gradients by hand too: the
 pieces of Stable-Baselines3 2.7's SAC.train between the networks.
 `sac_pytorch_parity` (test_computation_truth_sac.cpp, fixture from
