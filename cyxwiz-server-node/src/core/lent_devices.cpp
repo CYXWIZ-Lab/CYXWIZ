@@ -1,6 +1,8 @@
 // lent_devices.cpp - what this node's owner lends, as the paths jobs train on.
 #include "core/lent_devices.h"
 
+#include "core/execution_device_preferences.h"
+
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -52,6 +54,15 @@ std::vector<int> CardsOf(const std::vector<const Record*>& paths, const std::vec
     return cards;
 }
 
+std::string PathName(cyxwiz::DeviceType type, int device_id) {
+    return cyxwiz::ExecutionDeviceSelectionBackendName(type) + ":" + std::to_string(device_id);
+}
+
+// With another driver or another build of the node it can go another way
+std::string TriedOn(const cyxwiz::MachineCapability& machine, const Record& route) {
+    return machine.environment.cyxwiz_build + ", " + route.physical_fingerprint + ", driver " + route.driver_version;
+}
+
 std::mutex g_mutex;
 std::optional<std::vector<LentPath>> g_paths;
 std::string g_problem;
@@ -93,6 +104,30 @@ std::vector<Record> PathsForJobs(const cyxwiz::MachineCapability& machine) {
     return routes;
 }
 
+const PathTrial* TrialOf(const PathTrials& trials, cyxwiz::DeviceType type, int device_id) {
+    const auto name = PathName(type, device_id);
+    const auto trial = std::find_if(trials.begin(), trials.end(), [&](const PathTrial& one) { return one.path == name; });
+    return trial == trials.end() ? nullptr : &*trial;
+}
+
+PathTrials TrialsOf(const cyxwiz::MachineCapability& machine, const PathTrials& remembered) {
+    PathTrials now;
+    for (const auto& path : machine.routes) {
+        const auto* trial = TrialOf(remembered, path.route.type, path.route.device_id);
+        if (trial && trial->tried_on == TriedOn(machine, path.route)) now.push_back(*trial);
+    }
+    return now;
+}
+
+void Remember(PathTrials& trials, const cyxwiz::MachineCapability& machine, const Record& route, const std::string& why) {
+    Forget(trials, route.type, route.device_id);
+    trials.push_back({PathName(route.type, route.device_id), TriedOn(machine, route), why});
+}
+
+void Forget(PathTrials& trials, cyxwiz::DeviceType type, int device_id) {
+    std::erase_if(trials, [name = PathName(type, device_id)](const PathTrial& trial) { return trial.path == name; });
+}
+
 std::vector<int> DevicesBehind(const std::vector<OfferedDevice>& offered, const std::vector<Record>& routes) {
     std::vector<int> behind(routes.size(), -1);
     std::map<cyxwiz::DeviceType, std::vector<const Record*>> card_paths;
@@ -115,9 +150,11 @@ std::vector<int> DevicesBehind(const std::vector<OfferedDevice>& offered, const 
     return behind;
 }
 
-LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered, const std::vector<Record>& routes) {
+LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered, const std::vector<Record>& routes,
+                              const PathTrials& trials) {
     LentChoice choice;
     choice.best.resize(offered.size());
+    choice.only_open.resize(offered.size());
     const auto refuse = [&](std::string reason, std::string next_step) {
         choice.paths.clear();
         choice.best.assign(offered.size(), std::nullopt);
@@ -133,22 +170,33 @@ LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered, const s
 
     // The checked paths of the lent devices: cards first, then as the Engine
     // recommends them; oneAPI last, for an owner who prefers it.
-    std::vector<std::pair<const Record*, int>> open;
+    std::vector<std::pair<const Record*, int>> usable;
+    std::vector<bool> closes(offered.size());  // a path of it works closed in, as far as anybody knows
+    const auto fails = [&](const Record& route) {
+        const auto* trial = TrialOf(trials, route.type, route.device_id);
+        return trial && !trial->why.empty();
+    };
     for (size_t r = 0; r < routes.size(); ++r) {
-        if (device_of[r] >= 0 && routes[r].certified && offered[static_cast<size_t>(device_of[r])].lent) {
-            open.emplace_back(&routes[r], device_of[r]);
-        }
+        if (device_of[r] < 0 || !routes[r].certified) continue;
+        const auto device = static_cast<size_t>(device_of[r]);
+        const bool closed = !fails(routes[r]);
+        closes[device] = closes[device] || closed;
+        choice.only_open[device] = !closes[device];
+        if (offered[device].lent && (closed || offered[device].not_closed_in)) usable.emplace_back(&routes[r], device_of[r]);
     }
-    std::stable_sort(open.begin(), open.end(), [&](const auto& a, const auto& b) {
+    std::stable_sort(usable.begin(), usable.end(), [&](const auto& a, const auto& b) {
         const bool a_suggested = cyxwiz::SuggestedForTraining(a.first->type);
         if (a_suggested != cyxwiz::SuggestedForTraining(b.first->type)) return a_suggested;
         if (offered[a.second].gpu != offered[b.second].gpu) return offered[a.second].gpu;
         return cyxwiz::BetterForTraining(a.first->type, a.first->benchmark_median_iteration_ms, b.first->type,
                                          b.first->benchmark_median_iteration_ms);
     });
-    for (const auto& [route, device] : open) {
+    for (const auto& [route, device] : usable) {
         const auto& lent = offered[device];
-        LentPath path{route->type, route->device_id, lent.gpu, 0, static_cast<std::size_t>(device)};
+        // Its best path decides: while that one works closed in, its owner's word changes nothing
+        const bool open = choice.best[device] ? choice.best[device]->open : fails(*route);
+        if (!open && fails(*route)) continue;
+        LentPath path{route->type, route->device_id, lent.gpu, 0, static_cast<std::size_t>(device), open};
         if (lent.gpu && lent.memory_total_mb > 0) {
             if (lent.memory_lent_mb == 0) {
                 return refuse("None of the memory of " + lent.name + " is lent.", "Lend some of it, or switch it off.");
@@ -159,6 +207,11 @@ LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered, const s
         choice.paths.push_back(path);
     }
     for (size_t d = 0; d < offered.size(); ++d) {
+        if (offered[d].lent && !choice.best[d] && choice.only_open[d]) {
+            return refuse(offered[d].name + " passed its check, but does not work closed in.",
+                          "Do not lend it. Only when you trust everybody who can reserve this machine, lend it without closing "
+                          "jobs in.");
+        }
         if (offered[d].lent && !choice.best[d]) {
             return refuse(offered[d].name + " has not passed this machine's checks, so no job can train on it.",
                           "Check the devices, or do not lend it.");
@@ -180,6 +233,13 @@ void SetLentPaths(std::vector<LentPath> paths) {
 std::optional<std::vector<LentPath>> GetLentPaths() {
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_paths;
+}
+
+bool LentOpen(cyxwiz::DeviceType type, int device_id) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_paths && std::any_of(g_paths->begin(), g_paths->end(), [&](const LentPath& path) {
+        return path.open && path.type == type && path.device_id == device_id;
+    });
 }
 
 void SetLentProblem(std::string problem) {

@@ -55,6 +55,15 @@ nodejob::ToJob Hear() {
     return message;
 }
 
+bool IsClosedIn() {
+#ifdef _WIN32
+    DWORD closed = 0, size = 0;
+    return GetTokenInformation(GetCurrentProcessToken(), TokenIsAppContainer, &closed, sizeof(closed), &size) && closed;
+#else
+    return false;
+#endif
+}
+
 void StayForever() {
     while (true) std::this_thread::sleep_for(std::chrono::hours(1));
 }
@@ -232,6 +241,21 @@ int main(int argc, char** argv) {
     if (fs::path(argv[0]).stem() == "cannot-train-here") message.mutable_ready()->set_problem("it has no desktop");
     Say(message);
     const auto job = Hear().job();
+    if (job.is_trial()) {
+        const auto name = fs::path(argv[0]).stem();
+        if (name == "never-trains" || (name == "fails-closed-in" && IsClosedIn())) {
+            SayEnd(nodejob::Ended::FAILED, 1, name == "never-trains" ? "another program has the card" : "the card cannot be opened");
+            StayForever();
+        }
+        if (name == "has-no-memory-closed-in" && IsClosedIn()) std::_Exit(kJobExitNoMemory);
+        message.mutable_route_active();
+        Say(message);
+        message.mutable_started()->set_epochs(1);
+        message.mutable_started()->set_batch_size(8);
+        Say(message);
+        SayEnd(nodejob::Ended::FINISHED);
+        StayForever();
+    }
     std::istringstream told(job.graph_json());
     std::string does;
     std::getline(told, does);

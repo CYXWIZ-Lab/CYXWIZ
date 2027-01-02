@@ -393,6 +393,68 @@ TEST_CASE("lend changes one device and sends the whole choice", "[commands]") {
     }
 }
 
+TEST_CASE("A device that does not work closed in is lent by its owner's word only", "[commands][closed_in]") {
+    Node node;
+    auto& card = *node.devices.mutable_devices(0);
+    card.mutable_choice()->set_is_enabled(false);
+    SECTION("no path of it works") {
+        card.clear_path();
+        card.set_open_path("CUDA");
+        card.set_open_because("no card");
+        const auto shown = Ran(&node, {"devices"});
+        Has(shown.out, "Checked, does not work closed in");
+        Has(shown.out, "  Intel(R) Iris(R) Xe Graphics: CUDA does not work closed in: no card\n");
+        const auto refused = Ran(&node, {"lend", "gpu"});
+        CHECK(refused.code == cli::kRefused);
+        Has(refused.err, "Intel(R) Iris(R) Xe Graphics passed its check, but does not work closed in: no card\n");
+        Has(refused.err, "runs with all the rights of your Windows account.");
+        Has(refused.err, "If so: cyxwiz-node lend DEVICE --not-closed-in\n");
+        CHECK(node.lent.allocations().empty());
+
+        const auto done = Ran(&node, {"lend", "gpu", "--not-closed-in"});
+        CHECK(done.code == cli::kDone);
+        REQUIRE(node.lent.allocations_size() == 2);
+        CHECK(node.lent.allocations(0).is_enabled());
+        CHECK(node.lent.allocations(0).not_closed_in());
+        CHECK_FALSE(node.lent.allocations(1).not_closed_in());
+        Has(done.out, "Jobs on Intel(R) Iris(R) Xe Graphics are not closed in: they have all the rights of your Windows account.\n");
+        card.set_path("CUDA");
+        const auto now = Ran(&node, {"devices"});
+        Has(now.out, "Checked (CUDA), not closed in");
+        Has(now.out, "  Jobs on Intel(R) Iris(R) Xe Graphics are not closed in");
+        // Whatever else is lent
+        Has(Ran(&node, {"lend", "cpu"}).out, "Jobs on Intel(R) Iris(R) Xe Graphics are not closed in");
+        CHECK(node.lent.allocations(0).not_closed_in());
+        const auto still = Ran(&node, {"lend", "gpu"});
+        CHECK(still.code == cli::kRefused);
+        Has(still.err, "It stays lent as it is. Jobs on Intel(R) Iris(R) Xe Graphics are not closed in");
+        Has(still.err, "To lend it no more: cyxwiz-node lend DEVICE off\n");
+    }
+    SECTION("another path works: closed in again without the word") {
+        card.set_closed_in_path("OpenCL");
+        card.set_open_path("CUDA");
+        card.mutable_choice()->set_not_closed_in(true);
+        CHECK(Ran(&node, {"lend", "gpu", "--memory", "4000"}).code == cli::kDone);
+        CHECK_FALSE(node.lent.allocations(0).not_closed_in());
+        Has(Ran(&node, {"devices"}).out, "Checked (OpenCL) ");
+        card.set_closed_in_tried(true);
+        Has(Ran(&node, {"devices"}).out, "Checked (OpenCL, closed in)");
+        CHECK(Ran(&node, {"lend", "gpu", "--not-closed-in"}).code == cli::kDone);
+        CHECK(node.lent.allocations(0).not_closed_in());
+    }
+    SECTION("nobody needs the word") {
+        card.set_closed_in_path("OpenCL");
+        card.set_closed_in_tried(true);
+        const auto refused = Ran(&node, {"lend", "gpu", "--not-closed-in"});
+        CHECK(refused.code == cli::kRefused);
+        Has(refused.err, "Jobs on Intel(R) Iris(R) Xe Graphics are closed in, through OpenCL.");
+        card.set_closed_in_tried(false);
+        Has(Ran(&node, {"lend", "gpu", "--not-closed-in"}).err, "Nothing is known against closing jobs in on Intel(R) Iris(R)");
+        CHECK(node.lent.allocations().empty());
+        CHECK(Ran(&node, {"lend", "gpu", "off", "--not-closed-in"}).code == cli::kWrongUse);
+    }
+}
+
 TEST_CASE("Where threads cannot be limited, the processor is lent with all of them", "[commands]") {
     Node node;
     node.devices.set_uses_all_threads(true);

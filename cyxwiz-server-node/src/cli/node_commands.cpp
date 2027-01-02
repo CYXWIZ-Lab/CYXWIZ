@@ -53,9 +53,11 @@ Whose it is
                               somebody uses it only if you add --now
 
 What it lends
-  lend DEVICE [--memory MB | --threads N]
+  lend DEVICE [--memory MB | --threads N] [--not-closed-in]
   lend DEVICE off [--now]     DEVICE: cpu, gpu, its number in the list, or part of its name.
-                              The last one, while somebody uses it, only with --now
+                              The last one, while somebody uses it, only with --now.
+                              --not-closed-in: also where jobs cannot be closed in. They have
+                              all of your rights then
   offline, online             Nobody new gets in while it is offline; whoever has the
                               machine now keeps it to the end
   set offer-while-in-use yes | no
@@ -84,6 +86,7 @@ struct Options {
     std::string level;
     std::optional<int> last, memory, threads;
     bool json = false, follow = false, now = false, stop = false, password = false, help = false;
+    bool not_closed_in = false;
     std::vector<std::string> given;  // the options as they were typed
 };
 
@@ -92,7 +95,7 @@ struct Command {
     std::vector<std::string> options;  // of its own, beside --json and --node
 };
 const std::vector<Command> kCommands = {
-    {"status", {}},  {"devices", {}},   {"lend", {"--memory", "--threads", "--now"}},
+    {"status", {}},  {"devices", {}},   {"lend", {"--memory", "--threads", "--not-closed-in", "--now"}},
     {"jobs", {"--last"}}, {"logs", {"--last", "--level", "--follow"}},
     {"offline", {}}, {"online", {}},    {"check-devices", {"--stop"}}, {"set", {}},
     {"sign-in", {"--password"}}, {"sign-out", {"--now"}}, {"stop-job", {"--now"}},
@@ -148,6 +151,7 @@ Options Parse(const std::vector<std::string>& arguments) {
         else if (name == "--now") flag(options.now);
         else if (name == "--stop") flag(options.stop);
         else if (name == "--password") flag(options.password);
+        else if (name == "--not-closed-in") flag(options.not_closed_in);
         else if (name == "--help" || name == "-h") flag(options.help);
         else if (name == "--node") options.node = value();
         else if (name == "--level") options.level = value();
@@ -202,6 +206,14 @@ void PrintTable(std::ostream& out, const std::vector<std::vector<std::string>>& 
 std::string Lent(const pb::NodeDevice& device) {
     const auto amount = core::LentAmount(device);
     return amount.empty() ? "no" : amount;
+}
+
+// Of a device that passed its check: through what jobs use it, and whether they are closed in then
+std::string CheckedWords(const pb::NodeDevice& device) {
+    if (device.choice().not_closed_in()) return "Checked (" + device.path() + "), not closed in";
+    if (device.closed_in_path().empty() && !device.open_path().empty()) return "Checked, does not work closed in";
+    if (device.closed_in_tried()) return "Checked (" + device.closed_in_path() + ", closed in)";
+    return "Checked (" + device.path() + ")";
 }
 
 const std::string kNothing = "nothing";
@@ -293,7 +305,7 @@ public:
             const auto& device = answer.devices(i);
             const bool passed = device.check() == pb::DEVICE_CHECK_PASSED;
             rows.push_back({std::to_string(i + 1), device.choice().device_name(),
-                            passed                                          ? "Checked (" + device.path() + ")"
+                            passed                                          ? CheckedWords(device)
                             : device.check() == pb::DEVICE_CHECK_FAILED     ? "Failed its check"
                                                                             : "Not checked",
                             device.tokens_per_second() > 0
@@ -301,6 +313,12 @@ public:
                                 : "-",
                             Lent(device)});
             if (!device.problem().empty()) problems += "  " + device.choice().device_name() + ": " + device.problem() + "\n";
+            if (device.choice().not_closed_in()) {
+                problems += "  " + core::JobsAreOpenOn(device.choice().device_name()) + "\n";
+            } else if (!device.open_path().empty()) {
+                problems += "  " + device.choice().device_name() + ": " + device.open_path() + " does not work closed in: " +
+                            device.open_because() + "\n";
+            }
         }
         if (answer.devices().empty()) out_ << "The node found no device.\n";
         else PrintTable(out_, rows);
@@ -320,7 +338,9 @@ public:
                 name += (name.empty() ? "" : " ") + word;
             }
         }
-        if (off && (options_.memory || options_.threads)) throw WrongUse{"off goes without --memory and --threads."};
+        if (off && (options_.memory || options_.threads || options_.not_closed_in)) {
+            throw WrongUse{"off goes without --memory, --threads and --not-closed-in."};
+        }
 
         auto answer = Call(&Stub::GetDevices, pb::GetDevicesRequest());
         std::string problem;
@@ -342,6 +362,7 @@ public:
             throw WrongUse{"This system cannot limit a program's threads, so the processor is lent with all " +
                            std::to_string(choice.cores_total()) + " threads or not at all."};
         }
+        if (!off) LendClosedIn(device);
         choice.set_is_enabled(!off);
         if (options_.memory) choice.set_vram_allocated_mb(static_cast<std::uint64_t>(*options_.memory));
         if (options_.threads) choice.set_cores_allocated(*options_.threads);
@@ -370,6 +391,9 @@ public:
         if (options_.memory && *at < now.devices_size() &&
             now.devices(*at).memory_for_jobs_mb() < choice.vram_allocated_mb()) {
             out_ << "Jobs use it through " << now.devices(*at).path() << ", which has no more.\n";
+        }
+        for (const auto& one : now.devices()) {
+            if (one.choice().not_closed_in()) out_ << core::JobsAreOpenOn(one.choice().device_name()) << "\n";
         }
         if (!taken.connected_to_central()) out_ << "The node is not online yet; it goes online by itself.\n";
     }
@@ -712,6 +736,26 @@ public:
 
 private:
     using Stub = pb::DaemonService::Stub;
+
+    // A device on which jobs cannot be closed in needs the owner's word, and only such a one takes it
+    void LendClosedIn(pb::NodeDevice& device) {
+        auto& choice = *device.mutable_choice();
+        const auto& name = choice.device_name();
+        if (!options_.not_closed_in && device.closed_in_path().empty() && !device.open_path().empty()) {
+            throw Refused{name + " passed its check, but does not work closed in: " + device.open_because() + "\n" +
+                          (choice.not_closed_in()
+                               ? "It stays lent as it is. " + core::JobsAreOpenOn(name) +
+                                     "\nTo lend it no more: cyxwiz-node lend DEVICE off"
+                               : core::AskBeforeOpenJobs(name) + "\nIf so: cyxwiz-node lend DEVICE --not-closed-in")};
+        }
+        if (options_.not_closed_in && device.open_path().empty() && device.check() == pb::DEVICE_CHECK_PASSED) {
+            throw Refused{device.closed_in_tried()
+                              ? "Jobs on " + name + " are closed in, through " + device.closed_in_path() +
+                                    ". No other path of it would be better."
+                              : "Nothing is known against closing jobs in on " + name + ", so it needs no --not-closed-in."};
+        }
+        choice.set_not_closed_in(options_.not_closed_in);
+    }
 
     // What takes the machine from whoever uses it needs --now
     void LoseNobody(const std::string& cost, const char* how) {

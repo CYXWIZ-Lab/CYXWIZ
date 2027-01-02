@@ -434,6 +434,10 @@ message DeviceAllocation {
     // Common settings
     AllocationPriority priority = 11;
     int32 max_power_percent = 12;     // 0-100
+
+    // Jobs on it are not closed in where that does not work, by its owner's word: they have all
+    // the rights of the node's account. Without that such a device is not lent.
+    bool not_closed_in = 13;
 }
 
 // The owner signed in. A node that takes part goes on under this sign-in, and
@@ -502,6 +506,14 @@ message NodeDevice {
     string path = 4;                 // what jobs use it through, for example "OpenCL"; empty: nothing yet
     double tokens_per_second = 5;    // the standard training test through that path; 0: not measured
     uint64 memory_for_jobs_mb = 6;   // of a lent card: what is chosen, and never more than that path has
+    // Where the node closes jobs in: what they use it through then; empty: nothing works that way,
+    // or this node closes no job in
+    string closed_in_path = 7;
+    // A better path, or the only one, that does not work closed in, and why. Jobs use it only with
+    // choice.not_closed_in.
+    string open_path = 8;
+    string open_because = 9;
+    bool closed_in_tried = 10;  // a small training ran through closed_in_path; else nobody has tried it yet
 }
 
 message GetDevicesResponse {

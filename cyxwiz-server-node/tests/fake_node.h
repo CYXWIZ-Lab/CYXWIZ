@@ -55,8 +55,28 @@ struct FakeNode : wire::DaemonService::Service {
     grpc::Status GetDevices(grpc::ServerContext*, const wire::GetDevicesRequest*, wire::GetDevicesResponse* response) override {
         ++devices;
         if (!lists_work) return Older();
-        response->add_devices()->mutable_choice()->set_device_name("Fast Card");
+        std::lock_guard<std::mutex> lock(card_mutex);
+        *response->add_devices() = card;
         return grpc::Status::OK;
+    }
+    grpc::Status SetAllocations(grpc::ServerContext*, const wire::SetAllocationsRequest* request,
+                                wire::SetAllocationsResponse* response) override {
+        std::lock_guard<std::mutex> lock(card_mutex);
+        *card.mutable_choice() = request->allocations(0);
+        ++applied;
+        response->set_success(true);
+        response->set_connected_to_central(true);
+        return grpc::Status::OK;
+    }
+    grpc::Status DisconnectFromCentral(grpc::ServerContext*, const wire::DisconnectFromCentralRequest*,
+                                       wire::DisconnectFromCentralResponse* response) override {
+        ++taken_out;
+        response->set_success(true);
+        return grpc::Status::OK;
+    }
+    wire::NodeDevice Card() {
+        std::lock_guard<std::mutex> lock(card_mutex);
+        return card;
     }
     grpc::Status ListJobs(grpc::ServerContext*, const wire::ListJobsRequest* request, wire::ListJobsResponse* response) override {
         ++jobs;
@@ -189,6 +209,13 @@ struct FakeNode : wire::DaemonService::Service {
 
     int port = 0;
     std::unique_ptr<grpc::Server> server;
+    std::mutex card_mutex;
+    wire::NodeDevice card = [] {
+        wire::NodeDevice device;
+        device.mutable_choice()->set_device_name("Fast Card");
+        return device;
+    }();
+    std::atomic<int> applied{0}, taken_out{0};
     std::atomic<int> statuses{0}, devices{0}, jobs{0}, models{0}, jobs_limit{-1}, passwords{0}, left{0}, restarts{0}, stops{0};
     std::atomic<int> ended_jobs{1}, served{0}, saves{0}, log_lines{0}, logs_after{-1};
     std::atomic<float> processor{0.0f};

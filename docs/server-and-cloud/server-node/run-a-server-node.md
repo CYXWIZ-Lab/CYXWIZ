@@ -213,7 +213,7 @@ shows the reason under it, and a button for what you can do.
 | Training in a group | The machine belongs to a training group and takes no other jobs | Nothing |
 | Busy with your own work | Your own programs keep the graphics card busy that you lend: nobody can reserve the machine meanwhile. See [When you use the machine yourself](#when-you-use-the-machine-yourself) | Nothing: the node offers it again by itself |
 | Offline, by your choice | You took it offline: nobody can reserve it | **Go online**, or `cyxwiz-node online`, when others may use it again |
-| Checking devices | The devices are being checked, with the device and how far it is; no job gets in meanwhile | Nothing; it takes some minutes |
+| Checking devices | The devices are being checked, with the device and how far it is; no job gets in meanwhile | Nothing; a whole check takes some minutes, trying whether the devices you lend work closed in less than that |
 | No connection | The central server does not answer, with the time since when; or the sign-in is due for renewal and the sign-in service does not answer | Nothing: the node tries again every 10 seconds by itself, also when it has never reached the server yet. **Try now** asks at once |
 | Needs attention | No checked device, a device you lent before no longer passes its check, training switched off in the settings, or the central server refused the node, with its reason (it asks again once a minute) | What the state says: check the devices (**Check devices**, or `cyxwiz-node check-devices`), change the setting, or sign in with the account the machine belongs to |
 | Not set up | Signed in, and the machine is not offered to others: nothing is lent | On a new machine check the devices first (**Check devices**, or `cyxwiz-node check-devices`); then choose what you lend and **Apply** |
@@ -248,7 +248,8 @@ is away the log says so once, and then once an hour.
    runtime pack, the whole folder); Windows shows it on those
    files as an unknown account whose name begins with `S-1-15-3-1024`. The node needs to be allowed
    to change these rights: keep its programs in a folder of your own, or in Program Files, where
-   Windows opens them already.
+   Windows opens them already. Some devices
+   [do not work that way](#devices-that-do-not-work-closed-in).
 4. Jobs run until the reservation ends. When time runs out mid-job, the node
    saves a checkpoint at the batch the job stops on (any kind of data),
    stops the job and tells the Engine "Reservation ended". The checkpoint
@@ -301,6 +302,33 @@ deletes these files after seven days.
 A Parquet file larger than a quarter of the node's data budget stays on
 disk and is read one row group at a time, as in the Engine. See
 [Data bigger than memory](../../concepts/data-bigger-than-memory.md).
+
+### Devices that do not work closed in
+
+On Windows some graphics drivers refuse a program that is closed in. So the node tries
+it: the program of jobs trains one step on the device, closed in like a job. The node does this for
+what you lend as soon as nobody has the machine, and for every device that passed when you check the
+devices. It remembers the answer, and tries again only with another driver, with another version
+of the node, or when a job could not begin there. The state is then "Checking devices", and no job gets
+in meanwhile. When another program has the card, or memory or the disk is full, the device is not
+blamed: it stays lent, and the node tries again 10 minutes later, and then less and less often.
+
+The **Devices** page and `cyxwiz-node devices` say what came of it:
+
+| What they say | What jobs do |
+| --- | --- |
+| Jobs use it through OpenCL, closed in | They are closed in |
+| The same, and "CUDA does not work closed in" | They are closed in and use the card through OpenCL, which can be slower |
+| It does not work closed in, so it is not lent | None uses it. **Why** shows the reason. The other devices that you lend stay lent |
+
+You can use such a device all the same: tick **Lend it**, or click **Use CUDA all the same**, and
+confirm; or `cyxwiz-node lend DEVICE --not-closed-in`. A job on it then runs with all the rights of your
+Windows account: one that somebody made for it can read, change and delete your files, and use
+your network. Do it only when you trust everybody who can reserve this machine. The node's state
+goes on saying it, and jobs on your other devices stay closed in. To end it, click **Close them in**, or
+stop lending the device (`cyxwiz-node lend DEVICE off`); where another way works closed in,
+`cyxwiz-node lend DEVICE` goes back to that one. Your yes ends by itself when the device works closed in
+again, when you sign out or lend nothing any more, and at another server: then the node asks again.
 
 ### The jobs a node had
 
@@ -421,6 +449,8 @@ stopped this job".
 | The node says "the program that trains jobs, cyxwiz-node-job, is missing", and nobody can reserve it | `cyxwiz-node-job` is not in the folder of `cyxwiz-server-daemon`; a virus scanner may have taken it away. Put it back, or build the node again. The node takes jobs again at once. |
 | A job fails with "this node could not start the program that trains jobs" | Something keeps `cyxwiz-node-job` from starting, such as a virus scanner. The reason comes after these words. |
 | The node says "jobs cannot be closed in on this computer", and nobody can reserve it | On Windows the node tries this when it starts, and every 10 minutes while it does not work; the reason comes after these words. The data of jobs has to be on an NTFS disk of this computer, not on a USB stick or a network drive: name another folder in `CYXWIZ_NODE_DATA_DIR`. When something else is in the way and you trust everybody who can reserve the node, set [`jobs.closed_in: false`](settings.md#what-a-job-may-take) and start the node again. |
+| A device "passed its check, but does not work closed in" | See [Devices that do not work closed in](#devices-that-do-not-work-closed-in). A newer graphics driver may help: after an update check the devices again. |
+| The node says "Jobs on ... are not closed in" | You lend that device without closing jobs in. **Close them in** on the **Devices** page ends it, and so does `cyxwiz-node lend DEVICE off`. |
 | The node says "Jobs are not closed in here" | `jobs.closed_in` is `false` in the settings file: a job's program has all of your rights. Take the line out and start the node again. |
 | Engine: "Out of memory", "this node had no memory left for the program that trained this job" | The job took more of the computer's memory than it may, or the computer had none left. On Windows [`jobs.memory_mb`](settings.md#what-a-job-may-take) is the limit. A smaller batch needs less. |
 | Engine: "Crashed", "this job wrote more than the 50 GB that a job may write on this node" | The job's checkpoints and other files grew past [`jobs.disk_gb`](settings.md#what-a-job-may-take). |

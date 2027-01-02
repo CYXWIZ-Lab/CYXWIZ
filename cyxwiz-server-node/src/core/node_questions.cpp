@@ -71,6 +71,13 @@ std::string AskBeforeLendingNothing(const NodeStatus& node) {
     return node.state == NodeState::Training ? kSomebody + CostOfLeaving() + Instead(node) : "";
 }
 
+// Only Windows closes jobs in, so that only there one can be asked not to
+std::string AskBeforeOpenJobs(const std::string& device) {
+    return "A job on the " + device + " runs with all the rights of your Windows account. A job that somebody made for it can "
+           "read, change and delete your files, and use your network.\n\n"
+           "Say yes only when you trust everybody who can reserve this machine.";
+}
+
 std::string AskBeforeStopJob(const std::string& job) {
     return job + " ends now. The person who sent it is told that you stopped it. " + ReputationCost("Stopping somebody's job");
 }

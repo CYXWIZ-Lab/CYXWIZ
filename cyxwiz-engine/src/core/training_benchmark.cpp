@@ -239,6 +239,7 @@ TrainingBenchmarkResult RunTrainingBenchmark(const TrainingBenchmarkOptions& opt
     result.wall_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     if (!run.ok && !run.cancelled) {
         result.error = "benchmark training failed: " + run.error;
+        result.failure = run.failure;
         return result;
     }
     if (seen < warmup + measured) {

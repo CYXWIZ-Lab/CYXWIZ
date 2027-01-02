@@ -21,6 +21,8 @@
 #include "job_program.h"
 #include "stop_reason.h"
 
+#include <cyxwiz/device.h>
+
 namespace cyxwiz {
 namespace servernode {
 
@@ -71,6 +73,13 @@ public:
     // Starts the program as for a job, and waits for its first word, a minute at most. Why it cannot
     // train here; empty: it can.
     std::string TryJobProgram(const std::function<bool()>& give_up = {});
+    // Has the program take one step of a small training of the node's own on this path, closed in as a
+    // job. Why it does not work; empty: it does; nothing: that is not known. It does not work without
+    // being closed in either (another program can have the card), its time was over, memory or the disk
+    // was full, or `give_up` said so.
+    std::optional<std::string> TryPath(const ProcessDeviceSelection& path, const std::function<bool()>& give_up = {});
+    // The path on which a job that was closed in could not begin since this was asked last
+    std::optional<ProcessDeviceSelection> TakeRefusedPath();
 
     // Execute a job asynchronously; `reservation`: the one it came with, if any
     bool ExecuteJobAsync(const protocol::JobConfig& job_config, const std::string& reservation = {});
@@ -179,6 +188,15 @@ private:
     Trained RunTraining(const std::string& job_id, JobState* state);
     static void SetFailure(JobState& state, cyxwiz::TrainingFailureKind kind);
 
+    // How the program of a job on `path` starts, with what this node allows
+    JobProgramStart StartOn(const std::optional<ProcessDeviceSelection>& path, const cyxwiz::DeviceInfo& device) const;
+    struct Tried {
+        std::string why;            // it does not work; empty: it does
+        bool says_nothing = false;  // of the device: it did not start, had no room, or its time was over
+    };
+    Tried TryOut(const JobProgramStart& start, const std::function<bool()>& give_up,
+                 const nodejob::TrainingJob* trial = nullptr);
+
     // Progress reporting
     void ReportProgress(const std::string& job_id, JobState* state);
 
@@ -188,6 +206,7 @@ private:
     std::optional<core::JobBounds> closed_in_;  // set before the first job
     std::filesystem::path failed_check_log_;
     JobStopLimits stop_limits_;  // guarded by jobs_mutex_
+    std::optional<ProcessDeviceSelection> refused_path_;  // the same
 
     // Job management
     std::unordered_map<std::string, std::shared_ptr<JobState>> active_jobs_;

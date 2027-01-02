@@ -21,7 +21,12 @@ nlohmann::json ToJson(const NodeMemory& memory) {
                            {"memory_total_mb", device.memory_total_mb},
                            {"memory_lent_mb", device.memory_lent_mb},
                            {"cores_lent", device.cores_lent},
-                           {"priority", device.priority}});
+                           {"priority", device.priority},
+                           {"not_closed_in", device.not_closed_in}});
+    }
+    auto trials = nlohmann::json::array();
+    for (const auto& trial : memory.trials) {
+        trials.push_back({{"path", trial.path}, {"tried_on", trial.tried_on}, {"why", trial.why}});
     }
     auto models = nlohmann::json::array();
     for (const auto& model : memory.models) {
@@ -43,6 +48,7 @@ nlohmann::json ToJson(const NodeMemory& memory) {
             {"takes_part", memory.takes_part},
             {"offline_since", memory.offline_since},
             {"devices", std::move(devices)},
+            {"trials", std::move(trials)},
             {"models", std::move(models)},
             {"machine_id", memory.machine_id},
             {"machine_key", memory.machine_key},
@@ -69,7 +75,11 @@ NodeMemory FromJson(const nlohmann::json& json) {
         device.memory_lent_mb = item.value("memory_lent_mb", std::uint64_t{0});
         device.cores_lent = item.value("cores_lent", 0);
         device.priority = item.value("priority", 0);
+        device.not_closed_in = item.value("not_closed_in", false);
         memory.devices.push_back(std::move(device));
+    }
+    for (const auto& item : json.value("trials", nlohmann::json::array())) {
+        memory.trials.push_back({item.value("path", ""), item.value("tried_on", ""), item.value("why", "")});
     }
     for (const auto& item : json.value("models", nlohmann::json::array())) {
         ServedModel model;
@@ -115,6 +125,9 @@ NodeMemory NodeMemoryFile::Load(const std::string& server, const std::string& ac
         NodeMemory anew;
         anew.server = server;
         anew.devices = std::move(memory_.devices);
+        // Others can reserve this machine there
+        for (auto& device : anew.devices) device.not_closed_in = false;
+        anew.trials = std::move(memory_.trials);
         anew.models = std::move(memory_.models);
         memory_ = std::move(anew);
     }

@@ -14,6 +14,7 @@
 #include "core/model_memory_estimate.h"
 #include "core/path_text.h"
 #include "core/route_qualification_snapshot.h"
+#include "core/training_benchmark.h"
 #include "core/training_checkpoint.h"
 #include "node_job.pb.h"
 
@@ -380,6 +381,38 @@ cyxwiz::GraphTrainingJobResult Train(Node& node, const nodejob::TrainingJob& job
     return cyxwiz::RunGraphTrainingJob(request, callbacks);
 }
 
+// One step of the standard training test, on the device the node named
+cyxwiz::GraphTrainingJobResult TrainToTry(Node& node, const nodejob::TrainingJob& job) {
+    UseDeviceOfNode(job);
+    nodejob::FromJob active;
+    active.mutable_route_active();
+    node.Say(active);
+
+    cyxwiz::TrainingBenchmarkOptions options;
+    options.warmup_steps = 0;
+    options.measured_steps = 1;
+    options.work_dir = cyxwiz::servernode::FolderInVariable("CYXWIZ_DEBUG_RUN_ROOT");  // for this program alone
+    options.should_cancel = [&] { return node.stop.load(); };
+    const auto trained = cyxwiz::RunTrainingBenchmark(options);
+    cyxwiz::GraphTrainingJobResult result;
+    result.ok = trained.ok;
+    result.cancelled = !trained.ok && node.stop;
+    result.error = trained.error;
+    result.failure = trained.failure;
+    const auto asked = cyxwiz::ExecutionDeviceSelectionBackendName(static_cast<cyxwiz::DeviceType>(job.route().device_type()));
+    if (trained.ok && (trained.backend != asked || trained.device_id != job.route().device_id())) {
+        result.ok = false;
+        result.error = fmt::format("it trained on {}:{} instead", trained.backend, trained.device_id);
+    }
+    if (result.ok) {
+        nodejob::FromJob started;
+        started.mutable_started()->set_epochs(1);
+        started.mutable_started()->set_batch_size(trained.batch_size);
+        node.Say(started);
+    }
+    return result;
+}
+
 nodejob::FromJob HowItEnded(const cyxwiz::GraphTrainingJobResult& result) {
     nodejob::FromJob message;
     auto& ended = *message.mutable_ended();
@@ -482,7 +515,7 @@ int main() {
     cyxwiz::GraphTrainingJobResult result;
     try {
         spdlog::set_level(level);
-        result = Train(node, said.job());
+        result = said.job().is_trial() ? TrainToTry(node, said.job()) : Train(node, said.job());
     } catch (const std::bad_alloc&) {
         result.failure = cyxwiz::TrainingFailureKind::OutOfMemory;
         result.error = "this node has no memory left for the job";

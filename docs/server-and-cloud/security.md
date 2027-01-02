@@ -69,8 +69,10 @@ machines and networks you control, for people you trust.
   - Its [memory and what it writes to the disk](server-node/settings.md#what-a-job-may-take) have a
     limit.
 
-  A node that cannot do this takes no jobs, and says so. Graphics cards with CUDA were not tried
-  with it yet.
+  A node that cannot do this takes no jobs, and says so. It also tries each device that you lend:
+  one that does not work closed in is not lent, until you
+  [switch it on by hand](server-node/run-a-server-node.md#devices-that-do-not-work-closed-in). Jobs on
+  that device then have all the rights of your Windows account.
 - **Dataset access.** A CyxCloud dataset reaches a node only with an access
   token scoped to that one dataset and valid until the reservation ends plus
   a few minutes. Streamed files are checked whole (byte count and SHA-256)
@@ -85,7 +87,7 @@ machines and networks you control, for people you trust.
 | Gap | What it means for you |
 | --- | --- |
 | **Deployment, inference and the HTTP API do not check callers.** Ports 50056, 50057 and 8082 have no TLS and check no key. They answer this machine only, until you set their address to a network. The HTTP API refuses requests that a web page makes. | Leave them on this machine, or turn them off with `deployment.enabled: false`. Open them only to clients you trust. |
-| **Jobs are closed in on Windows only.** On Linux and macOS, and on Windows with `jobs.closed_in: false`, a job's program (`cyxwiz-node-job`) has the rights and the network of the daemon's user: it could read the node's files. The part that a node trains in a training group is not closed in on any system. | Run the daemon as an ordinary user with no access to data you would not share, on a machine set aside for it. Never run it as root or administrator. |
+| **Jobs are closed in on Windows only.** On Linux and macOS, and on Windows with `jobs.closed_in: false` or on a device that you lend without closing jobs in, a job's program (`cyxwiz-node-job`) has the rights and the network of the daemon's user: it could read the node's files. The part that a node trains in a training group is not closed in on any system. | Run the daemon as an ordinary user with no access to data you would not share, on a machine set aside for it. Never run it as root or administrator. |
 | **No TLS on the node's own ports.** The P2P, deployment, inference and HTTP ports are plain. | Keep node traffic on a private network or a VPN. |
 | **No limit on a running job's share** of processor time, and on Linux and macOS of ordinary memory and the disk. On Windows the limits are for jobs that go wrong; they do not stop one that is made to slow the computer down. | A large or malformed graph can slow the computer down until the reservation ends. |
 | **CyxCloud storage nodes**: their shard port is plain on the network; the shared secret that guards it travels in clear. | Keep storage nodes and the gateway on a private network. See [CyxCloud architecture](cyxcloud/architecture.md#who-a-node-is). |

@@ -279,6 +279,7 @@ void JobProgram::LookAtItsDisk() {
         program_->End();
         const auto after = free();
         if (ItsFiles() + (after - std::min(after, before)) > bounds_.disk) its_fault(too_much);
+        had_no_room_ = true;
         throw JobProgramError(TrainingFailureKind::Internal, std::string(kDiskIsFull) + ", so the node ended the job");
     }
 }
@@ -288,7 +289,8 @@ TrainingFailureKind JobProgram::Blame() const {
 }
 
 // Before it had its device nothing of the job took memory yet
-TrainingFailureKind JobProgram::BlameForMemory() const {
+TrainingFailureKind JobProgram::BlameForMemory() {
+    had_no_room_ = true;
     return words_.HadItsDevice() ? TrainingFailureKind::OutOfMemory : TrainingFailureKind::Internal;
 }
 

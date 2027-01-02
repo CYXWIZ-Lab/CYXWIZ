@@ -46,7 +46,8 @@ NodeMemory Lending(const std::string& server) {
     memory.node_id = "node-1";
     memory.sign_in = "a token";
     memory.takes_part = true;
-    memory.devices = {{true, 0, "Graphics card", true, 8192, 6144, 0, 2}, {false, 0, "Processor", false, 0, 0, 6, 1}};
+    memory.devices = {{true, 0, "Graphics card", true, 8192, 6144, 0, 2, true}, {false, 0, "Processor", false, 0, 0, 6, 1}};
+    memory.trials = {{"arrayfire_cuda:0", "1.0.8, uuid:one, driver 560.1", "no card"}, {"arrayfire_cpu:0", "1.0.8, , driver ", ""}};
     memory.machine_id = "node-1";
     memory.machine_key = "a key";
     memory.machine_account = "ada";
@@ -54,6 +55,12 @@ NodeMemory Lending(const std::string& server) {
     memory.models = {{"model-1", "Flowers", "D:/models/Bl\xC3\xBCten.cyxmodel", "cyxmodel", 0, 0, 812345, 1798300000, 432013312},
                      {"model-2", "Answers", "/home/ada/small.gguf", "gguf", 20, 4096, 90000000, 1798300001, 0}};
     return memory;
+}
+
+// The devices as another place gets them: who can reserve the machine is not the same there
+std::vector<ChosenDevice> ForAnotherPlace(std::vector<ChosenDevice> devices) {
+    for (auto& device : devices) device.not_closed_in = false;
+    return devices;
 }
 
 }  // namespace
@@ -87,7 +94,8 @@ TEST_CASE("Another server gets a new node with the same devices and models", "[n
     CHECK(memory.sign_in.empty());
     CHECK(memory.ticket_keys.empty());  // another server signs with another key
     CHECK_FALSE(memory.takes_part);
-    CHECK(memory.devices == Lending("").devices);
+    CHECK(memory.devices == ForAnotherPlace(Lending("").devices));
+    CHECK(memory.trials == Lending("").trials);
     CHECK(memory.models == Lending("").models);  // its owner's own, whatever the server
     CHECK(memory.machine_id.empty());
     CHECK(memory.machine_key.empty());
@@ -114,7 +122,8 @@ TEST_CASE("What one accounts service gave goes to no other one", "[node_memory]"
     CHECK(NodeMemoryFile(path).Load("https://one.example", kAccounts) == Lending("https://one.example"));
     auto expected = Anew();
     expected.accounts = "https://two.example/api";
-    expected.devices = Lending("").devices;
+    expected.devices = ForAnotherPlace(Lending("").devices);
+    expected.trials = Lending("").trials;
     expected.models = Lending("").models;
     CHECK(NodeMemoryFile(path).Load("https://one.example", "https://two.example/api") == expected);
 }
@@ -139,6 +148,8 @@ TEST_CASE("A file of the version before the machine's key, the accounts service 
     auto expected = Lending("https://one.example");
     expected.machine_id = expected.machine_key = expected.machine_account = expected.signed_out = "";
     expected.models.clear();
+    expected.trials.clear();
+    expected.devices = ForAnotherPlace(expected.devices);  // nobody was asked
     {
         NodeMemoryFile file(path);
         CHECK(file.Load("https://one.example", kAccounts) == expected);  // its owner stays signed in

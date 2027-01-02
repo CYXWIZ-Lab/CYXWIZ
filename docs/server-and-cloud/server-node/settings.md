@@ -186,7 +186,7 @@ logging:
 | `training.enabled` | `true` | `false`: the node refuses every new training job and says so |
 | `training.max_concurrent_jobs` | `2` | How many training jobs the node takes at once; at least 1 |
 | `training.offered_while_in_use` | `false` | `true`: others can reserve the machine also while [your own programs](run-a-server-node.md#when-you-use-the-machine-yourself) keep the graphics card busy |
-| `jobs.closed_in` | `true` | `false`: on Windows the program that trains a job has all of your rights, as on Linux and macOS; the log and the node's state then say so. See [what a job may take](#what-a-job-may-take) |
+| `jobs.closed_in` | `true` | `false`: on Windows the program that trains a job has all of your rights, as on Linux and macOS; the log and the node's state then say so. For one device only, see [devices that do not work closed in](run-a-server-node.md#devices-that-do-not-work-closed-in). See also [what a job may take](#what-a-job-may-take) |
 | `jobs.memory_mb` | `0` | The memory that the program of one job may take, in MB, at least 1024. `0`: half of this computer's |
 | `jobs.disk_gb` | `50` | What one job may write to the disk, in GB, at least 1 |
 | `deployment.enabled` | `true` | `false`: the node serves no models, and model deployment, inference and the HTTP API are not opened (ports 50056, 50057 and 8082) |
@@ -231,7 +231,7 @@ job's program there has the rights of the node and none of these limits.
 
 | What | Where |
 | --- | --- |
-| What the node remembers over a restart: its server and accounts service, its id there, its sign-in, the machine's key in your account, what you lend, whether it takes part, and the models it serves with the place of their files | `node.json`, in `%APPDATA%\CyxWiz\server-node` on Windows, `~/Library/Application Support/CyxWiz/server-node` on macOS, `~/.config/cyxwiz/server-node` on Linux |
+| What the node remembers over a restart: its server and accounts service, its id there, its sign-in, the machine's key in your account, what you lend, which devices work closed in, whether it takes part, and the models it serves with the place of their files | `node.json`, in `%APPDATA%\CyxWiz\server-node` on Windows, `~/Library/Application Support/CyxWiz/server-node` on macOS, `~/.config/cyxwiz/server-node` on Linux |
 | The window's appearance, and which note it has shown | `window.json` in the same folder |
 | The jobs it had | `jobs.jsonl` in the same folder |
 | The log of the window, and of the terminal interface | `logs/server-node-window.log` and `logs/server-node-terminal.log` in the same folder |

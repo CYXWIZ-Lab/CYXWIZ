@@ -22,6 +22,7 @@
 
 #include "cli/node_commands.h"
 #include "core/backend_manager.h"
+#include "core/closed_in.h"
 #include "core/config_manager.h"
 #include "core/lent_devices.h"
 #include "core/metrics_collector.h"
@@ -39,6 +40,7 @@
 #include "job_limits.h"
 #include "machine_account.h"
 #include "node_client.h"
+#include "node_group_state.h"
 
 #include <daemon.grpc.pb.h>
 #include <grpcpp/grpcpp.h>
@@ -899,10 +901,10 @@ TEST_CASE("The devices are checked when nobody has the machine", "[daemon_servic
     Daemon daemon(central.Address(), memory);
     CHECK(daemon.CheckDevices() == "This node cannot check its devices.");
 #ifdef _WIN32
-    DeviceCheck check(std::getenv("ComSpec"), dir.path, [&] { ++results; });
+    DeviceCheck check(std::getenv("ComSpec"), dir.path, [&](bool) { ++results; });
     check.SetSteps({{"/d", "/c", "echo Card: 7 of 23 checks&& ping -n 60 127.0.0.1 >nul"}});
 #else
-    DeviceCheck check("/bin/sh", dir.path, [&] { ++results; });
+    DeviceCheck check("/bin/sh", dir.path, [&](bool) { ++results; });
     check.SetSteps({{"-c", "echo Card: 7 of 23 checks&& sleep 60"}});
 #endif
     daemon.service.SetDeviceCheck(check);
@@ -1138,6 +1140,140 @@ TEST_CASE("A device that no longer passes its check keeps the node from going on
     daemon.service.GoOn();
     daemon.server.StartHeartbeat(1);
     CHECK(Within(std::chrono::seconds(60), [&] { return central.registered == 2; }));
+}
+
+// A node whose trials say what the test wants, run as the daemon runs them
+struct Trials {
+    explicit Trials(Daemon& daemon) : daemon(daemon) { daemon.service.SetDeviceCheck(check); }
+
+    // What it tries when it is asked now
+    std::vector<std::string> Due(const std::optional<cyxwiz::ProcessDeviceSelection>& refused = {}) {
+        tried.clear();
+        daemon.service.TryPathsWhenDue(refused);
+        REQUIRE(Within(std::chrono::seconds(60), [&] { return !check.Now().running; }));
+        return tried;
+    }
+    // As after a check of the devices
+    std::vector<std::string> All() {
+        tried.clear();
+        Try(true);
+        return tried;
+    }
+    void Try(bool all) {
+        daemon.service.TryPaths(all, [this](const cyxwiz::RouteQualificationRecord& path) -> std::optional<std::string> {
+            tried.push_back(path.display_name);
+            if (!known) return std::nullopt;
+            return path.display_name == "Card" ? card_fails : "";
+        });
+    }
+
+    Daemon& daemon;
+    std::string card_fails = "no card";
+    bool known = true;
+    std::vector<std::string> tried;
+    TempDir dir;
+    DeviceCheck check{{}, dir.path, [this](bool measured) { Try(measured); }};
+};
+using Names = std::vector<std::string>;
+constexpr cyxwiz::ProcessDeviceSelection kCardPath{cyxwiz::DeviceType::OPENCL, 0};
+
+TEST_CASE("What jobs take is tried closed in once, while nobody has the machine", "[daemon_service][closed_in]") {
+    if (!core::kClosesJobsIn) return;
+    Checked machine(true);
+    core::NodeMemoryFile memory;
+    Daemon daemon("127.0.0.1:1", memory);
+    Trials trials(daemon);
+    const auto card = [&] { return daemon.Ask(&Calls::GetDevices).devices(0); };
+    CHECK(trials.Due().empty());  // nothing is lent
+    REQUIRE(daemon.Lend(TheCard(), Token()).success());
+    CHECK(card().closed_in_path() == "OpenCL");
+    CHECK_FALSE(card().closed_in_tried());
+
+    core::JobsOfThisNode().Add(Job("one"));
+    CHECK(trials.Due().empty());
+    core::JobsOfThisNode().EndedBeforeRun("one", JobPhase::Stopped, "CANCELLED", "");
+    NodeInGroup() = true;
+    CHECK(trials.Due().empty());
+    NodeInGroup() = false;
+    daemon.reserved_until = static_cast<std::int64_t>(std::time(nullptr)) + 3600;
+    CHECK(trials.Due().empty());
+    CHECK_FALSE(JobLimits().checking_devices);
+
+    trials.known = false;  // another program has the card now
+    CHECK(trials.Due(kCardPath) == Names{"Card"});  // a job could not begin: the next one could not either
+    CHECK(card().choice().is_enabled());
+    daemon.reserved_until = 0;
+    CHECK(trials.Due().empty());  // not at once again
+    CHECK(daemon.Status().node().state() != wire::NODE_STATE_CHECKING);
+
+    trials.known = true;
+    trials.card_fails.clear();
+    CHECK(trials.Due(kCardPath) == Names{"Card"});
+    CHECK(card().closed_in_tried());
+    CHECK(trials.Due().empty());  // it is known from here on
+    CHECK(memory.Get().trials.size() == 1);
+
+    JobLimits().jobs_are_open = true;  // jobs.closed_in: false
+    CHECK(trials.Due(kCardPath).empty());
+    CHECK(trials.All().empty());
+    JobLimits().jobs_are_open = false;
+}
+
+TEST_CASE("What does not work closed in is lent by its owner's word only", "[daemon_service][closed_in]") {
+    if (!core::kClosesJobsIn) return;
+    Checked machine(true);
+    core::NodeMemoryFile memory;
+    Daemon daemon("127.0.0.1:1", memory);
+    Trials trials(daemon);
+    const auto card = [&] { return daemon.Ask(&Calls::GetDevices).devices(0); };
+    REQUIRE(daemon.Lend(TheCard(), Token()).success());
+    CHECK(trials.Due() == Names{"Card"});
+    CHECK(core::LentProblem() == "Card passed its check, but does not work closed in.");
+    CHECK_FALSE(card().choice().is_enabled());
+    CHECK(card().path().empty());
+    CHECK(card().open_path() == "OpenCL");
+    CHECK(card().open_because() == "no card");
+    CHECK(daemon.Lend(TheCard()).error_message().find("Card passed its check, but does not work closed in. Do not lend it.") == 0);
+
+    auto lent = TheCard();
+    lent[0].set_not_closed_in(true);
+    REQUIRE(daemon.Lend(lent).success());
+    CHECK(core::LentOpen(cyxwiz::DeviceType::OPENCL, 0));
+    CHECK(card().choice().is_enabled());
+    CHECK(card().choice().not_closed_in());
+    CHECK(daemon.Status().node().text().find("Jobs on Card are not closed in") != std::string::npos);
+    CHECK(trials.Due().empty());
+
+    SECTION("without it the card is left out, and the processor goes on") {
+        lent[0].set_not_closed_in(false);
+        lent[1].set_is_enabled(true);
+        CHECK_FALSE(daemon.Lend(lent).success());  // not while its owner looks on
+        memory.Change([](core::NodeMemory& kept) {
+            kept.devices[0].not_closed_in = false;
+            kept.devices[1].lent = true;
+        });
+        daemon.service.GoOn();
+        CHECK(core::LentProblem().empty());
+        REQUIRE(core::GetLentPaths());
+        CHECK(core::GetLentPaths()->front().type == cyxwiz::DeviceType::CPU);
+        CHECK(daemon.Status().node().text().find("Card is not lent") != std::string::npos);
+        CHECK(memory.Get().devices[0].lent);  // its owner's choice stays for the day when it works
+    }
+    SECTION("it goes with its reason, for good") {
+        trials.card_fails.clear();  // a new driver, say
+        CHECK(trials.All() == Names{"Processor", "Card"});
+        CHECK_FALSE(core::LentOpen(cyxwiz::DeviceType::OPENCL, 0));
+        CHECK_FALSE(memory.Get().devices[0].not_closed_in);
+        trials.card_fails = "no card any more";
+        trials.All();
+        CHECK_FALSE(card().choice().is_enabled());
+        CHECK_FALSE(core::LentOpen(cyxwiz::DeviceType::OPENCL, 0));
+    }
+    SECTION("it goes with the node's place") {
+        daemon.Ask(&Calls::SignOut);
+        CHECK(memory.Get().devices[0].lent);
+        CHECK_FALSE(memory.Get().devices[0].not_closed_in);
+    }
 }
 
 TEST_CASE("What one account lent is not offered for the next one", "[daemon_service]") {

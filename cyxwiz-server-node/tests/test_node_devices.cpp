@@ -154,6 +154,72 @@ TEST_CASE("A device that failed says why", "[devices]") {
     }
 }
 
+TEST_CASE("Each device says whether jobs on it can be closed in", "[devices][closed_in]") {
+    cyxwiz::MachineCapability machine;
+    machine.routes = {Path(DeviceType::CPU, 0, "Intel", DeviceKind::CPU, true, 830.0),
+                      Path(DeviceType::CUDA, 0, "Card", DeviceKind::GPU, true, 9000.0),
+                      Path(DeviceType::OPENCL, 0, "Card", DeviceKind::GPU, true, 4333.0)};
+    std::vector<ChosenDevice> chosen = {{true, 0, "Card", true, 8000, 6000}, {false, 0, "Core i5", false, 0, 0, 6}};
+    const auto describe = [&](const PathTrials* trials) {
+        return DescribeDevices({Card("Card"), kProcessor}, 8, chosen, machine, trials);
+    };
+    SECTION("this node closes no job in") {
+        const auto card = describe(nullptr)[0];
+        CHECK(card.path == "CUDA");
+        CHECK(card.closed_in_path == "");
+        CHECK(card.open_path == "");
+    }
+    SECTION("all of it works") {
+        const PathTrials trials = {{"arrayfire_cuda:0", "", ""}};
+        chosen[0].not_closed_in = true;  // from a time when it did not
+        const auto card = describe(&trials)[0];
+        CHECK(card.closed_in_path == "CUDA");
+        CHECK(card.closed_in_tried);
+        CHECK(card.open_path == "");
+        CHECK_FALSE(card.choice.not_closed_in);
+        CHECK(card.choice.lent);
+    }
+    SECTION("nobody tried") {
+        const PathTrials trials;
+        const auto card = describe(&trials)[0];
+        CHECK(card.closed_in_path == "CUDA");
+        CHECK_FALSE(card.closed_in_tried);  // and so nobody says that it is
+        CHECK(card.open_path == "");
+    }
+    SECTION("only the better path does not") {
+        const PathTrials trials = {{"arrayfire_cuda:0", "", "no card"}};
+        auto card = describe(&trials)[0];
+        CHECK(card.path == "OpenCL");
+        CHECK(card.tokens_per_second == 4333.0);
+        CHECK(card.closed_in_path == "OpenCL");
+        CHECK_FALSE(card.closed_in_tried);
+        CHECK(card.open_path == "CUDA");
+        CHECK(card.open_because == "no card");
+        CHECK(card.choice.lent);
+        chosen[0].not_closed_in = true;
+        card = describe(&trials)[0];
+        CHECK(card.path == "CUDA");
+        CHECK(card.tokens_per_second == 9000.0);
+        CHECK(card.closed_in_path == "OpenCL");  // what "Close them in" would come to
+        CHECK(card.choice.not_closed_in);
+    }
+    SECTION("none works: it is not lent, and the rest is as it was") {
+        const PathTrials trials = {{"arrayfire_cuda:0", "", "no card"}, {"arrayfire_opencl:0", "", "no card either"}};
+        auto devices = describe(&trials);
+        CHECK(devices[0].check == NodeDevice::Check::Passed);
+        CHECK(devices[0].path == "");
+        CHECK(devices[0].closed_in_path == "");
+        CHECK(devices[0].open_path == "CUDA");
+        CHECK_FALSE(devices[0].choice.lent);
+        CHECK(devices[0].choice.memory_lent_mb == 6000);
+        CHECK(devices[1].closed_in_path == "CPU");
+        chosen[0].not_closed_in = true;
+        devices = describe(&trials);
+        CHECK(devices[0].choice.lent);
+        CHECK(devices[0].path == "CUDA");
+    }
+}
+
 TEST_CASE("Two compute libraries list a card, and the machine has it once", "[devices]") {
     const std::uint64_t memory = std::uint64_t{8000} << 20;
     const auto cards = CardsOf({{DeviceType::CPU, 0, memory, "Core i5", false},
@@ -262,21 +328,24 @@ struct Checks {
     std::filesystem::path folder =
         std::filesystem::temp_directory_path() / ("cyxwiz-device-check-" + std::to_string(std::random_device{}()));
     int results = 0;
+    int alone = 0;  // what follows from results, without a check
     std::atomic<int> ended{0};
     bool ended_open = false;  // jobs may come again when that is told
     bool kept_out = false;  // no job got in while the new results were taken over
 #ifdef _WIN32
-    DeviceCheck check{std::getenv("ComSpec"), folder, [this] { Results(); }, [this] { Ended(); }};
+    DeviceCheck check{std::getenv("ComSpec"), folder, [this](bool measured) { Results(measured); }, [this] { Ended(); }};
     static std::vector<std::string> Shell(const std::string& script) { return {"/d", "/c", script}; }
     static std::string Wait(int seconds) { return "ping -n " + std::to_string(seconds + 1) + " 127.0.0.1 >nul"; }
 #else
-    DeviceCheck check{"/bin/sh", folder, [this] { Results(); }, [this] { Ended(); }};
+    DeviceCheck check{"/bin/sh", folder, [this](bool measured) { Results(measured); }, [this] { Ended(); }};
     static std::vector<std::string> Shell(const std::string& script) { return {"-c", script}; }
     static std::string Wait(int seconds) { return "sleep " + std::to_string(seconds); }
 #endif
-    void Results() {
-        ++results;
+    std::function<void()> then;
+    void Results(bool measured) {
+        ++(measured ? results : alone);
         kept_out = JobLimits().checking_devices;
+        if (then) then();
     }
     void Ended() {
         ended_open = !JobLimits().checking_devices;
@@ -337,6 +406,35 @@ TEST_CASE("A device check that is not wanted, stopped or broken changes nothing"
         CHECK(run.check.Now().problem == "The probe is missing");
     }
     CHECK(run.results == 0);
+}
+
+TEST_CASE("What follows from a check can be wanted alone", "[device_check]") {
+    Checks run;
+    run.check.SetSteps({Checks::Shell("echo never")});
+    std::atomic<bool> goes_on{false};
+    run.then = [&] {
+        run.check.Say("Card: a job closed in");
+        Within(std::chrono::seconds(20), [&] { return goes_on || run.check.Stopping(); });
+    };
+    CHECK(run.check.Start([] { return std::string("A job is on this machine."); }, false) == "A job is on this machine.");
+    REQUIRE(run.check.Start(MayStart, false) == "");
+    CHECK(JobLimits().checking_devices);
+    CHECK(Within(std::chrono::seconds(10), [&] { return run.check.Now().now == "Card: a job closed in"; }));
+    SECTION("it ends") {
+        goes_on = true;
+        REQUIRE(run.Ends());
+        CHECK(run.check.Now().problem.empty());
+    }
+    SECTION("its owner stops it") {
+        run.check.Stop();
+        REQUIRE(run.Ends());
+        CHECK(run.check.Now().problem == "The device check was stopped.");
+    }
+    CHECK(run.kept_out);
+    CHECK(run.ended_open);
+    CHECK(run.alone == 1);
+    CHECK(run.results == 0);
+    CHECK_FALSE(std::filesystem::exists(run.folder / "device-check.log"));
 }
 
 TEST_CASE("No device passed: that is a result too", "[device_check]") {

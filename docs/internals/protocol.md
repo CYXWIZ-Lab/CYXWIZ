@@ -137,7 +137,10 @@ shows the same. `ListJobs` answers from the node's one list of jobs
 (`core/node_jobs.h`), with the reason a job was stopped or failed. `GetLogs`
 gives every line its number, and only the lines after `after` to a reader that
 has the others. `SetConfig` answers with `success` when the settings are saved;
-`problem` then says what does not work with them yet.
+`problem` then says what does not work with them yet. `GetDevices` says of each device through which
+path jobs use it closed in (`closed_in_path`), and which better one does not work that way
+(`open_path`, with the reason in `open_because`); `not_closed_in` in `SetAllocations` is the owner's word
+to use that one all the same.
 
 **A job's program** (`node_job.proto`): the daemon starts `cyxwiz-node-job` for each
 training job and gives it the graph, its files and its device; then it tells it to
@@ -147,7 +150,10 @@ bytes. The daemon takes at most 64 KB at once from the program, and checks the o
 the messages, their numbers and the model file before it uses them
 (`JobWords` and `WrongWithModelFile` in `job_program.h`). What makes no sense ends that
 job. On Windows the program runs in an AppContainer: `core/closed_in.h` opens its folders to it,
-and `ClosedIn` in the Engine's `core/child_process.h` starts it there.
+and `ClosedIn` in the Engine's `core/child_process.h` starts it there. With `is_trial` the program
+trains one step of the node's standard training test instead of a job: that is how the node finds
+out whether a path works closed in (`JobExecutor::TryPath`). It remembers the answer for that
+device, driver and build of the node.
 
 **CyxCloud** (`datastream.proto`, `cyxcloud_data.proto`): list, create,
 verify, share, publish, report and delete datasets, upload files, create and

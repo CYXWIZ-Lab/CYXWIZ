@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace cyxwiz::servernode::core {
 
@@ -40,12 +41,15 @@ struct NodeFacts {
     std::string program_problem;  // why no job can be started here
     std::string program_next_step;  // and what its owner can do
     bool jobs_are_open = false;     // by its owner's word their program is not closed in
+    std::vector<std::string> open_devices;  // the same, for jobs on these alone
+    std::vector<std::string> left_out;      // chosen, and not lent: they do not work closed in
     std::string models_problem;   // why it serves its owner no models, though it should
     int jobs = 0;                 // that wait, load their data or train
     std::int64_t reserved_until = 0;  // 0: nobody has it reserved
     bool offline = false;         // by its owner's choice
     bool checking = false;        // its devices, on its owner's word
     std::string check_step;       // what the check does now
+    bool trying = false;          // no check: only whether jobs on what is lent can be closed in
     bool on_battery = false;      // this computer, and so it may go to sleep
     // The owner's own programs on the lent card. They keep it busy since then, and so it is
     // not offered; 0: it is, as far as they go
@@ -91,6 +95,9 @@ struct NodeStatus {
     bool offline = false;   // by its owner's choice, also while someone's job goes on
     std::string notice;     // to know beside it, with nothing to do; empty: nothing
 };
+
+// What it means that jobs on this device are not closed in
+std::string JobsAreOpenOn(const std::string& device);
 
 NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now);
 

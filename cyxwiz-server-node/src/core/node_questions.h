@@ -28,6 +28,8 @@ std::string AskBeforeOtherServer(const NodeStatus& node, const std::string& serv
 std::string AskBeforeSignOut(const NodeStatus& node);
 // Its owner lends no device any more. Empty: nobody has the machine.
 std::string AskBeforeLendingNothing(const NodeStatus& node);
+// `device` is lent though jobs on it cannot be closed in
+std::string AskBeforeOpenJobs(const std::string& device);
 std::string AskBeforeStopJob(const std::string& job);
 std::string AskBeforeStopModel(const std::string& model);
 

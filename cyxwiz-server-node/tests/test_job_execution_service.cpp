@@ -3672,6 +3672,74 @@ TEST_CASE("The node tries the program of jobs", "[job_program][closed_in]") {
     fs::remove_all(root.parent_path());
 }
 
+TEST_CASE("The node finds out whether jobs train on a path when they are closed in", "[job_program][closed_in]") {
+    namespace fs = std::filesystem;
+    const DataDir own(fs::temp_directory_path() / ("cyxwiz_paths_" + std::to_string(std::random_device{}())));
+    const auto root = cyxwiz::servernode::NodeDataRoot();
+    cyxwiz::test::InstallQualifiedRouteSnapshot();
+    SECTION("the program of jobs trains there") {
+        std::vector<cyxwiz::ProcessDeviceSelection> paths = {{cyxwiz::DeviceType::CPU, 0}};
+        // The device of these tests
+        if (const auto* device = cyxwiz::Device::GetCurrentDevice(); device && device->GetType() != cyxwiz::DeviceType::CPU) {
+            paths.push_back({device->GetType(), device->GetDeviceId()});
+        }
+        for (const auto& path : paths) {
+            INFO(static_cast<int>(path.type));
+            CHECK(MakeExecutor()->TryPath(path) == std::optional<std::string>(""));
+        }
+        for (const char* folder : {"jobs", "checkpoints", "containers", "logs"}) CHECK(fs::is_empty(root / folder));
+    }
+    SECTION("one that does not, as its name says") {
+        struct Case {
+            const char* name;
+            std::optional<std::string> why;
+        };
+        const auto c = GENERATE(values<Case>({{"works", ""}, {"fails-closed-in", "the card cannot be opened"},
+                                              {"never-trains", std::nullopt}, {"has-no-memory-closed-in", std::nullopt}}));
+        INFO(c.name);
+        const auto program = fs::path(CYXWIZ_MISBEHAVING_NODE_JOB).replace_filename(std::string(c.name) + ".exe");
+        fs::remove(program);
+        fs::copy_file(CYXWIZ_MISBEHAVING_NODE_JOB, program);
+        CHECK(MakeExecutor(program)->TryPath({cyxwiz::DeviceType::CPU, 0}) == c.why);
+        // What failed can be read, and only that
+        const auto logs = std::distance(fs::directory_iterator(root / "logs"), fs::directory_iterator());
+        CHECK(logs == (c.why == std::optional<std::string>("") ? 0 : 1));
+        CHECK(MakeExecutor(program)->TryPath({cyxwiz::DeviceType::CPU, 0}, [] { return true; }) == std::nullopt);  // the node stops
+        CHECK(fs::is_empty(root / "containers"));
+        fs::remove(program);
+    }
+    SECTION("a full disk says nothing of a device") {
+        const auto look = cyxwiz::servernode::LookAtDisk();
+        cyxwiz::servernode::LookAtDisk() = [](const fs::path&, std::error_code&) { return fs::space_info{100ull << 30, 0, 0}; };
+        CHECK(MakeExecutor()->TryPath({cyxwiz::DeviceType::CPU, 0}) == std::nullopt);
+        cyxwiz::servernode::LookAtDisk() = look;
+    }
+    fs::remove_all(root.parent_path());
+}
+
+TEST_CASE("A device that a closed-in job could not use is known", "[job_program][closed_in]") {
+    namespace core = cyxwiz::servernode::core;
+    cyxwiz::test::InstallQualifiedRouteSnapshot();
+    core::SetLentPaths({{cyxwiz::DeviceType::CPU, 0}});
+    const auto refused = [](const char* does) {
+        const auto executor = MakeExecutor(CYXWIZ_MISBEHAVING_NODE_JOB);
+        JobOutcome outcome;
+        RunJob(*executor, Misbehaving(does), outcome, [](auto&, auto&) {});
+        CHECK_FALSE(outcome.success);
+        const auto path = executor->TakeRefusedPath();
+        CHECK_FALSE(executor->TakeRefusedPath());  // told once
+        return path && path->type == cyxwiz::DeviceType::CPU;
+    };
+    CHECK(refused("ends before it has its device"));
+    CHECK_FALSE(refused("no memory before it has its device"));  // that is not the device's fault
+    CHECK_FALSE(refused("says no memory before it has its device"));
+    CHECK_FALSE(refused("crash"));  // it had its device
+    // By its owner's word it is not closed in, and it says so itself
+    core::SetLentPaths({{cyxwiz::DeviceType::CPU, 0, false, 0, 0, true}});
+    CHECK_FALSE(refused("ends before it has its device"));
+    core::SetLentPaths({});
+}
+
 TEST_CASE("The jobs of one reservation share what they compiled", "[job_program][closed_in]") {
     namespace fs = std::filesystem;
     const DataDir own(fs::temp_directory_path() / ("cyxwiz_kernels_" + std::to_string(std::random_device{}())));

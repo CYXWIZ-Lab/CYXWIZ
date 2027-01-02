@@ -106,6 +106,16 @@ public:
     // The devices this machine has, not chosen yet
     std::vector<core::ChosenDevice> FindDevices() const;
 
+    // Finds out which paths train closed in, while no job can come: with `all` each that passed its
+    // check, else those that jobs would take and nobody has tried. Then it lends as before with what
+    // that changes (GoOn). `try_path`: as JobExecutor::TryPath.
+    using TryPath = std::function<std::optional<std::string>(const cyxwiz::RouteQualificationRecord& path)>;
+    void TryPaths(bool all, const TryPath& try_path);
+    // Every few seconds: starts that on the thread of the device check, once nobody has the machine.
+    // When it is not known after it, again in ten minutes, and then less and less often. `refused`: on
+    // this path a closed-in job could not begin, so what was tried before says nothing any more.
+    void TryPathsWhenDue(const std::optional<cyxwiz::ProcessDeviceSelection>& refused = {});
+
     // After a start and before any port opens, so that no job gets in on another
     // device: lends what was lent before, and offers it when the node took part
     // then. NodeClient::StartHeartbeat brings it online. Also after a check of the
@@ -212,9 +222,17 @@ public:
 private:
     // Jobs train on these devices from here on; in_service: as the central server
     // hears of them. Returns why they cannot be lent; then nothing has changed.
-    // `next_step`: what the owner can do about a problem
-    std::string Lend(const std::vector<core::ChosenDevice>& chosen, std::vector<DeviceAllocation>& in_service,
-                     std::string* next_step = nullptr);
+    // `next_step`: what the owner can do about a problem. `as_before`: what does not work closed in
+    // any more is left out, and the rest goes on. In `chosen` the owner's word for jobs that are not
+    // closed in goes where nothing needs it any more.
+    std::string Lend(std::vector<core::ChosenDevice>& chosen, std::vector<DeviceAllocation>& in_service,
+                     std::string* next_step = nullptr, bool as_before = false);
+    // A path that jobs take and nobody has tried closed in
+    std::optional<cyxwiz::RouteQualificationRecord> PathToTry();
+    // Who keeps the devices from being checked now, in a sentence; empty: nobody. It counts only with
+    // new jobs already kept out. `also_reserved`: a reservation without a job does not. `wait`: for a
+    // job that is just coming in
+    std::string WhoHasIt(bool also_reserved, bool wait = true) const;
 
     // What this machine can do. Kept until GoOn, which follows each check of the devices,
     // or until they are measured anew: the window asks for it every few seconds.
@@ -239,6 +257,10 @@ private:
     core::NodeOptions options_;  // of these, those that decide over the settings
     mutable std::atomic<std::int64_t> not_free_until_{0};  // seconds since 1970; the main loop asks every few seconds
     DeviceCheck* device_check_ = nullptr;
+    // Of TryPathsWhenDue, which one thread calls
+    std::chrono::steady_clock::time_point next_try_;
+    std::chrono::minutes try_wait_{0};
+    bool job_was_refused_ = false;
     MachineAccount* machine_account_ = nullptr;
     ServeModels serve_models_;
     std::string models_address_;

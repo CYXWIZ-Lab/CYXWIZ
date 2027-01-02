@@ -17,9 +17,36 @@
 #include <random>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 namespace cyxwiz {
 namespace servernode {
+
+namespace {
+
+// What its program has to know of this node to train as the node would: where, and what
+// the check of the devices found.
+void DescribeThisNode(nodejob::TrainingJob& job, const std::optional<ProcessDeviceSelection>& route) {
+    if (route) {
+        job.mutable_route()->set_device_type(static_cast<int>(route->type));
+        job.mutable_route()->set_device_id(route->device_id);
+        // The card itself, which can have another number by now
+        const auto saved = GetSavedExecutionDeviceSelection();
+        if (saved && saved->type == route->type && saved->device_id == route->device_id) {
+            job.mutable_route()->set_physical_fingerprint(saved->physical_fingerprint);
+        }
+    }
+    if (const auto verified = GetRouteQualificationSnapshot()) {
+        std::string problem;
+        job.set_verified_routes_json(RouteQualificationSnapshotJson(*verified, problem));
+        if (!problem.empty()) spdlog::warn("What the device check found cannot be given to a job: {}", problem);
+    }
+    if (const auto policy = GetSessionExecutionPolicy()) job.set_execution_policy(static_cast<int>(*policy));
+    const auto level = spdlog::level::to_string_view(spdlog::default_logger()->level());
+    job.set_log_level(std::string(level.data(), level.size()));
+}
+
+}  // namespace
 
 JobExecutor::JobExecutor(const std::string& node_id, std::filesystem::path job_program)
     : node_id_(node_id)
@@ -33,30 +60,101 @@ JobExecutor::~JobExecutor() {
     StopAllWithCheckpoint();
 }
 
-std::string JobExecutor::TryJobProgram(const std::function<bool()>& give_up) {
+JobProgramStart JobExecutor::StartOn(const std::optional<ProcessDeviceSelection>& path, const cyxwiz::DeviceInfo& device) const {
     JobProgramStart start;
     start.program = job_program_;
-    start.job_id = fmt::format("start-check-{:08x}", std::random_device{}());  // another node may use this folder too
-    start.hides_cuda = start.only_cards = true;
     start.closed_in = closed_in_;
+    // Else it opens a card that is not lent, and keeps memory on it: cyxwiz::Initialize() tries CUDA
+    // first. Not for OpenCL: NVIDIA's goes by the same variable, and the devices would get other numbers.
+    start.hides_cuda = path && path->type != cyxwiz::DeviceType::CUDA && path->type != cyxwiz::DeviceType::OPENCL;
+    // ArrayFire opens all that OpenCL has when a job needs one of them, and Intel's driver for processors
+    // cannot be opened closed in where oneAPI is installed. Cards come first: they keep their numbers.
+    start.only_cards = path && (path->type != cyxwiz::DeviceType::OPENCL || device.kind == cyxwiz::DeviceKind::GPU);
+    if (start.closed_in && path && (device.shares_host_memory || !device.shares_host_memory_known)) {
+        // What its owner lends is this computer's own memory. It is for the job, and its program needs some besides
+        start.closed_in->memory =
+            std::max<std::uint64_t>(start.closed_in->memory, core::LentDeviceBytes(path->type, path->device_id) + (1ull << 30));
+    }
+    return start;
+}
+
+// Starts the program for no job, and waits until it can take one, or until it has taken the step of
+// `trial`.
+JobExecutor::Tried JobExecutor::TryOut(const JobProgramStart& how, const std::function<bool()>& give_up,
+                                       const nodejob::TrainingJob* trial) {
+    auto start = how;
+    start.job_id = fmt::format("start-check-{:08x}", std::random_device{}());  // another node may use this folder too
     start.limits.stop = {};  // once its time is over
+    std::optional<JobProgram> program;
+    // A card's compiler makes the kernels of the training first, which takes the most
+    const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(trial ? 5 : 1);
     std::error_code ec;
-    std::filesystem::remove(failed_check_log_, ec);  // one of them is enough
-    std::filesystem::path log;
+    const auto failed = [&](const std::string& why) {
+        std::filesystem::remove(failed_check_log_, ec);  // the log of the last one is enough
+        failed_check_log_ = program ? program->Log() : std::filesystem::path();
+        return Tried{why, !program || program->HadNoRoom() || std::chrono::steady_clock::now() >= until};
+    };
     try {
-        const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(1);
-        JobProgram program(start, [&] {
+        program.emplace(start, [&] {
             JobOrders orders;
             orders.stop = std::chrono::steady_clock::now() >= until || (give_up && give_up());
             return orders;
         });
-        log = failed_check_log_ = program.Log();
-        if (!program.Hear()) return "the program that trains jobs did not answer";
+        auto said = program->Hear();
+        if (trial && said) program->Give(*trial);
+        while (trial && said && !said->has_ended()) said = program->Hear();
+        if (!said) return failed(trial ? "the training did not end" : "the program that trains jobs did not answer");
+        if (trial && said->ended().how() != nodejob::Ended::FINISHED) {
+            return failed(said->ended().error().empty() ? "the training did not end" : said->ended().error());
+        }
     } catch (const std::exception& e) {
-        return e.what();
+        return failed(e.what());
     }
+    const auto log = program->Log();
+    program.reset();
     std::filesystem::remove(log, ec);  // there is no job in it
     return {};
+}
+
+std::string JobExecutor::TryJobProgram(const std::function<bool()>& give_up) {
+    JobProgramStart start = StartOn(std::nullopt, {});
+    start.hides_cuda = start.only_cards = true;
+    return TryOut(start, give_up).why;
+}
+
+std::optional<std::string> JobExecutor::TryPath(const ProcessDeviceSelection& path, const std::function<bool()>& give_up) {
+    const auto name = fmt::format("{}:{}", cyxwiz::ExecutionDeviceSelectionBackendName(path.type), path.device_id);
+    nodejob::TrainingJob trial;
+    trial.set_is_trial(true);
+    DescribeThisNode(trial, path);
+    auto start = StartOn(path, cyxwiz::Device(path.type, path.device_id).GetInfo());
+    const auto began = std::chrono::steady_clock::now();
+    const auto closed = TryOut(start, give_up, &trial);
+    const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    if (give_up && give_up()) return std::nullopt;
+    if (closed.why.empty()) {
+        spdlog::info("Jobs on {} can be closed in: a small training ran there ({:.1f} s)", name, seconds);
+        return closed.why;
+    }
+    if (closed.says_nothing) {
+        spdlog::warn("Whether jobs on {} can be closed in is not known: {}", name, closed.why);
+        return std::nullopt;
+    }
+    // The same without it: only when that works it is the closing in
+    start.closed_in.reset();
+    const auto open = TryOut(start, give_up, &trial);
+    if (give_up && give_up()) return std::nullopt;
+    if (!open.why.empty()) {
+        spdlog::warn("A small training does not run on {} now, closed in or not: {}", name, open.why);
+        return std::nullopt;
+    }
+    spdlog::warn("Jobs on {} cannot be closed in: {}. Its log: {}", name, closed.why, PathText(failed_check_log_));
+    return closed.why;
+}
+
+std::optional<ProcessDeviceSelection> JobExecutor::TakeRefusedPath() {
+    std::lock_guard<std::mutex> lock(jobs_mutex_);
+    return std::exchange(refused_path_, std::nullopt);
 }
 
 void JobExecutor::StopAllWithCheckpoint() {
@@ -478,28 +576,6 @@ bool ResolveJobDatasetFiles(const std::string& dataset_uri, const std::string& g
     return true;
 }
 
-// What its program has to know of this node to train as the node would: where, and what
-// the check of the devices found.
-void DescribeThisNode(nodejob::TrainingJob& job, const std::optional<ProcessDeviceSelection>& route) {
-    if (route) {
-        job.mutable_route()->set_device_type(static_cast<int>(route->type));
-        job.mutable_route()->set_device_id(route->device_id);
-        // The card itself, which can have another number by now
-        const auto saved = GetSavedExecutionDeviceSelection();
-        if (saved && saved->type == route->type && saved->device_id == route->device_id) {
-            job.mutable_route()->set_physical_fingerprint(saved->physical_fingerprint);
-        }
-    }
-    if (const auto verified = GetRouteQualificationSnapshot()) {
-        std::string problem;
-        job.set_verified_routes_json(RouteQualificationSnapshotJson(*verified, problem));
-        if (!problem.empty()) spdlog::warn("What the device check found cannot be given to a job: {}", problem);
-    }
-    if (const auto policy = GetSessionExecutionPolicy()) job.set_execution_policy(static_cast<int>(*policy));
-    const auto level = spdlog::level::to_string_view(spdlog::default_logger()->level());
-    job.set_log_level(std::string(level.data(), level.size()));
-}
-
 }  // namespace
 
 JobExecutor::Trained JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
@@ -559,25 +635,16 @@ JobExecutor::Trained JobExecutor::RunTraining(const std::string& job_id, JobStat
         }
     }
 
-    JobProgramStart start;
-    start.program = job_program_;
+    auto start = StartOn(route, device);
     start.job_id = job_id;
     start.reservation = state->reservation;
-    start.closed_in = closed_in_;
+    if (start.closed_in && route && core::LentOpen(route->type, route->device_id)) {
+        spdlog::warn("Job {} is not closed in, as this node's owner chose for {}", job_id, device.name);
+        start.closed_in.reset();
+    }
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         start.limits = stop_limits_;
-    }
-    // Else it opens a card that is not lent, and keeps memory on it: cyxwiz::Initialize() tries CUDA
-    // first. Not for OpenCL: NVIDIA's goes by the same variable, and the devices would get other numbers.
-    start.hides_cuda = route && route->type != cyxwiz::DeviceType::CUDA && route->type != cyxwiz::DeviceType::OPENCL;
-    // ArrayFire opens all that OpenCL has when a job needs one of them, and Intel's driver for processors
-    // cannot be opened closed in where oneAPI is installed. Cards come first: they keep their numbers.
-    start.only_cards = route && (route->type != cyxwiz::DeviceType::OPENCL || device.kind == cyxwiz::DeviceKind::GPU);
-    if (start.closed_in && route && (device.shares_host_memory || !device.shares_host_memory_known)) {
-        // What its owner lends is this computer's own memory. It is for the job, and its program needs some besides
-        start.closed_in->memory =
-            std::max<std::uint64_t>(start.closed_in->memory, core::LentDeviceBytes(route->type, route->device_id) + (1ull << 30));
     }
     state->program = std::make_unique<JobProgram>(
         start, [state] { return JobOrders{state->should_cancel, state->stop_with_checkpoint, state->is_paused}; });
@@ -644,9 +711,23 @@ JobExecutor::Trained JobExecutor::RunTraining(const std::string& job_id, JobStat
                      metrics.loss, metrics.accuracy * 100.0);
     };
 
+    // The node tries its device again before the next job: that would not begin either
+    const auto device_refused = [&, state] {
+        if (!start.closed_in || !route || program.HadItsDevice() || program.HadNoRoom() || state->should_cancel) return;
+        std::lock_guard<std::mutex> lock(jobs_mutex_);
+        refused_path_ = route;
+    };
+    const auto hear = [&] {
+        try {
+            return program.Hear();
+        } catch (const JobProgramError&) {
+            device_refused();
+            throw;
+        }
+    };
     nodejob::Ended ended;
     for (bool runs = true; runs;) {
-        const auto said = program.Hear();
+        const auto said = hear();
         if (!said) return Trained::Ended;
         switch (said->said_case()) {
             case nodejob::FromJob::kReady: program.Give(job); break;
@@ -673,6 +754,7 @@ JobExecutor::Trained JobExecutor::RunTraining(const std::string& job_id, JobStat
             }
             case nodejob::FromJob::kEnded:
                 ended = said->ended();
+                if (ended.how() == nodejob::Ended::FAILED) device_refused();
                 runs = false;
                 break;
             default: break;  // nothing to do for

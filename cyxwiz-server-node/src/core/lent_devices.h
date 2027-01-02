@@ -6,6 +6,7 @@
 #pragma once
 
 #include "core/machine_capability.h"
+#include "core/path_trial.h"
 #include "core/route_qualification_snapshot.h"
 
 #include <cyxwiz/device_type.h>
@@ -38,6 +39,7 @@ struct OfferedDevice {
     bool lent = false;
     std::uint64_t memory_total_mb = 0;  // a card's; 0: not given
     std::uint64_t memory_lent_mb = 0;
+    bool not_closed_in = false;  // its owner lends it also where jobs on it cannot be closed in
 };
 
 // A path on a lent device that passed this machine's check.
@@ -47,6 +49,7 @@ struct LentPath {
     bool gpu = false;
     std::uint64_t memory_mb = 0;  // what its owner lends of a card's; 0: no limit
     std::size_t device = 0;       // its place in the owner's choice
+    bool open = false;            // jobs on it are not closed in, by its owner's word
 };
 
 struct LentChoice {
@@ -54,6 +57,9 @@ struct LentChoice {
     std::vector<std::optional<LentPath>> best;  // for each offered device; empty: not lent
     std::string refusal;                        // why the choice cannot be taken over; empty: it can
     std::string next_step;                      // and what its owner can do
+    // For each offered device: it passed its check, and none of its paths works closed in. So it
+    // is lent only by its owner's word.
+    std::vector<bool> only_open;
 };
 
 // One name for one device: ArrayFire writes "NVIDIA_GeForce_GTX_1050_Ti", the
@@ -64,19 +70,31 @@ std::string NameKey(const std::string& name);
 // benchmark, or stops it, is not certified for jobs, though its check passed.
 std::vector<cyxwiz::RouteQualificationRecord> PathsForJobs(const cyxwiz::MachineCapability& machine);
 
+// What was tried of this machine as it is now, out of `remembered`
+PathTrials TrialsOf(const cyxwiz::MachineCapability& machine, const PathTrials& remembered);
+const PathTrial* TrialOf(const PathTrials& trials, cyxwiz::DeviceType type, int device_id);  // null: nobody tried
+// Takes over what came of trying a path; `why` empty: it trains closed in.
+void Remember(PathTrials& trials, const cyxwiz::MachineCapability& machine, const cyxwiz::RouteQualificationRecord& route,
+              const std::string& why);
+void Forget(PathTrials& trials, cyxwiz::DeviceType type, int device_id);
+
 // The offered device behind each path, by its place in `offered`; -1: not known.
 std::vector<int> DevicesBehind(const std::vector<OfferedDevice>& offered,
                                const std::vector<cyxwiz::RouteQualificationRecord>& routes);
 
 // Which paths a choice of devices opens. A device is known by its name; of
 // several with one name the first is the first path of each backend, and so on.
+// A path that failed its trial opens only where the owner said so, and then jobs on that
+// device are not closed in; `trials` empty: this node closes no job in, or tried nothing.
 LentChoice ResolveLentDevices(const std::vector<OfferedDevice>& offered,
-                              const std::vector<cyxwiz::RouteQualificationRecord>& routes);
+                              const std::vector<cyxwiz::RouteQualificationRecord>& routes, const PathTrials& trials = {});
 
 // The choice this process works with, for every thread: at least one path, or
 // nothing while the owner has not chosen since the daemon started.
 void SetLentPaths(std::vector<LentPath> paths);
 std::optional<std::vector<LentPath>> GetLentPaths();
+// Whether jobs on this path start without being closed in, by its owner's word
+bool LentOpen(cyxwiz::DeviceType type, int device_id);
 
 // Why what the owner lent before cannot be lent now. No job gets in meanwhile:
 // it would train on a device its owner did not lend. Empty: nothing is in the

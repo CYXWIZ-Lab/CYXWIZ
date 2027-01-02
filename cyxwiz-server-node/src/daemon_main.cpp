@@ -666,9 +666,13 @@ int main(int argc, char** argv) {
         std::error_code no_temp;
         cyxwiz::servernode::DeviceCheck device_check(
             program, user_dir.empty() ? std::filesystem::temp_directory_path(no_temp) : user_dir / "logs",
-            [&] {
-                LoadDeviceEvidence(devices);
-                daemon_service->GoOn();
+            [&](bool measured) {
+                if (measured) LoadDeviceEvidence(devices);
+                daemon_service->TryPaths(measured, [&](const auto& path) -> std::optional<std::string> {
+                    if (device_check.Stopping()) return std::nullopt;
+                    device_check.Say(cyxwiz::servernode::DeviceTitle(path.type, path.display_name) + ": a job closed in");
+                    return job_executor->TryPath({path.type, path.device_id}, [&] { return device_check.Stopping(); });
+                });
             },
             [&] { node_client->BeatNow(); });
         daemon_service->SetDeviceCheck(device_check);
@@ -806,6 +810,9 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Before the server hears of it, so that nobody gets a device that does not work
+        daemon_service->TryPathsWhenDue();
+
         // Online by itself, when it was before this start
         node_client->StartHeartbeat();
         machine_account.Start();
@@ -873,7 +880,10 @@ int main(int argc, char** argv) {
                 daemon_service->SetHasIcon(icon.Shown());
             }
 #endif
-            if (tenths % 50 == 0) keep_awake();
+            if (tenths % 50 == 0) {
+                keep_awake();
+                daemon_service->TryPathsWhenDue(job_executor->TakeRefusedPath());
+            }
             if (tenths % 600 == 0) p2p_service->CleanUp();  // every minute
             if (tenths % 6000 == 0 && !cyxwiz::servernode::core::JobProgramProblem().why.empty()) try_job_program();
             if (tenths % 36000 == 0) {                      // every hour

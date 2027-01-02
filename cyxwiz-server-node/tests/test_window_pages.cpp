@@ -12,6 +12,7 @@
 #include "gui/window_icons.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <httplib.h>
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -170,6 +171,10 @@ TEST_CASE("No page is cut in a small window", "[window_pages]") {
     node.served = 2;
     node.log_lines = 30;
     node.has_icon = true;  // the longest of the words about it
+    node.card.set_check(wire::DEVICE_CHECK_PASSED);
+    node.card.set_closed_in_path("OpenCL");
+    node.card.set_closed_in_tried(true);
+    node.card.set_open_path("CUDA");
     for (const float scale : {1.0f, 1.25f, 2.0f}) {
         Window window(node.Address(), 1280.0f, 480.0f, scale);
         REQUIRE(window.Until([&] { return window.watch.Runs(); }));
@@ -278,6 +283,62 @@ TEST_CASE("A card that grows is not cut in the frame that shows it", "[window_pa
     holds = 220.0f;
     screen.Draw(draw);
     CHECK(Find("##card")->Size.y == 256.0f);
+}
+
+TEST_CASE("A device that does not work closed in asks its owner first", "[window_pages][closed_in]") {
+    constexpr const char* kDialog = "Lend it without closing jobs in?";
+    constexpr const char* kCloseIn = "Close them in";
+    Node node;
+    node.card.set_check(wire::DEVICE_CHECK_PASSED);
+    node.card.set_open_path("CUDA");
+    node.card.set_open_because("the card cannot be opened");
+    node.card.mutable_choice()->set_device_type(wire::DEVICE_TYPE_GPU);
+    node.card.mutable_choice()->set_vram_total_mb(8000);
+    node.card.mutable_choice()->set_vram_allocated_mb(6000);
+    const bool other_path = GENERATE(false, true);  // that works closed in
+    if (other_path) {
+        node.card.set_closed_in_path("OpenCL");
+        node.card.set_closed_in_tried(true);
+        node.card.mutable_choice()->set_is_enabled(true);
+    }
+    const char* const lend = other_path ? "Use CUDA all the same" : "Lend it";
+    Window window(node.Address());
+    REQUIRE(window.Until([&] { return window.watch.Runs(); }));
+    window.Go("Devices");
+    REQUIRE(window.Until([&] { return Find("##device") != nullptr; }));
+    window.For(50ms);
+    const auto asks = [&] { return ImGui::IsPopupOpen(Find("##device")->GetID(kDialog), ImGuiPopupFlags_None); };
+    const float height = Find("##device")->Size.y;
+    if (!other_path) {
+        window.Press("##device", "Why");
+        window.For(50ms);
+        CHECK(Find("##device")->Size.y > height);  // the reason is there
+        window.Press("##device", "Hide why");
+    }
+
+    window.Press("##device", lend);
+    CHECK(asks());
+    window.Press(kDialog, "Cancel");
+    CHECK_FALSE(asks());
+    CHECK(Find("##changed") == nullptr);  // nothing to apply
+    window.Press("##device", lend);
+    window.Press(kDialog, "Lend it all the same");
+    window.For(50ms);
+    window.Press("##changed", "Apply");
+    REQUIRE(window.Until([&] { return node.applied == 1; }));
+    CHECK(node.Card().choice().is_enabled());
+    CHECK(node.Card().choice().not_closed_in());
+
+    REQUIRE(window.Until([&] { return Find("##changed") == nullptr; }));
+    window.Press("##device", kCloseIn);
+    window.For(50ms);
+    window.Press("##changed", "Apply");
+    // The last device is not lent any more where nothing of it works closed in: that is another request
+    REQUIRE(window.Until([&] { return other_path ? node.applied == 2 : node.taken_out == 1; }));
+    if (other_path) {
+        CHECK(node.Card().choice().is_enabled());
+        CHECK_FALSE(node.Card().choice().not_closed_in());
+    }
 }
 
 TEST_CASE("The question about a model goes with it", "[window_pages]") {

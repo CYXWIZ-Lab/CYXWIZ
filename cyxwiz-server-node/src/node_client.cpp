@@ -467,7 +467,9 @@ void NodeClient::Wish(bool takes_part) {
     if (!memory_) return;
     memory_->Change([&](core::NodeMemory& memory) {
         memory.takes_part = takes_part;
-        if (!takes_part) memory.offline_since = 0;
+        if (takes_part) return;
+        memory.offline_since = 0;
+        for (auto& device : memory.devices) device.not_closed_in = false;  // asked again with the next place
     });
 }
 

@@ -89,6 +89,9 @@ public:
     JobProgram& operator=(const JobProgram&) = delete;
 
     std::uint32_t Id() const { return program_->Id(); }
+    bool HadItsDevice() const { return words_.HadItsDevice(); }
+    // It ended because memory or the disk was full: that says nothing of its device
+    bool HadNoRoom() const { return had_no_room_; }
     const std::filesystem::path& Log() const { return log_; }
 
     void Give(const nodejob::TrainingJob& job);
@@ -115,7 +118,7 @@ private:
     [[noreturn]] void BrokeOff();
     [[noreturn]] void MadeNoSense(const std::string& what);
     TrainingFailureKind Blame() const;
-    TrainingFailureKind BlameForMemory() const;
+    TrainingFailureKind BlameForMemory();
 
     std::filesystem::path log_;
     std::filesystem::path records_;  // of its run
@@ -135,6 +138,7 @@ private:
     JobStopLimits limits_;
     bool has_job_ = false;
     bool saving_ = false;
+    bool had_no_room_ = false;
     std::optional<std::chrono::steady_clock::time_point> ends_at_;  // once it was told to stop
     std::string came_;  // not read yet
     JobWords words_;

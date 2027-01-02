@@ -161,8 +161,10 @@ static NodeStatus StatusAtTheServer(const NodeFacts& facts, std::int64_t now) {
     if (facts.checking) {
         status.state = NodeState::Checking;
         status.title = "Checking devices";
-        status.text = "Each device trains small tests and the results are compared with known answers. Jobs only run on "
-                      "devices that pass.";
+        status.text = facts.trying ? "The node tries whether jobs on the devices that you lend can be closed in. No job gets "
+                                     "in until it knows."
+                                   : "Each device trains small tests and the results are compared with known answers. Jobs "
+                                     "only run on devices that pass.";
         if (!facts.check_step.empty()) status.text += " Now: " + facts.check_step;
         status.since = 0;
         return status;
@@ -300,10 +302,18 @@ static NodeStatus StatusAtTheServer(const NodeFacts& facts, std::int64_t now) {
     return status;
 }
 
+std::string JobsAreOpenOn(const std::string& device) {
+    return "Jobs on " + device + " are not closed in: they have all the rights of your Windows account.";
+}
+
 NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
     auto status = StatusAtTheServer(facts, now);
     if (facts.jobs_are_open) {
         status.text += " Jobs are not closed in here (jobs.closed_in): the program that trains them has all of your rights.";
+    }
+    for (const auto& device : facts.open_devices) status.text += " " + JobsAreOpenOn(device);
+    for (const auto& device : facts.left_out) {
+        status.text += " " + device + " is not lent: it passed its check, but does not work closed in.";
     }
     // Its owner's own models: whatever the state is, others can use the machine as before
     if (!facts.models_problem.empty()) status.text += " It serves no models: " + facts.models_problem;

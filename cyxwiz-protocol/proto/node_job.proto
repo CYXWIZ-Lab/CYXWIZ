@@ -51,6 +51,9 @@ message TrainingJob {
     bytes verified_routes_json = 8;
     optional int32 execution_policy = 9;
     string log_level = 10;
+    // No job: it takes one step of the node's own small training on `route`, which shows whether
+    // jobs can train there as this program was started. Nothing else counts then.
+    bool is_trial = 11;
 }
 
 message DataFile {

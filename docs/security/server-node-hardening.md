@@ -82,7 +82,9 @@ State these to anyone who sends jobs to your node:
   the node travel unencrypted.
 - **Jobs are closed in on Windows only.** Each job runs in a program of its own,
   `cyxwiz-node-job`. On Windows that program gets to
-  [its own folders and little else](../server-and-cloud/security.md#what-is-protected). On Linux and
+  [its own folders and little else](../server-and-cloud/security.md#what-is-protected), but on a
+  device that the owner lends
+  [without closing jobs in](../server-and-cloud/server-node/run-a-server-node.md#devices-that-do-not-work-closed-in). On Linux and
   macOS it has the daemon's user rights: a job that breaks off does not take the node
   along, and that is all the separate program does for you there. Jobs are graph descriptions and data, not code: a node cannot
   run C++ plugin or Python nodes from a job.

@@ -19,6 +19,7 @@ namespace ui = cyxwiz::ui;
 namespace {
 
 constexpr const char* kNothingDialog = "Lend nothing any more?";
+constexpr const char* kOpenDialog = "Lend it without closing jobs in?";
 
 // What stays for the machine itself: 2 GB or a quarter of a card, two threads or a
 // quarter of the processor. Never less than is lent already.
@@ -32,6 +33,26 @@ const char* CheckWords(pb::DeviceCheckResult check) {
     }
 }
 
+// Lent only by its owner's word: it passed its check, and no path of it works closed in
+bool OnlyOpen(const pb::NodeDevice& device) { return device.closed_in_path().empty() && !device.open_path().empty(); }
+
+// A sentence, and behind its last word something to press. `hint`: what the mouse finds there
+bool SentenceWithLink(const ImVec4& colour, const std::string& words, const std::string& link, bool enabled,
+                      const std::string& hint = {}) {
+    const float left = ImGui::GetCursorScreenPos().x, width = ImGui::GetContentRegionAvail().x;
+    const float end = Paragraph(Face::Body, colour, words) + Px(12.0f);
+    const ImVec2 next = ImGui::GetCursorScreenPos();
+    const bool behind = end + WidthOf(Face::Body, link) <= width;
+    if (behind) ImGui::SetCursorScreenPos({left + end, next.y - LineOf(Face::Body)});
+    const bool pressed = Link(Face::Body, link, enabled);
+    ui::Tooltip(hint.c_str());
+    if (behind) {
+        ImGui::SetCursorScreenPos(next);
+        ImGui::Dummy({0.0f, 0.0f});
+    }
+    return pressed;
+}
+
 }  // namespace
 
 void AllocationPanel::Render() {
@@ -42,6 +63,7 @@ void AllocationPanel::Render() {
         changed_ = applying_ = false;
         devices_.clear();
         said_.clear();
+        why_ = -1;
     }
     // The choice the node works with, but not over one that the owner is making
     if (answers.devices && !changed_ && !applying_) {
@@ -87,6 +109,43 @@ void AllocationPanel::Render() {
     ImGui::PopStyleVar();
 }
 
+void AllocationPanel::Changed() {
+    changed_ = true;
+    said_.clear();
+}
+
+bool AllocationPanel::CheckOf(pb::NodeDevice& device, int index) {
+    const auto& t = ui::CurrentTokens();
+    auto& choice = *device.mutable_choice();
+    if (choice.not_closed_in()) {
+        if (SentenceWithLink(t.warning, "Jobs on it are not closed in: they have all the rights of your Windows account.",
+                             "Close them in", !applying_)) {
+            choice.set_not_closed_in(false);
+            if (OnlyOpen(device)) choice.set_is_enabled(false);
+            Changed();
+        }
+        return false;
+    }
+    const std::string check = CheckWords(device.check());
+    if (OnlyOpen(device)) {
+        if (SentenceWithLink(t.text_dim, check + ", but does not work closed in, so it is not lent.",
+                             why_ == index ? "Hide why" : "Why", true)) {
+            why_ = why_ == index ? -1 : index;
+        }
+        if (why_ == index) Paragraph(Face::Body, t.text_dim, device.open_because());
+        return false;
+    }
+    const std::string path = device.closed_in_tried() ? device.closed_in_path() + ", closed in" : device.path();
+    const std::string words = check + (path.empty() ? "" : ". Jobs use it through " + path + ".");
+    if (!device.open_path().empty()) {
+        return SentenceWithLink(t.text_dim, words + " " + device.open_path() + " does not work closed in.",
+                                "Use " + device.open_path() + " all the same", !applying_, device.open_because());
+    }
+    Paragraph(Face::Body, device.check() == pb::DEVICE_CHECK_FAILED ? t.error : t.text_dim, words);
+    if (!device.problem().empty()) ui::Tooltip(device.problem().c_str());
+    return false;
+}
+
 void AllocationPanel::Device(pb::NodeDevice& device, int index) {
     const auto& t = ui::CurrentTokens();
     auto& choice = *device.mutable_choice();
@@ -97,18 +156,25 @@ void AllocationPanel::Device(pb::NodeDevice& device, int index) {
     const float room = ImGui::GetContentRegionAvail().x;
     const float box = CheckBoxWidth("Lend it");
     SayIn(room - box - Px(12.0f), Face::Title, t.text_bright, choice.device_name());
-    const std::string check = CheckWords(device.check());
-    Say(Face::Body, device.check() == pb::DEVICE_CHECK_FAILED ? t.error : t.text_dim,
-        check + (device.path().empty() ? "" : ". Jobs use it through " + device.path() + "."));
-    if (!device.problem().empty()) ui::Tooltip(device.problem().c_str());
+    bool asks = CheckOf(device, index);
     const ImVec2 next = ImGui::GetCursorScreenPos();
     ImGui::SetCursorScreenPos({left + room - box, top});
     bool lent = choice.is_enabled();
     ImGui::BeginDisabled(applying_);
     if (CheckBox("Lend it", &lent)) {
-        choice.set_is_enabled(lent);
-        changed_ = true;
-        said_.clear();
+        asks = lent && OnlyOpen(device);
+        if (!asks) {
+            choice.set_is_enabled(lent);
+            if (!lent) choice.set_not_closed_in(false);  // asked again the next time
+            Changed();
+        }
+        lent = choice.is_enabled();
+    }
+    if (asks) ImGui::OpenPopup(kOpenDialog);
+    if (Agreed(kOpenDialog, core::AskBeforeOpenJobs(choice.device_name()), "Lend it all the same", false)) {
+        choice.set_not_closed_in(true);
+        choice.set_is_enabled(true);
+        Changed();
     }
     ImGui::SetCursorScreenPos(next);
     Gap(14.0f);
@@ -127,8 +193,7 @@ void AllocationPanel::Device(pb::NodeDevice& device, int index) {
     if (ui::NumberField("##amount", &given, 1, MostOf(all, gpu ? 2048 : 2, given), 0, Px(104.0f),
                         "The rest stays for this machine itself.")) {
         gpu ? choice.set_vram_allocated_mb(static_cast<std::uint64_t>(given)) : choice.set_cores_allocated(given);
-        changed_ = true;
-        said_.clear();
+        Changed();
     }
     ImGui::EndDisabled();
     ImGui::EndDisabled();

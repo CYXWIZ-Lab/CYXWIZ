@@ -12,17 +12,16 @@
 
 namespace cyxwiz::servernode {
 
-DeviceCheck::DeviceCheck(std::filesystem::path program, std::filesystem::path logs, std::function<void()> results_are_new,
+DeviceCheck::DeviceCheck(std::filesystem::path program, std::filesystem::path logs, std::function<void(bool)> then,
                          std::function<void()> ended)
-    : program_(std::move(program)), logs_(std::move(logs)), results_are_new_(std::move(results_are_new)),
-      ended_(std::move(ended)) {}
+    : program_(std::move(program)), logs_(std::move(logs)), then_(std::move(then)), ended_(std::move(ended)) {}
 
 DeviceCheck::~DeviceCheck() {
     Stop();
     if (thread_.joinable()) thread_.join();
 }
 
-std::string DeviceCheck::Start(const std::function<std::string()>& may_start) {
+std::string DeviceCheck::Start(const std::function<std::string()>& may_start, bool measure) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (progress_.running) return "The devices are being checked already.";
     // First, so that no job gets in between the question and the check
@@ -33,30 +32,35 @@ std::string DeviceCheck::Start(const std::function<std::string()>& may_start) {
     }
     if (thread_.joinable()) thread_.join();  // the last check's, which has ended
     stop_ = false;
-    progress_ = {true, "", ""};
-    thread_ = std::thread([this] { Run(); });
+    progress_ = {true, "", "", !measure};
+    thread_ = std::thread([this, measure] { Run(measure); });
     return {};
 }
 
 void DeviceCheck::Stop() { stop_ = true; }
+
+void DeviceCheck::Say(std::string now) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    progress_.now = std::move(now);
+}
 
 DeviceCheck::Progress DeviceCheck::Now() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return progress_;
 }
 
-void DeviceCheck::Run() {
-    spdlog::info("This machine's devices are checked now; jobs wait until it is done");
+void DeviceCheck::Run(bool measure) {
+    spdlog::info("This machine's devices are {} now; jobs wait until it is done", measure ? "checked" : "tried");
     std::string problem;
     bool results = false;
-    for (const auto& arguments : steps_) {
+    for (const auto& arguments : measure ? steps_ : decltype(steps_){}) {
         log_ = logs_ / (results ? "device-speed.log" : "device-check.log");
         problem = RunStep(arguments);
         if (!problem.empty() || stop_) break;
         results = true;  // of the first step: what passed can train, also when nobody knows how fast
     }
+    if ((results || !measure) && then_) then_(measure);
     if (stop_) problem = "The device check was stopped.";
-    if (results && results_are_new_) results_are_new_();
     if (problem.empty()) {
         spdlog::info("The device check is done");
     } else {
@@ -82,11 +86,7 @@ std::string DeviceCheck::RunStep(const std::vector<std::string>& arguments) {
     if (!child) return "The check could not start: " + error;
     while (child->Running()) {
         if (stop_) return {};  // its end goes with `child`
-        std::string line = LastLine();
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            progress_.now = std::move(line);
-        }
+        Say(LastLine());
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
     }
     // 1: it ran, and no device passed. That is a result too.
