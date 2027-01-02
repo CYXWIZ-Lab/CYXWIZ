@@ -147,8 +147,13 @@ bool MootInAugmentation(const Inputs& in, const gui::MLNode& node, const std::st
 
 // A setting another node of the graph makes moot: a Policy Head's starting log
 // std when it feeds SAC, whose log std comes from the state, or TD3, which has
-// none (TOFIX216)
+// none (TOFIX216); and a Data Split's Stratified when the Data Input has a
+// column whose rows stay together, where Compile keeps them so
 bool MootInGraph(const Inputs& in, const gui::MLNode& node, const ParameterDefinition& param) {
+    if (node.type == gui::NodeType::DataSplit && param.name == "stratified") {
+        const TrainingConfiguration* run = in.compiled ? in.compiled->config : nullptr;
+        return run && run->data_split_node_id == node.id && !run->dataset_roles.policy.group_column.empty();
+    }
     // A linked State wins over a state file (TOFIX253): the file hides.
     if (param.name == "state_path" && in.links && IsFitCapableNode(node.type))
         return StateInputLinked(node, *in.links);

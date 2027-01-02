@@ -1,6 +1,7 @@
 #include "../core/audio_features.h"
 #include "../core/fitted_state_link.h"
 #include "../core/frozen_layers.h"
+#include "../core/graph_label_column.h"
 #include "../core/image_cv_steps.h"
 #include "../core/matching_pairs.h"
 #include "properties_parameter_rules.h"
@@ -206,7 +207,8 @@ bool ShouldHideGenericParameter(
     }
 
     // Only the rows the chosen mode reads (speaker_layers.h): a typed number of
-    // classes, a split of rows' Stratified, a typed threshold's pairs.
+    // classes, a typed threshold's pairs, and Stratified of a split that keeps
+    // neither classes nor the rows of a column together.
     if (type == NodeType::CosineDense && param.name == cyxwiz::kCosineClassCountParameter) {
         const auto it = node.parameters.find(cyxwiz::kCosineClassesParameter);
         return it == node.parameters.end() || it->second != cyxwiz::kCosineClassesTyped;
@@ -216,7 +218,8 @@ bool ShouldHideGenericParameter(
         const auto it = node.parameters.find(cyxwiz::kPairFormParameter);
         return it != node.parameters.end() && it->second == cyxwiz::kPairFormWords.front();
     }
-    if (type == NodeType::DataSplit && param.name == "stratified") return cyxwiz::SplitsWholeClasses(node.parameters);
+    if (type == NodeType::DataSplit && param.name == "stratified")
+        return cyxwiz::SplitsWholeClasses(node.parameters) || !cyxwiz::DeclaredColumn(node, cyxwiz::kSplitGroupColumnParameter).empty();
     if (type == NodeType::PairMetrics && param.name == "threshold") return cyxwiz::ComparesEveryPair(node.parameters);
 
     if (type == NodeType::AdvancedAugment) {

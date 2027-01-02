@@ -106,6 +106,19 @@ int main() {
                   "Transform Only shows the state file for values from elsewhere");
         }
 
+        // Stratified shares out the rows one by one: it has no say where whole
+        // classes, or the rows of one column, stay in one part.
+        auto split = MakeNode(101, gui::NodeType::DataSplit, "Data Split");
+        cyxwiz::ParameterDefinition stratified;
+        stratified.name = "stratified";
+        const auto applies = [&](const char* parts_of, const char* together) {
+            split.parameters["parts_of"] = parts_of;
+            split.parameters["group_column"] = together;
+            return !gui::properties_rules::ShouldHideGenericParameter(split, stratified);
+        };
+        Check(applies("rows", "") && applies("rows", "  "), "Data Split of rows: Stratified shows");
+        Check(!applies("classes", "") && !applies("rows", "speaker"), "whole classes, or a speaker's rows together: Stratified has no say");
+
         // Normalize: the typed values its statistics read, and no others.
         auto normalize = MakeNode(102, gui::NodeType::Normalize, "Normalize");
         cyxwiz::ParameterDefinition mean;

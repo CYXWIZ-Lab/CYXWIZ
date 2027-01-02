@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2027-01-01
+last_reviewed: 2027-01-02
 related:
   - node-dialogs.md
   - data-input-formats.md
@@ -280,7 +280,8 @@ Under the types, **Used as** has the uses:
 | **Input** | The model reads it |
 | **Label** | What the model learns to give. One column; no column is the label until you choose one. A column whose name looks like one is offered with **Use it**. How training reads it, and when it refuses it, is in [How training reads the label](../user-guide/training/labels-and-targets.md). |
 | **Event** | Read with the label by a loss that takes both, such as [Cox Loss](../reference/nodes/training/cox-loss.md): the label is then a time, and the event says whether it was reached (1) or not (0) |
-| **Group**, **Weight**, **ID** | Kept out of the inputs, with a mark of what the column is |
+| **Group** | Kept out of the inputs. The Data Split [keeps the rows of one value in one part](data-split-and-loader-dialogs.md#keep-rows-together). |
+| **Weight**, **ID** | Kept out of the inputs, with a mark of what the column is |
 | **Not used** | Kept out of the inputs |
 
 These are the same settings as the roles in Data Studio's

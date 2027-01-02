@@ -15,8 +15,10 @@
 #include "../core/data_studio_publish.h"
 #include "../core/project_manager.h"
 #include "../core/graph_compiler.h"
+#include "../core/graph_label_column.h"
 #include "../core/live_graph_compile.h"
 #include "../core/parquet_backed_dataset.h"
+#include "../core/speaker_layers.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1153,7 +1155,16 @@ void DataSplitDialog::RenderContent() {
         ImGui::SetTooltip("Shuffle the rows before splitting them into training, validation and test (seeded).\n"
                           "Off: the rows are cut in file order. Time series are always cut in time order.\n"
                           "The Data Loader's Shuffle orders the batches; it does not change the split.");
+    // It has no say where the rows of a column, or of a class, stay together.
+    std::string together = cyxwiz::DeclaredColumn(*node_, cyxwiz::kSplitGroupColumnParameter);
+    if (together.empty()) together = resolved_partitions_.policy.group_column;
+    const bool classes = cyxwiz::SplitsWholeClasses(node_->parameters);
+    ImGui::BeginDisabled(classes || !together.empty());
     if (ImGui::Checkbox("Stratified: keep each class's share in every part (not for text sequences)", &stratified_)) has_changes_ = true;
+    ImGui::EndDisabled();
+    if ((classes || !together.empty()) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", classes ? "It does not apply: each class is in one part only."
+                                        : ("It does not apply: the rows of each '" + together + "' stay in one part.").c_str());
 
     ImGui::Spacing();
     if (!resolution_attempted_) RefreshResolvedManifest();
