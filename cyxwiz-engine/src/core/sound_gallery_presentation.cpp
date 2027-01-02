@@ -117,6 +117,8 @@ samples::Facts Recordings::Detail(size_t row) const {
     return out;
 }
 
+std::string OfColumn(const std::string& column) { return column.empty() ? std::string() : " of the column '" + column + "'"; }
+
 std::string LevelDbText(double db) {
     if (!std::isfinite(db)) return "silent";
     return Printed("%.1f dB", std::abs(db) < 0.05 ? 0.0 : db);

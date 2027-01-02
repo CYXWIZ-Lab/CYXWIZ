@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-12-31
+last_reviewed: 2027-01-02
 related:
   - overview.md
   - explore.md
@@ -115,7 +115,7 @@ most four. The 400 recordings of `examples/datasets/spoken_digits` take
 | --- | --- |
 | `path`, `file` | The recording's place in the set's folder, and its file name |
 | `label`, `label_name` | The class index and name (a set with classes) |
-| The other columns that group the recordings | The group column, and the labels file's columns with at most 200 values that repeat. When that file lists other recordings, or other labels, than at the last **Apply**, its columns are left out until the next one. |
+| The other columns that group the recordings | The group column, and the labels file's columns with at most 200 values that repeat; for a table, its own such columns and those of type **Category**. When a labels file lists other recordings, or other labels, than at the last **Apply**, its columns are left out until the next one. |
 | `text` | What is said, when the set has it |
 | `seconds`, `sample_rate`, `channels` | Its length and format |
 | `level_db`, `peak_db` | Its RMS level and its highest peak, in dB of full scale (empty for a recording of only silence) |
@@ -129,6 +129,10 @@ most four. The 400 recordings of `examples/datasets/spoken_digits` take
 ```sql
 SELECT speaker, AVG(level_db) FROM "spoken_digits_index" GROUP BY speaker
 ```
+
+A table with a [Sound column in use](explore-recordings.md#the-recordings-of-a-table)
+gets this index as well, of the first such column: a row per file that its rows
+name. It goes when the column is turned off or the table is unloaded.
 
 Changed in 1.0.8: the index of recordings; the image index, its quality
 columns and the image types list shared by every reader.

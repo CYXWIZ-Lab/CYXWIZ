@@ -94,6 +94,10 @@ struct SoundIndex {
     std::vector<samples::Category> categories;
     std::vector<std::string> texts;  // the text column beside the recordings; empty: none
     std::vector<uint64_t> bytes;     // of each row's file
+    // Of the recordings that a table's rows name; empty for a loaded set of them.
+    std::string column;              // the one that names them
+    std::shared_ptr<const std::vector<uint32_t>> file_of_row;  // which each row of the table names; kNoName: none that is there
+    std::shared_ptr<const DataRegistry::AudioDatasetEntry> recordings;  // as a run reads them, those not there last
     // The middle level of the recordings that are not quiet, dB; NaN: none.
     double usual_level_db = std::numeric_limits<double>::quiet_NaN();
     size_t files_read = 0;  // by this build; the others were kept

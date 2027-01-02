@@ -15,6 +15,9 @@
 
 namespace cyxwiz::sound_gallery {
 
+// " of the column 'audio'", after "recordings"; empty for no column.
+std::string OfColumn(const std::string& column);
+
 class Recordings : public samples::Source {
 public:
     // `parts`: each recording's part of the graph's split, when it has one.
@@ -22,6 +25,7 @@ public:
 
     const char* One() const override { return "recording"; }
     const char* Many() const override { return "recordings"; }
+    std::string Where() const override { return OfColumn(index_->column); }
     size_t Count() const override { return index_->Count(); }
     std::string_view File(size_t row) const override { return index_->File(row); }
     std::string Path(size_t row) const override;
@@ -42,6 +46,7 @@ private:
     std::shared_ptr<const SoundIndex> index_;
     std::vector<samples::Category> categories_;
 };
+
 
 // "-49.6 dB"; "silent" at -infinity.
 std::string LevelDbText(double db);

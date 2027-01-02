@@ -31,6 +31,7 @@ namespace cyxwiz {
 
 class PreparedAudioSet;
 struct AudioPreprocessingConfig;
+struct HeardSounds;
 
 // The sounds a column names.
 struct ColumnSounds {
@@ -40,6 +41,9 @@ struct ColumnSounds {
     DataRegistry::AudioDatasetEntry entry;
     std::vector<uint32_t> of_row;  // each row's file, by its place in them; kNoName: it names none that is there
     std::vector<std::pair<std::string, uint32_t>> of_name;  // each different cell's
+    // What decoding them found for their index (sound_index.h), which takes it
+    // out: no file is decoded again for it. Null, or without the ones known before.
+    std::shared_ptr<HeardSounds> heard;
 
     // Row `row`'s file, when it can be read; null: it cannot.
     const AudioManifestRow* Of(size_t row) const {

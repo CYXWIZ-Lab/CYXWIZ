@@ -162,7 +162,7 @@ std::shared_ptr<const TableCheckPlan> DataInputColumnsPage::CheckPlan(bool again
     plan->facts.looks.clear();
     plan->facts.profile = nullptr;
     plan->facts.check.reset();
-    plan->folder = cyxwiz::PathText(cyxwiz::PathFromText(source_.file.path).parent_path());
+    plan->file = source_.file.path;
     plan->feature = feature_;
     return plan;
 }

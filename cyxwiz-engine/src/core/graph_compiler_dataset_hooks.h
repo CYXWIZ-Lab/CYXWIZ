@@ -156,6 +156,10 @@ private:
     std::optional<std::pair<std::string, GraphAudioClips>> before_;
 };
 std::optional<std::string> GraphDatasetSourcePath(const std::string& name);
+// The folder of the file the table `name` was loaded from, where the files its
+// cells name are looked for; `file`, the Data Input's, when the catalog does
+// not know the table's. Empty: neither is known.
+std::string GraphTableFolder(const std::string& name, const std::string& file);
 // The catalog's answer; nullopt when the installed catalog has no storage_kind.
 std::optional<DatasetStorageKind> GraphDatasetStorageKind(const std::string& name);
 // An image dataset's split as training makes it; nullopt when this host
