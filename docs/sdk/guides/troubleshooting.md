@@ -65,6 +65,10 @@ constraint ([plugin.json fields](../plugin-api-reference.md)). *waits for
 &lt;id&gt;, which has not started yet* is not an error: yours starts as soon
 as that one does (for example after its permissions are approved).
 
+`cyxwiz-cli plugin-check` starts a needed plugin from the folders on its own
+command line: add that plugin's folder
+([reference](../plugin-api-reference.md#12-cyxwiz-plugin-check)).
+
 ### *Plugin installed, but N of its nodes were not added*
 
 The plugin loaded, but the Engine refused some of the nodes it offered. The

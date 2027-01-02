@@ -33,13 +33,13 @@ af::array TokenRowsToSemanticOutput(const af::array& token_rows,
     if (!is_batched) {
         return token_rows;
     }
-    af::array row_major_linear = af::flat(af::transpose(token_rows));
-    af::array reversed = af::moddims(
-        row_major_linear,
-        af::dim4(CheckedIntDim(embedding_dim, "embedding dimension"),
-                 CheckedIntDim(sequence_length, "embedding sequence length"),
-                 CheckedIntDim(batch_size, "embedding batch size")));
-    return af::reorder(reversed, 2, 1, 0);
+    // Row-major token index t + T*b is already the first two column-major
+    // axes [T,B]. Swap those axes once without transposing the feature data.
+    const auto rows = af::moddims(token_rows,
+        af::dim4(CheckedIntDim(sequence_length, "embedding sequence length"),
+                 CheckedIntDim(batch_size, "embedding batch size"),
+                 CheckedIntDim(embedding_dim, "embedding dimension")));
+    return af::reorder(rows, 1, 0, 2);
 }
 
 af::array SemanticGradientToTokenRows(const af::array& gradient,
@@ -50,13 +50,10 @@ af::array SemanticGradientToTokenRows(const af::array& gradient,
     if (!is_batched) {
         return gradient;
     }
-    af::array row_major_linear = af::flat(af::reorder(gradient, 2, 1, 0));
-    af::array reversed = af::moddims(
-        row_major_linear,
-        af::dim4(CheckedIntDim(embedding_dim, "embedding gradient dimension"),
-                 CheckedIntDim(batch_size * sequence_length,
-                               "embedding gradient token count")));
-    return af::transpose(reversed);
+    // Preserve the original token order for duplicate-ID accumulation.
+    return af::moddims(af::reorder(gradient, 1, 0, 2),
+        af::dim4(CheckedIntDim(batch_size * sequence_length, "embedding gradient token count"),
+                 CheckedIntDim(embedding_dim, "embedding gradient dimension")));
 }
 
 } // namespace

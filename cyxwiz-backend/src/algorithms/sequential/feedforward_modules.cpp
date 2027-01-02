@@ -221,6 +221,21 @@ Tensor EmbeddingModule::Forward(const Tensor& input) {
         throw std::runtime_error(
             "EmbeddingModule: input token ids must be Float32, Int32, or Int64");
     }
+    const auto bad_id = [this](double value, size_t at) {
+        return std::runtime_error(
+            "EmbeddingModule: token id " + std::to_string(value) +
+            " at position " + std::to_string(at) + " is not an integer in the vocabulary range [0, " +
+            std::to_string(num_embeddings_) + ")");
+    };
+    // Small batcher and NumPy inputs often retain their original Int32
+    // data after upload. Validate it without a device reduction or download.
+    if (dtype == DataType::Int32 && total <= 4096 && input.HasCurrentHostData()) {
+        const auto* ids = input.ReadData<int32_t>();
+        for (size_t i = 0; i < total; ++i) {
+            if (ids[i] < 0 || static_cast<size_t>(ids[i]) >= num_embeddings_) throw bad_id(ids[i], i);
+        }
+        return layer_->Forward(input);
+    }
     Tensor int_input;
     try {
         // Ids are checked on the device: finite exact integers within the
@@ -247,10 +262,7 @@ Tensor EmbeddingModule::Forward(const Tensor& input) {
             // Read in the device's precision: .as(f64) throws on devices
             // without float64 and hid this message behind that error.
             const double value = DeviceToHostValues(ids(at), "EmbeddingModule bad token id")[0];
-            throw std::runtime_error(
-                "EmbeddingModule: token id " + std::to_string(value) +
-                " at position " + std::to_string(at) + " is not an integer in the vocabulary range [0, " +
-                std::to_string(num_embeddings_) + ")");
+            throw bad_id(value, at);
         }
         int_input = Tensor::FromRowMajorFlatArray(ids.as(s32), shape);
     } catch (const af::exception& e) {
@@ -449,10 +461,10 @@ Tensor PositionalEncodingModule::ForwardAt(const Tensor& input, size_t position_
         throw std::runtime_error(
             "PositionalEncodingModule: input must be Float32 [batch, seq_len, d_model]");
     }
-    if (shape[1] + position_offset > max_sequence_length_) {
-        throw std::runtime_error("PositionalEncodingModule: sequence length " +
-                                 std::to_string(shape[1] + position_offset) + " exceeds max_sequence_length " +
-                                 std::to_string(max_sequence_length_));
+    if (position_offset > max_sequence_length_ || shape[1] > max_sequence_length_ - position_offset) {
+        throw std::runtime_error("PositionalEncodingModule: sequence length " + std::to_string(shape[1]) +
+                                 " at offset " + std::to_string(position_offset) +
+                                 " exceeds max_sequence_length " + std::to_string(max_sequence_length_));
     }
 
     try {
@@ -606,6 +618,9 @@ LearnedPositionalEmbeddingModule::LearnedPositionalEmbeddingModule(size_t d_mode
     if (d_model_ < 1 || max_sequence_length_ < 1) {
         throw std::invalid_argument("LearnedPositionalEmbedding needs positive d_model and max_sequence_length");
     }
+    if (max_sequence_length_ > static_cast<size_t>(std::numeric_limits<int32_t>::max()) / d_model_) {
+        throw std::invalid_argument("LearnedPositionalEmbedding: table exceeds the device index range");
+    }
     const std::vector<size_t> shape{max_sequence_length_, d_model_};
     try {
         af::array w = cyxwiz::DeviceNormal(af::dim4(static_cast<dim_t>(max_sequence_length_), static_cast<dim_t>(d_model_)), f32) * 0.02f;
@@ -627,17 +642,20 @@ Tensor LearnedPositionalEmbeddingModule::ForwardIncremental(const Tensor& input,
 }
 
 Tensor LearnedPositionalEmbeddingModule::ForwardAt(const Tensor& input, size_t position_offset) {
+    cached_batch_ = cached_seq_len_ = 0;
     const auto& shape = input.Shape();
     if (input.GetDataType() != DataType::Float32 || shape.size() != 3 ||
         shape[0] == 0 || shape[1] == 0 || shape[2] != d_model_) {
         throw std::runtime_error("LearnedPositionalEmbedding: input must be Float32 [batch, seq_len, d_model]");
     }
-    if (shape[1] + position_offset > max_sequence_length_) {
-        throw std::runtime_error("LearnedPositionalEmbedding: sequence length " +
-                                 std::to_string(shape[1] + position_offset) + " exceeds max_sequence_length " +
-                                 std::to_string(max_sequence_length_));
+    if (shape[0] > static_cast<size_t>(std::numeric_limits<int32_t>::max()) / shape[1] / d_model_) {
+        throw std::invalid_argument("LearnedPositionalEmbedding: input exceeds the device index range");
     }
-    cached_seq_len_ = shape[1];
+    if (position_offset > max_sequence_length_ || shape[1] > max_sequence_length_ - position_offset) {
+        throw std::runtime_error("LearnedPositionalEmbedding: sequence length " + std::to_string(shape[1]) +
+                                 " at offset " + std::to_string(position_offset) +
+                                 " exceeds max_sequence_length " + std::to_string(max_sequence_length_));
+    }
     try {
         const dim_t seq = static_cast<dim_t>(shape[1]);
         const double first = static_cast<double>(position_offset);
@@ -646,7 +664,14 @@ Tensor LearnedPositionalEmbeddingModule::ForwardAt(const Tensor& input, size_t p
             af::tile(af::moddims(table, af::dim4(1, seq, static_cast<dim_t>(d_model_))),
                      af::dim4(static_cast<dim_t>(shape[0])));
         output.eval();
-        return Tensor::FromSemanticArray(output, shape);
+        auto result = Tensor::FromSemanticArray(output, shape);
+        // Backward writes rows starting at zero. Nonzero decoding offsets
+        // are inference only and must not train the wrong positions.
+        if (position_offset == 0) {
+            cached_batch_ = static_cast<int32_t>(shape[0]);
+            cached_seq_len_ = static_cast<int32_t>(shape[1]);
+        }
+        return result;
     } catch (const af::exception& e) {
         throw std::runtime_error(std::string("LearnedPositionalEmbeddingModule::Forward failed on the ArrayFire device: ") + e.what());
     }
@@ -654,7 +679,9 @@ Tensor LearnedPositionalEmbeddingModule::ForwardAt(const Tensor& input, size_t p
 
 Tensor LearnedPositionalEmbeddingModule::Backward(const Tensor& grad_output) {
     const auto& shape = grad_output.Shape();
-    if (shape.size() != 3 || shape[1] != cached_seq_len_ || shape[2] != d_model_) {
+    if (!cached_seq_len_ || grad_output.GetDataType() != DataType::Float32 ||
+        shape.size() != 3 || shape[0] != static_cast<size_t>(cached_batch_) ||
+        shape[1] != static_cast<size_t>(cached_seq_len_) || shape[2] != d_model_) {
         throw std::runtime_error("LearnedPositionalEmbedding: backward shape does not match forward");
     }
     const std::vector<size_t> weight_shape{max_sequence_length_, d_model_};
@@ -684,6 +711,7 @@ void LearnedPositionalEmbeddingModule::SetParameters(const std::map<std::string,
         it->second.Shape() != std::vector<size_t>{max_sequence_length_, d_model_}) {
         throw std::invalid_argument("LearnedPositionalEmbedding weight must be Float32 [max_sequence_length, d_model]");
     }
+    cached_batch_ = cached_seq_len_ = 0;
     weight_ = it->second;
 }
 

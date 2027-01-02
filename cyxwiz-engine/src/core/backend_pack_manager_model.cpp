@@ -1,5 +1,6 @@
 #include "backend_pack_manager_model.h"
 #include "addon_identity.h"
+#include "join_words.h"
 
 #include <algorithm>
 #include <iomanip>
@@ -54,22 +55,192 @@ std::string KeptAddOnNote(std::size_t kept) {
          (kept == 1 ? "it" : "them");
 }
 
-// The add-ons a base update loses: they have no pack for the new base yet.
-std::string LostAddOnWarning(std::size_t lost) {
+// The add-ons a base update loses, and every reason that holds for some of
+// them.
+std::string LostAddOnWarning(const EffectiveInstallerSelection &selection) {
+  const std::size_t lost = selection.lost_add_ons;
   if (lost == 0)
     return {};
-  const char *object = lost == 1 ? "it" : "them";
-  return std::to_string(lost) + " installed add-on" +
-         (lost == 1 ? " has" : "s have") +
-         " no version for the new CPU Engine yet. The Engine stops loading " +
-         object + " until one is published; you can uninstall " + object +
-         " under Add-ons.";
+  const bool one = lost == 1;
+  const bool circle = selection.lost_in_circle > 0;
+  std::vector<std::string> reasons;
+  if (lost > selection.lost_by_need + selection.lost_in_circle)
+    reasons.push_back(std::string(one ? "has" : "have") +
+                      " no version for the new CPU Engine yet");
+  if (selection.lost_by_need > 0)
+    reasons.push_back(std::string(one ? "needs" : "need") +
+                      " an add-on that has " +
+                      (reasons.empty() ? "no version for the new CPU Engine yet"
+                                       : "none"));
+  if (circle)
+    reasons.push_back(std::string("cannot be reinstalled for ") +
+                      (reasons.empty() ? "the new CPU Engine" : "it") +
+                      ", because add-ons need each other in a circle");
+  std::string why = reasons.front();
+  for (std::size_t index = 1; index < reasons.size(); ++index)
+    why += (index + 1 == reasons.size() ? ", or " : ", ") + reasons[index];
+  const char *object = one ? "it" : "them";
+  return std::to_string(lost) + " installed add-on" + (one ? " " : "s ") + why +
+         ". The Engine stops loading " + object + " until " +
+         (circle ? "a version that can be installed" : "one") +
+         " is published; you can uninstall " + object + " under Add-ons.";
+}
+
+// "the A add-on", "the A and B add-ons"
+std::string
+TheAddOns(const std::vector<BackendPackManagerRecord> &records,
+          const std::vector<std::string> &plugin_ids) {
+  std::vector<std::string> titles;
+  for (const auto &plugin_id : plugin_ids)
+    titles.push_back(AddOnWordsFor(records, plugin_id).title);
+  return "the " + JoinWords(titles) +
+         (titles.size() == 1 ? " add-on" : " add-ons");
+}
+
+// Why a needed add-on cannot be installed, as its own card says: the clause
+// after its name. pack is the one the catalog offers, or nullptr.
+const char *WhyNotInstallable(const BackendPackManagerRecord *pack) {
+  if (pack != nullptr && pack->installed)
+    return "is damaged and cannot be repaired now";
+  if (pack != nullptr && IsBuiltForAnotherEngine(*pack))
+    return "is built for a different CyxWiz Engine release";
+  if (pack != nullptr && !pack->delivery_metadata_available)
+    return "has signed details that could not be verified";
+  if (pack != nullptr &&
+      pack->catalog_support == BackendPackCatalogSupport::Diagnostic)
+    return "is published for testing only";
+  return "the current signed release does not offer";
+}
+
+// Walks an add-on's needs depth first. A plugin id is on the path at most
+// once (one met again is a cycle and ends the walk) and is walked once, so
+// the walk always ends.
+class NeedWalk {
+public:
+  NeedWalk(const std::vector<BackendPackManagerRecord> &records,
+           const BackendPackManagerRecord *base_update)
+      : records_(records), base_update_(base_update) {}
+
+  AddOnNeeds Resolve(const BackendPackManagerRecord &pack) {
+    path_ = {pack.plugin_id};
+    Visit(pack.plugin_requires);
+    return std::move(needs_);
+  }
+
+private:
+  bool Visit(const std::vector<std::string> &required) {
+    for (const auto &plugin_id : required) {
+      const auto seen = std::find(path_.begin(), path_.end(), plugin_id);
+      if (seen != path_.end()) {
+        BlockCycle(seen);
+        return false;
+      }
+      if (needs_.plugin_ids.contains(plugin_id))
+        continue;
+      const BackendPackManagerRecord *pack = nullptr;
+      bool installed = false;
+      if (base_update_ != nullptr) {
+        pack = FindAddOnPackForBase(records_, plugin_id, base_update_->pack_id);
+        if (pack == nullptr)
+          return Block(plugin_id, "has no version for the new CPU Engine yet");
+      } else {
+        pack = OfferedAddOnPack(records_, plugin_id);
+        const bool installable = pack != nullptr && CanPlanInstallPack(*pack);
+        installed = pack != nullptr && pack->installed &&
+                    !IsDamagedAddOn(*pack) &&
+                    !(pack->update_available && installable);
+        if (!installed && !installable)
+          return Block(plugin_id, WhyNotInstallable(pack));
+      }
+      path_.push_back(plugin_id);
+      if (!Visit(installed ? pack->installed_requires : pack->plugin_requires))
+        return false;
+      path_.pop_back();
+      needs_.plugin_ids.insert(plugin_id);
+      if (!installed)
+        needs_.pack_ids.push_back(pack->pack_id);
+    }
+    return true;
+  }
+
+  bool Block(const std::string &plugin_id, std::string_view why) {
+    needs_ = {};
+    needs_.blocked = "needs " + TheAddOns(records_, {plugin_id}) + ", which " +
+                     std::string(why);
+    needs_.unmet = plugin_id;
+    return false;
+  }
+
+  // The path's add-ons from `first` on need each other in a circle.
+  void BlockCycle(std::vector<std::string>::const_iterator first) {
+    const std::vector<std::string> through(first + 1, path_.cend());
+    const std::string itself =
+        "needs itself" +
+        (through.empty() ? std::string{}
+                         : " through " + TheAddOns(records_, through));
+    needs_ = {};
+    needs_.blocked =
+        first == path_.cbegin()
+            ? itself + ", so it cannot be installed"
+            : "needs " + TheAddOns(records_, {*first}) + ", which " + itself +
+                  ", so neither can be installed";
+  }
+
+  const std::vector<BackendPackManagerRecord> &records_;
+  const BackendPackManagerRecord *base_update_;
+  std::vector<std::string> path_;
+  AddOnNeeds needs_;
+};
+
+const BackendPackManagerRecord *
+FindAddOnPack(const std::vector<BackendPackManagerRecord> &records,
+              const std::string &pack_id) {
+  const auto match =
+      std::find_if(records.begin(), records.end(), [&](const auto &record) {
+        return IsPluginRecord(record) && record.pack_id == pack_id;
+      });
+  return match == records.end() ? nullptr : &*match;
+}
+
+// Packs in an order that keeps `after(a, b)`: a comes after b. The pack id
+// decides the rest, so the order never depends on the list's. Packs that wait
+// for each other in a circle are taken by pack id.
+template <typename After>
+std::vector<std::string> InOrder(std::set<std::string> pack_ids, After after) {
+  std::vector<std::string> ordered;
+  while (!pack_ids.empty()) {
+    auto next = std::find_if(
+        pack_ids.begin(), pack_ids.end(), [&](const auto &candidate) {
+          return std::none_of(
+              pack_ids.begin(), pack_ids.end(), [&](const auto &other) {
+                return other != candidate && after(candidate, other);
+              });
+        });
+    if (next == pack_ids.end())
+      next = pack_ids.begin();
+    ordered.push_back(*next);
+    pack_ids.erase(next);
+  }
+  return ordered;
 }
 
 // The plan updates the CPU base only in Maintenance: a fresh install
 // installs it and recovery changes nothing.
 bool ModeUpdatesBase(CyxWizInstallerMode mode) {
   return mode == CyxWizInstallerMode::Maintenance;
+}
+
+// Adds a pack's size to the plan's download; false, with the plan's message
+// set, when the sum does not fit.
+bool AddDownload(BackendPackInstallerPlan &plan,
+                 const BackendPackManagerRecord &record) {
+  if (record.download_size_bytes >
+      std::numeric_limits<std::uint64_t>::max() - plan.download_size_bytes) {
+    plan.message = "Selected pack download size is too large";
+    return false;
+  }
+  plan.download_size_bytes += record.download_size_bytes;
+  return true;
 }
 
 // A CPU base update the installer can deliver from verified metadata.
@@ -263,7 +434,12 @@ BackendPackInstallerSelection ResolveBackendPackInstallerSelection(
     selected.insert(pack_id);
   }
   result.pack_ids.assign(selected.begin(), selected.end());
-  result.valid = !result.pack_ids.empty();
+  // A CPU base update needs no optional pack with it.
+  const bool base_update = std::any_of(
+      catalog_records.begin(), catalog_records.end(), [](const auto &record) {
+        return record.backend == "cpu" && record.update_available;
+      });
+  result.valid = base_update || !result.pack_ids.empty();
   result.message =
       result.valid
           ? "Custom packs require explicit consent and local verification"
@@ -284,6 +460,23 @@ bool IsBackendPackSelectableForInstaller(
   return record.backend != "cpu" && record.delivery_metadata_available &&
          CatalogAllowsConsent(record) &&
          CompatibilityAllowsConsent(record);
+}
+
+bool IsUpdateRefused(const BackendPackManagerRecord &record) {
+  using Disposition = runtime::BackendPackUpdateDisposition;
+  return record.installed && record.update_decision &&
+         record.update_decision->disposition != Disposition::Upgrade &&
+         record.update_decision->disposition != Disposition::SamePackage;
+}
+
+bool CanPlanInstallPack(const BackendPackManagerRecord &record) {
+  return IsBackendPackSelectableForInstaller(record) &&
+         !IsUpdateRefused(record);
+}
+
+bool IsInstalledAndCurrent(const BackendPackManagerRecord &record) {
+  return record.installed && record.active && !record.update_available &&
+         !IsDamagedAddOn(record);
 }
 
 bool IsBackendPackRecommended(const BackendPackManagerRecord &record) {
@@ -364,8 +557,200 @@ FindAddOnPackForBase(const std::vector<BackendPackManagerRecord> &records,
   return match == records.end() ? nullptr : &*match;
 }
 
+bool IsBuiltForAnotherEngine(const BackendPackManagerRecord &record) {
+  return record.compatibility &&
+         record.compatibility->eligibility ==
+             runtime::BackendPackEligibility::Incompatible &&
+         (record.compatibility->rule ==
+              runtime::BackendPackCompatibilityRule::CompanionBase ||
+          record.compatibility->rule ==
+              runtime::BackendPackCompatibilityRule::RuntimeSet);
+}
+
+const BackendPackManagerRecord *
+OfferedAddOnPack(const std::vector<BackendPackManagerRecord> &records,
+                 const std::string &plugin_id) {
+  const auto rank = [](const BackendPackManagerRecord &record) {
+    return record.update_available                       ? 0
+           : record.installed && record.active           ? 1
+           : IsBackendPackSelectableForInstaller(record) ? 2
+           : record.delivery_metadata_available          ? 3
+                                                         : 4;
+  };
+  const BackendPackManagerRecord *offered = nullptr;
+  for (const auto &record : records) {
+    if (IsPluginRecord(record) && record.plugin_id == plugin_id &&
+        !record.installed_for_other_base &&
+        (offered == nullptr || rank(record) < rank(*offered)))
+      offered = &record;
+  }
+  return offered;
+}
+
+AddOnNeeds
+ResolveAddOnNeeds(const std::vector<BackendPackManagerRecord> &records,
+                  const BackendPackManagerRecord &pack,
+                  const BackendPackManagerRecord *base_update) {
+  return NeedWalk(records, base_update).Resolve(pack);
+}
+
+const InstallerSelectedPack *
+EffectiveInstallerSelection::Find(const std::string &pack_id) const {
+  const auto match =
+      std::find_if(packs.begin(), packs.end(), [&](const auto &pack) {
+        return pack.pack_id == pack_id;
+      });
+  return match == packs.end() ? nullptr : &*match;
+}
+
+EffectiveInstallerSelection ResolveEffectiveSelection(
+    const std::vector<BackendPackManagerRecord> &records,
+    const std::set<std::string> &ticked_pack_ids, CyxWizInstallerMode mode) {
+  const auto *base_update = FindBaseUpdate(records, mode);
+  EffectiveInstallerSelection result;
+  std::map<std::string, InstallerSelectedPack> add_ons;
+  const auto choose = [&](const BackendPackManagerRecord &pack,
+                          const AddOnNeeds &needs) {
+    auto &own = add_ons[pack.pack_id];
+    if (own.chosen)
+      return;
+    own.chosen = true;
+    for (const auto &pack_id : needs.pack_ids)
+      add_ons[pack_id].needed_by.push_back(pack.plugin_id);
+  };
+
+  for (const auto &pack_id : ticked_pack_ids) {
+    const auto *pack = FindAddOnPack(records, pack_id);
+    if (pack == nullptr) {
+      result.packs.push_back({pack_id, true, {}});
+      continue;
+    }
+    // A tick that outlived its installation: nothing is installed for it.
+    const auto needs = IsInstalledAndCurrent(*pack)
+                           ? AddOnNeeds{}
+                           : ResolveAddOnNeeds(records, *pack, base_update);
+    if (!needs.blocked.empty() && result.blocked.empty()) {
+      result.blocked = AddOnWordsFor(records, pack->plugin_id).title + " " +
+                       needs.blocked + ".";
+    }
+    choose(*pack, needs);
+  }
+
+  // The Engine loads an add-on only on the base it was built for: a base
+  // update takes the new base's pack of every installed add-on, with those it
+  // needs, so the user keeps it.
+  if (base_update != nullptr) {
+    std::set<std::string> installed;
+    for (const auto &record : records) {
+      if (IsPluginRecord(record) && record.installed &&
+          !record.plugin_id.empty())
+        installed.insert(record.plugin_id);
+    }
+    for (const auto &plugin_id : installed) {
+      const auto *pack =
+          FindAddOnPackForBase(records, plugin_id, base_update->pack_id);
+      const auto needs = pack ? ResolveAddOnNeeds(records, *pack, base_update)
+                              : AddOnNeeds{};
+      if (pack == nullptr || !needs.blocked.empty()) {
+        ++result.lost_add_ons;
+        if (pack != nullptr)
+          ++(needs.unmet.empty() ? result.lost_in_circle : result.lost_by_need);
+        continue;
+      }
+      ++result.kept_add_ons;
+      choose(*pack, needs);
+    }
+  }
+
+  std::set<std::string> pack_ids;
+  std::map<std::string, std::string> plugin_ids;
+  std::map<std::string, std::set<std::string>> needed;
+  for (const auto &[pack_id, selected] : add_ons) {
+    const auto &pack = *FindAddOnPack(records, pack_id);
+    pack_ids.insert(pack_id);
+    plugin_ids[pack_id] = pack.plugin_id;
+    needed[pack_id] = ResolveAddOnNeeds(records, pack, base_update).plugin_ids;
+  }
+  for (const auto &pack_id :
+       InOrder(std::move(pack_ids),
+               [&](const std::string &left, const std::string &right) {
+                 return needed.at(left).contains(plugin_ids.at(right));
+               })) {
+    auto &selected = add_ons.at(pack_id);
+    result.packs.push_back(
+        {pack_id, selected.chosen, std::move(selected.needed_by)});
+  }
+  return result;
+}
+
+std::vector<std::string>
+PacksUninstalledWith(const std::vector<BackendPackManagerRecord> &records,
+                     const std::string &installed_pack_id) {
+  // The installed add-ons by pack id. Several records may show one (every
+  // catalog pack of an installed add-on names it).
+  std::map<std::string, const BackendPackManagerRecord *> installed;
+  for (const auto &record : records) {
+    if (IsPluginRecord(record) && record.installed)
+      installed.emplace(record.installed_pack_id, &record);
+  }
+  const auto needs = [&](const std::string &pack_id, const std::string &other) {
+    const auto &required = installed.at(pack_id)->installed_requires;
+    return std::find(required.begin(), required.end(),
+                     installed.at(other)->plugin_id) != required.end();
+  };
+  std::set<std::string> needing;
+  if (installed.contains(installed_pack_id)) {
+    std::vector<std::string> open = {installed_pack_id};
+    while (!open.empty()) {
+      const std::string needed = std::move(open.back());
+      open.pop_back();
+      for (const auto &[pack_id, record] : installed) {
+        if (pack_id != installed_pack_id && needs(pack_id, needed) &&
+            needing.insert(pack_id).second)
+          open.push_back(pack_id);
+      }
+    }
+  }
+  auto ordered =
+      InOrder(std::move(needing),
+              [&](const std::string &left, const std::string &right) {
+                return needs(right, left);
+              });
+  ordered.push_back(installed_pack_id);
+  return ordered;
+}
+
+BackendPackInstallerPlan
+BuildPackRemovalPlan(const std::vector<BackendPackManagerRecord> &records,
+                     const std::string &installed_pack_id) {
+  BackendPackInstallerPlan plan;
+  plan.valid = true;
+  plan.remove_pack_ids = PacksUninstalledWith(records, installed_pack_id);
+  for (const auto &record : records) {
+    if (IsPluginRecord(record) && record.installed &&
+        std::find(plan.remove_pack_ids.begin(), plan.remove_pack_ids.end(),
+                  record.installed_pack_id) != plan.remove_pack_ids.end())
+      plan.remove_names.emplace(record.installed_pack_id,
+                                AddOnWordsFor(records, record.plugin_id).title);
+  }
+  return plan;
+}
+
 BackendPackInstallerPlan BuildBackendPackInstallerPlan(
     const BackendPackInstallerSelection &selection,
+    const std::vector<BackendPackManagerRecord> &catalog_records,
+    CyxWizInstallerMode mode) {
+  return BuildBackendPackInstallerPlan(
+      selection,
+      ResolveEffectiveSelection(
+          catalog_records,
+          {selection.pack_ids.begin(), selection.pack_ids.end()}, mode),
+      catalog_records, mode);
+}
+
+BackendPackInstallerPlan BuildBackendPackInstallerPlan(
+    const BackendPackInstallerSelection &selection,
+    const EffectiveInstallerSelection &effective,
     const std::vector<BackendPackManagerRecord> &catalog_records,
     CyxWizInstallerMode mode) {
   BackendPackInstallerPlan plan;
@@ -436,16 +821,38 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
     plan.deactivate_backends.assign(active_backends.begin(),
                                     active_backends.end());
   }
-  for (const auto &pack_id : selection.pack_ids) {
+  // What the ticks install: with the add-ons they need, in install order.
+  const std::set<std::string> ticked(selection.pack_ids.begin(),
+                                     selection.pack_ids.end());
+  if (!effective.blocked.empty()) {
+    plan.message = effective.blocked;
+    return plan;
+  }
+  for (const auto &selected : effective.packs) {
     const auto record = std::find_if(
         catalog_records.begin(), catalog_records.end(),
-        [&](const auto &candidate) { return candidate.pack_id == pack_id; });
-    if (record == catalog_records.end() || record->backend == "cpu" ||
-        !CatalogAllowsConsent(*record) ||
-        !CompatibilityAllowsConsent(*record) ||
-        !record->delivery_metadata_available) {
+        [&](const auto &candidate) {
+          return candidate.pack_id == selected.pack_id;
+        });
+    // The new base's packs of the installed add-ons, and of those they need:
+    // the update chose them (FindAddOnPackForBase). They do not suit the base
+    // that runs now, which the checks of a ticked pack compare with.
+    const bool with_base_update =
+        plan.update_base && !ticked.contains(selected.pack_id);
+    if (with_base_update) {
+      if (!AddDownload(plan, *record))
+        return plan;
+      plan.plugin_pack_ids.push_back(record->pack_id);
+      if (!selected.chosen)
+        plan.needed_plugin_packs[record->pack_id] = selected.needed_by;
+      continue;
+    }
+    if (record == catalog_records.end() || !CanPlanInstallPack(*record)) {
       plan.message =
-          "A selected pack is not deliverable from the signed catalog";
+          record != catalog_records.end() &&
+                  IsBackendPackSelectableForInstaller(*record)
+              ? record->update_decision->message
+              : "A selected pack is not deliverable from the signed catalog";
       return plan;
     }
     if (base && IsPluginRecord(*record) &&
@@ -461,59 +868,16 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
                      "CPU base runtime set";
       return plan;
     }
-    if (record->installed && record->update_decision &&
-        record->update_decision->disposition != runtime::BackendPackUpdateDisposition::Upgrade &&
-        record->update_decision->disposition != runtime::BackendPackUpdateDisposition::SamePackage) {
-      plan.message = record->update_decision->message;
-      return plan;
-    }
-    if (record->installed && record->active && !record->update_available) {
-      if (!IsDamagedAddOn(*record)) continue;
+    if (IsInstalledAndCurrent(*record))
+      continue;
+    if (record->installed && record->active && !record->update_available)
       plan.repair_plugin_pack_ids.push_back(record->pack_id);
-    }
-    if (record->download_size_bytes >
-        std::numeric_limits<std::uint64_t>::max() - plan.download_size_bytes) {
-      plan.message = "Selected pack download size is too large";
+    if (!AddDownload(plan, *record))
       return plan;
-    }
-    plan.download_size_bytes += record->download_size_bytes;
     (IsPluginRecord(*record) ? plan.plugin_pack_ids : plan.pack_ids)
         .push_back(record->pack_id);
-  }
-  // The Engine loads an add-on only on the base it was built for: a base
-  // update queues the new base's pack of every installed add-on, so the user
-  // keeps it. One with no such pack is counted for the warning.
-  std::size_t kept_add_ons = 0;
-  std::size_t lost_add_ons = 0;
-  if (plan.update_base) {
-    std::set<std::string> installed_add_ons;
-    for (const auto &record : catalog_records) {
-      if (IsPluginRecord(record) && record.installed &&
-          !record.plugin_id.empty()) {
-        installed_add_ons.insert(record.plugin_id);
-      }
-    }
-    for (const auto &plugin_id : installed_add_ons) {
-      const auto *match =
-          FindAddOnPackForBase(catalog_records, plugin_id, base->pack_id);
-      if (!match) {
-        ++lost_add_ons;
-        continue;
-      }
-      ++kept_add_ons;
-      if (std::find(plan.plugin_pack_ids.begin(), plan.plugin_pack_ids.end(),
-                    match->pack_id) != plan.plugin_pack_ids.end()) {
-        continue;
-      }
-      if (match->download_size_bytes >
-          std::numeric_limits<std::uint64_t>::max() -
-              plan.download_size_bytes) {
-        plan.message = "Selected pack download size is too large";
-        return plan;
-      }
-      plan.download_size_bytes += match->download_size_bytes;
-      plan.plugin_pack_ids.push_back(match->pack_id);
-    }
+    if (!selected.chosen)
+      plan.needed_plugin_packs[record->pack_id] = selected.needed_by;
   }
   plan.valid = true;
   const std::string add_ons =
@@ -536,8 +900,8 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
     }
     plan.message += add_ons;
     plan.message += "; the new base activates CPU-only before optional packs";
-    plan.message += KeptAddOnNote(kept_add_ons);
-    plan.warning = LostAddOnWarning(lost_add_ons);
+    plan.message += KeptAddOnNote(effective.kept_add_ons);
+    plan.warning = LostAddOnWarning(effective);
   } else if (!plan.deactivate_backends.empty()) {
     plan.message = std::to_string(plan.deactivate_backends.size()) +
                    " optional backend route(s) will be deactivated; package "

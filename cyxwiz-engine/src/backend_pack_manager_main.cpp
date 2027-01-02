@@ -439,6 +439,14 @@ int RunInstaller(const std::vector<std::string> &arguments,
   if (!visual_warning.empty())
     operation_message = visual_warning;
 
+  // The catalog is read again. A tick that no box can take back any more goes
+  // with the catalog it was made in.
+  const auto refresh_catalog = [&] {
+    catalog = platform->Refresh();
+    view_state.custom_selection = cyxwiz::StandingTicks(
+        catalog.records, view_state.custom_selection, catalog.mode);
+  };
+
   // Verify All runs in the Engine; pick its results up while this window is
   // open instead of only at startup or after an installer operation.
   const auto verification_evidence =
@@ -458,7 +466,7 @@ int RunInstaller(const std::vector<std::string> &arguments,
           cyxwiz::installer::ReadEvidenceStamp(verification_evidence);
       if (stamp != evidence_stamp) {
         evidence_stamp = stamp;
-        catalog = platform->Refresh();
+        refresh_catalog();
       }
     }
     if (operation_running && glfwWindowShouldClose(window)) {
@@ -479,7 +487,7 @@ int RunInstaller(const std::vector<std::string> &arguments,
       view_state.engine_launched = false;
       view_state.custom_selection.clear();
       shared_progress.reset();
-      catalog = platform->Refresh();
+      refresh_catalog();
       product_removal = cyxwiz::installer::InspectInstallerProductRemoval(
           install_location.runtime_root, !cyxwiz::installer::InstallerPathWithin(
               executable_directory, install_location.install_root));
@@ -513,7 +521,7 @@ int RunInstaller(const std::vector<std::string> &arguments,
         }
         active_transaction.reset();
       }
-      catalog = platform->Refresh();
+      refresh_catalog();
       product_removal = cyxwiz::installer::InspectInstallerProductRemoval(
           install_location.runtime_root,
           !cyxwiz::installer::InstallerPathWithin(
@@ -547,7 +555,7 @@ int RunInstaller(const std::vector<std::string> &arguments,
             ? "Signed catalog refresh completed"
             : "Signed catalog refresh failed; local catalog retained";
       }
-      catalog = platform->Refresh();
+      refresh_catalog();
     }
 
     ImGui_ImplOpenGL3_NewFrame();
@@ -602,7 +610,7 @@ int RunInstaller(const std::vector<std::string> &arguments,
             install_location.runtime_root, parsed.metadata_root,
             executable_directory, install_location.scope,
             parsed.catalog_url, parsed.package_source);
-        catalog = platform->Refresh();
+        refresh_catalog();
         product_removal =
             cyxwiz::installer::InspectInstallerProductRemoval(
                 install_location.runtime_root,

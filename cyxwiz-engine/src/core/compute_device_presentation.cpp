@@ -1,5 +1,6 @@
 #include "compute_device_presentation.h"
 #include "core/compute_path_veto.h"
+#include "core/join_words.h"
 
 #include <cyxwiz/device.h>
 #include <cyxwiz/gpu_execution_modes.h>
@@ -187,16 +188,6 @@ std::string CheckLabel(const std::string& family) {
 std::string ProgressPhrase(const std::string& family) {
     const FamilyWords* words = WordsOf(family);
     return words ? words->progress : family;
-}
-
-// "a", "a and b", "a, b and c"
-std::string JoinWords(const std::vector<std::string>& items) {
-    std::string text;
-    for (size_t i = 0; i < items.size(); ++i) {
-        if (i > 0) text += i + 1 == items.size() ? " and " : ", ";
-        text += items[i];
-    }
-    return text;
 }
 
 // The largest relative difference a check accepts, as words: "0.0001"

@@ -291,7 +291,7 @@ std::map<std::string, Tensor> SequentialModel::GetParameters() {
         if (!modules_[i]->HasParameters()) continue;
         auto params = modules_[i]->GetParameters();
         for (auto& [key, tensor] : params) {
-            all_params["layer" + std::to_string(i) + "." + key] = tensor;
+            all_params.emplace("layer" + std::to_string(i) + "." + key, std::move(tensor));
         }
     }
 
@@ -308,7 +308,7 @@ std::map<std::string, Tensor> SequentialModel::GetTrainableParameters() {
         // only the forward pass may.
         for (const auto& name : modules_[i]->GetStateNames()) params.erase(name);
         for (auto& [key, tensor] : params) {
-            trainable["layer" + std::to_string(i) + "." + key] = tensor;
+            trainable.emplace("layer" + std::to_string(i) + "." + key, std::move(tensor));
         }
     }
 
@@ -370,7 +370,7 @@ std::map<std::string, Tensor> SequentialModel::GetGradients() {
         if (modules_[i]->HasParameters() && modules_[i]->IsTrainable()) {
             auto grads = modules_[i]->GetGradients();
             for (auto& [key, tensor] : grads) {
-                all_grads["layer" + std::to_string(i) + "." + key] = tensor;
+                all_grads.emplace("layer" + std::to_string(i) + "." + key, std::move(tensor));
             }
         }
     }
