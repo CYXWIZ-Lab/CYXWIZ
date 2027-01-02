@@ -65,6 +65,7 @@ public:
     // Accessors
     bool HasActiveProject() const { return !project_root_.empty(); }
     const std::string& GetProjectRoot() const { return project_root_; }
+    std::string CopyProjectRoot() const;  // from any thread
     const std::string& GetProjectName() const { return project_name_; }
     const std::string& GetProjectFilePath() const { return project_file_path_; }
     const ProjectConfig& GetConfig() const { return config_; }
@@ -163,8 +164,10 @@ private:
 
     void BeginProjectSession();
     void EndProjectSession();
+    void SetProjectRoot(std::string root);
 
     // State
+    mutable std::mutex root_mutex_;  // project_root_ is written here, and read by workers
     std::shared_ptr<const void> session_token_;
     std::string project_root_;      // Absolute path to project directory
     std::string project_name_;      // Project name

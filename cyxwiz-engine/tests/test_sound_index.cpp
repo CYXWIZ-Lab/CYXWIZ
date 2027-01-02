@@ -13,10 +13,12 @@
 #include "../src/core/async_task_manager.h"
 #include "../src/core/audio_manifest.h"
 #include "../src/core/data_parts.h"
+#include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_model.h"
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/path_text.h"
 #include "../src/core/project_cache_dir.h"
+#include "../src/core/project_data_path.h"
 #include "../src/core/sound_gallery_presentation.h"
 #include "../src/core/sound_index.h"
 #include "../src/core/sound_index_service.h"
@@ -551,6 +553,20 @@ void TestTableOfDataInput(const fs::path& project) {
     tasks_done();
     Check(!cyxwiz::HasRecordings(name) && !cyxwiz::GetSoundIndex(name) && !registry.GetArrowDataset(made),
           "none in use: the index and its table go");
+
+    // A graph of the open project names the file from the project's folder.
+    const auto catalog = cyxwiz::GetGraphDatasetCatalog();
+    auto of_project = catalog;
+    of_project.saved_path = [&](const std::string& saved) { return cyxwiz::ResolveProjectDataPath(saved, cyxwiz::PathText(project)); };
+    cyxwiz::SetGraphDatasetCatalog(of_project);
+    gui::MLNode inside;
+    inside.type = gui::NodeType::DataInput;
+    inside.parameters["file_path"] = "talks/talks.csv";
+    cyxwiz::IndexSoundsOfTable(name, inside);
+    tasks_done();
+    const auto found = cyxwiz::GetSoundIndex(name);
+    Check(found && found->Count() == 6 && !(found->checks[0] & cyxwiz::kSoundUnreadable), "a project's graph names its table from the project: the recordings beside it are found");
+    cyxwiz::SetGraphDatasetCatalog(catalog);
 
     input.parameters.erase("column_roles");
     cyxwiz::IndexSoundsOfTable(name, input);

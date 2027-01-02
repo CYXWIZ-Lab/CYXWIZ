@@ -17,6 +17,8 @@
 #include "picture_reader.h"
 #include "sound_reader.h"
 #include "prepared_image_set.h"
+#include "project_data_path.h"
+#include "project_manager.h"
 #include "sha256_digest.h"
 #include <spdlog/spdlog.h>
 #include <chrono>
@@ -711,6 +713,9 @@ const bool kGraphDatasetCatalogInstalled = [] {
     };
     catalog.source_path = [](const std::string& name) {
         return DataRegistry::Instance().GetTabularSourcePath(name);
+    };
+    catalog.saved_path = [](const std::string& saved) {
+        return ResolveProjectDataPath(saved, ProjectManager::Instance().CopyProjectRoot());
     };
     catalog.row_filter = FilterMediaRows;
     SetGraphDatasetCatalog(std::move(catalog));

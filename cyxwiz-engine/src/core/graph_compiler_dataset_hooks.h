@@ -100,6 +100,9 @@ struct GraphDatasetCatalog {
     std::function<std::optional<GraphAudioClips>(const std::string& name)> audio_clips;
     // The file a tabular dataset was loaded from (source fingerprinting).
     std::function<std::optional<std::string>(const std::string& name)> source_path;
+    // Where a file is that a graph names: one of the open project is saved
+    // relative to it. Unset: as the graph says.
+    std::function<std::string(const std::string& saved)> saved_path;
     // What backs a dataset (the Engine answers from its dataset catalog);
     // unset: the compiler works it out from the lookups above.
     std::function<DatasetStorageKind(const std::string& name)> storage_kind;

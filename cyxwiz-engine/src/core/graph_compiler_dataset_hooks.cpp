@@ -132,7 +132,9 @@ std::optional<std::string> GraphDatasetSourcePath(const std::string& name) {
 }
 
 std::string GraphTableFolder(const std::string& name, const std::string& file) {
-    return PathText(PathFromText(GraphDatasetSourcePath(name).value_or(file)).lexically_normal().parent_path().make_preferred());
+    std::optional<std::string> path = GraphDatasetSourcePath(name);
+    if (!path) path = Catalog().saved_path ? Catalog().saved_path(file) : file;
+    return PathText(PathFromText(*path).lexically_normal().parent_path().make_preferred());
 }
 
 }  // namespace cyxwiz
