@@ -1,3 +1,4 @@
+#include "../preference_presentation.h"
 #include "text_tokenizer_operator.h"
 #include "../sequence_length_parameter.h"
 #include "../token_origin_buffer.h"
@@ -461,17 +462,10 @@ bool TextTokenizerOperator::Configure(
         error = "TextTokenizer: BPE requires lowercase=false, min_word_freq>=1 and an explicit vocabulary cap covering the alphabet plus 4 specials (byte: at least 260)";
         return false;
     }
-    if (output_mode_=="causal_windows" && (document_id_col_.empty() || split_col_.empty() ||
-        document_id_col_==text_col_ || split_col_==text_col_ || document_id_col_==split_col_ || !label_col_.empty())) {
-        error="Causal windows require distinct text/document_id_col/split_col and no classification label_col"; return false;
-    }
-    if (!target_text_col_.empty() && (output_mode_!="causal_windows" || target_text_col_==text_col_ ||
-        target_text_col_==document_id_col_ || target_text_col_==split_col_)) {
-        error="TextTokenizer: target_text_col requires causal_windows and a column distinct from text/document_id_col/split_col"; return false;
-    }
-    if (!rejected_text_col_.empty() && (target_text_col_.empty() || rejected_text_col_==target_text_col_ ||
-        rejected_text_col_==text_col_ || rejected_text_col_==document_id_col_ || rejected_text_col_==split_col_)) {
-        error="TextTokenizer: rejected_text_col requires target_text_col and a column distinct from text/target_text_col/document_id_col/split_col"; return false;
+    if (const char* reason = preference::ColumnError(output_mode_ == "causal_windows",
+            {text_col_, document_id_col_, split_col_, label_col_, target_text_col_, rejected_text_col_})) {
+        error = reason;
+        return false;
     }
     if ((output_mode_ == "decode" || output_mode_ == "roundtrip") &&
         !label_col_.empty()) {

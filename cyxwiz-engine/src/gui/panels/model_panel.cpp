@@ -134,6 +134,25 @@ void ModelPanel::Refresh() {
 }
 
 void ModelPanel::Render() {
+    // Different tests can have identical sample counts and durations. Detach
+    // old jobs before either tab can publish their results for a new run.
+    const auto serial = TestManager::Instance().LastResultsSerial();
+    if (serial != test_seen_) {
+        test_seen_ = serial;
+        explain_job_.reset();
+        explain_sample_ = -1;
+        explain_asked_.clear();
+        explain_shown_.clear();
+        explain_message_.clear();
+        explain_ = ExplainOutcome{};
+        ReleaseExplainImages();
+        projector_job_.reset();
+        projector_only_ = -1;
+        projector_asked_.clear();
+        projector_shown_.clear();
+        projector_message_.clear();
+        projector_ = ProjectorOutcome{};
+    }
     if (!visible_) {
         boundary_plot_.reset();  // a drawing in flight stops; the destructor waits for it
         return;
@@ -657,28 +676,21 @@ void ModelPanel::RenderExplain() {
         return;
     }
     const TestingMetrics& test = tests.GetLastResults();
-    const double identity = static_cast<double>(test.total_samples) * 1e6 + test.total_time_seconds;
-    if (identity != test_seen_) {
-        test_seen_ = identity;
-        explain_sample_ = -1;
-        explain_asked_.clear();
-        explain_shown_.clear();
-        explain_ = ExplainOutcome{};
-        ReleaseExplainImages();
-    }
     const std::vector<std::string>& names = test.confusion_matrix.class_names;
     const auto choices = ExplainRowChoices(test, explain_wrong_only_, names);
     if (explain_sample_ < 0 && !choices.empty()) explain_sample_ = choices.front().sample;
 
     // A finished job.
-    if (explain_job_) {
-        std::lock_guard<std::mutex> lock(explain_job_->mutex);
-        if (explain_job_->done) {
-            explain_ = explain_job_->outcome;
-            explain_shown_ = explain_asked_;
-            explain_job_.reset();
-            UploadExplainImages();
+    if (auto job = explain_job_) {
+        {
+            std::lock_guard<std::mutex> lock(job->mutex);
+            if (job->done) {
+                explain_ = std::move(job->outcome);
+                explain_shown_ = explain_asked_;
+                explain_job_.reset();
+            }
         }
+        if (!explain_job_) UploadExplainImages();
     }
     StartExplain(ExplainRowChoices(test, false, names));
 
@@ -1072,7 +1084,8 @@ void ModelPanel::RenderProjector() {
                        "two dimensions.");
         return;
     }
-    const TestingMetrics& test = tests.GetLastResults();
+    const auto snapshot = tests.GetLastResultsSnapshot();
+    const TestingMetrics& test = *snapshot;
     const auto layers = ProjectorLayers(test);
     if (layers.empty()) {
         ui::EmptyState(ICON_FA_LAYER_GROUP, "No layer features in the last test",
@@ -1093,16 +1106,15 @@ void ModelPanel::RenderProjector() {
     };
 
     // A finished job; else start one for the choices.
-    if (projector_job_) {
-        std::lock_guard<std::mutex> lock(projector_job_->mutex);
-        if (projector_job_->done) {
-            projector_ = projector_job_->outcome;
+    if (auto job = projector_job_) {
+        std::lock_guard<std::mutex> lock(job->mutex);
+        if (job->done) {
+            projector_ = std::move(job->outcome);
             projector_shown_ = projector_asked_;
             projector_job_.reset();
         }
     }
-    const std::string key = std::to_string(test.total_samples) + "/" + std::to_string(test.total_time_seconds) + "/" +
-                            std::to_string(projector_layer_) + "/" + std::to_string(projector_method_);
+    const std::string key = std::to_string(projector_layer_) + "/" + std::to_string(projector_method_);
     if (!projector_job_ && key != projector_asked_) {
         projector_asked_ = key;
         auto job = std::make_shared<ProjectorJob>();
@@ -1110,11 +1122,10 @@ void ModelPanel::RenderProjector() {
         ProjectorRequest request;
         request.layer = projector_layer_;
         request.method = static_cast<ProjectorMethod>(projector_method_);
-        const TestingMetrics copy = test;
         AsyncTaskManager::Instance().RunAsync(
             "Projector: " + layer_name(projector_layer_),
-            [job, copy, request](LambdaTask& task) {
-                ProjectorOutcome outcome = ProjectTestRows(copy, request, [&task] { return task.ShouldStop(); });
+            [job, snapshot, request](LambdaTask& task) {
+                ProjectorOutcome outcome = ProjectTestRows(*snapshot, request, [&task] { return task.ShouldStop(); });
                 std::lock_guard<std::mutex> lock(job->mutex);
                 job->outcome = std::move(outcome);
                 job->done = true;

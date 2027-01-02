@@ -1,6 +1,8 @@
 #include "language_model_generation_panel.h"
 
 #include "../generation_settings_widgets.h"
+#include "../language_graph_panel.h"
+#include "../separate_windows.h"
 #include "../icons.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
@@ -151,11 +153,46 @@ std::shared_ptr<ActiveModelUse> LanguageModelGenerationPanel::ClaimModel(std::st
 void LanguageModelGenerationPanel::Render() {
     if (!visible_) return;
     ImGui::SetNextWindowSize(ImVec2(1240.0f, 820.0f), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin("Language Model Generation###LanguageModelGeneration", &visible_)) {
+    ::gui::NextWindowMayLeave(kWindowId);
+    const bool expanded = ImGui::Begin(kWindowId, &visible_);
+    ::gui::TabMenu(kWindowId, &visible_);
+    if (expanded) {
+        const bool outside = ::gui::WindowIsOutside(kWindowId);
+        if (ui::SecondaryButton(outside ? "Dock back into the main window" : "Move to its own window")) {
+            if (outside) ::gui::MoveWindowBack(kWindowId);
+            else ::gui::MoveWindowOut(kWindowId);
+        }
+        if (ImGui::GetContentRegionAvail().x > 340) ImGui::SameLine();
         PollRun();
         if (auto loaded = load_dialog_.Render()) SetModel(std::move(loaded));
         const auto& t = ui::CurrentTokens();
-        if (!model_) {
+        ImGui::BeginDisabled(show_rollouts_ && rollouts_.InTrainer());
+        if (ui::SecondaryButton(show_feedback_ ? "Back to generation" : "Human feedback")) {
+            show_feedback_ = !show_feedback_;
+            show_rollouts_ = false;
+        }
+        if (ImGui::GetContentRegionAvail().x > 310) ImGui::SameLine();
+        if (ui::SecondaryButton(show_rollouts_ ? "Back to generation" : "Rollouts")) {
+            show_rollouts_ = !show_rollouts_;
+            show_feedback_ = false;
+        }
+        ImGui::EndDisabled();
+        if (!show_rollouts_ && !show_feedback_) {
+            if (const auto* candidate = language_graph::panel::LatestCandidate()) {
+                const auto* label = candidate->method == language_graph::Method::PPO
+                                        ? "Load PPO candidate" : "Load GRPO candidate";
+                const bool busy = run_ || raw_run_ || speed_run_ || language_graph::panel::Active();
+                if (ImGui::GetContentRegionAvail().x > 550) ImGui::SameLine();
+                if (ui::SecondaryButton(label, !busy, "Wait for training or generation to finish"))
+                    load_dialog_.OpenCandidate(candidate->checkpoint);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", candidate->checkpoint.c_str());
+            }
+        }
+        if (show_rollouts_) {
+            rollouts_.Render();
+        } else if (show_feedback_) {
+            feedback_.Render();
+        } else if (!model_) {
             RenderEmpty();
         } else {
             RenderModelBar();

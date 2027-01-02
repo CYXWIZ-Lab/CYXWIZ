@@ -65,6 +65,8 @@ std::string SessionStatus(const ActiveModelSnapshot& active) {
 }  // namespace
 
 void LanguageModelLoadDialog::Open(LanguageModelLoadRequest::Source source) {
+    if (load_) return;
+    candidate_.clear();
     source_ = source;
     open_request_ = true;
     error_.clear();
@@ -75,6 +77,17 @@ void LanguageModelLoadDialog::Open(LanguageModelLoadRequest::Source source) {
         device_label_ = info.name.empty() ? "device " + std::to_string(selected->device_id) : info.name;
     }
     RefreshGraphs();
+}
+
+void LanguageModelLoadDialog::OpenCandidate(const std::string& checkpoint) {
+    if (load_ || checkpoint.empty()) return;
+    auto& project = ProjectManager::Instance();
+    candidate_project_ = project.GetSessionToken();
+    if (candidate_project_.expired()) return;
+    candidate_ = checkpoint;
+    open_request_ = true;
+    source_ = LanguageModelLoadRequest::Source::Checkpoint;
+    StartRequest(LanguageModelLoadRequest::Candidate(checkpoint, project.GetProjectRoot()));
 }
 
 void LanguageModelLoadDialog::RefreshGraphs() {
@@ -160,7 +173,9 @@ std::shared_ptr<LoadedLanguageModel> LanguageModelLoadDialog::Render() {
     }
     std::shared_ptr<LoadedLanguageModel> loaded;
     if (load_ && load_->done.load()) {
-        if (load_->ok && load_->result) {
+        if (!candidate_.empty() && candidate_project_.expired()) {
+            error_ = "The project changed. Choose a checkpoint in the current project.";
+        } else if (load_->ok && load_->result) {
             loaded = load_->result;
         } else {
             std::lock_guard<std::mutex> lock(load_->mutex);
@@ -173,6 +188,14 @@ std::shared_ptr<LoadedLanguageModel> LanguageModelLoadDialog::Render() {
     options.size = ImVec2(1040.0f, 720.0f);
     options.min_size = ImVec2(760.0f, 520.0f);
     if (!ui::BeginDialog(kTitle, options)) return loaded;
+    if (!candidate_.empty()) {
+        if (loaded) ImGui::CloseCurrentPopup();
+        ImGui::TextWrapped("Loading the saved policy from %s", candidate_.c_str());
+        RenderProgress();
+        const auto result = ui::EndDialog("Load", load_ ? "Cancel loading" : "Close", false, "", false, false);
+        if (result == ui::DialogResult::Secondary && load_) AsyncTaskManager::Instance().Cancel(load_->task_id);
+        return loaded;
+    }
     if (loaded) ImGui::CloseCurrentPopup();
     const auto& t = ui::CurrentTokens();
     ImGui::PushTextWrapPos(0.0f);
@@ -401,6 +424,10 @@ void LanguageModelLoadDialog::Start() {
         request.checkpoint_path = runs_[static_cast<size_t>(run_index_)].folder.string();
     }
     request.package_path = package_path_;
+    StartRequest(request);
+}
+
+void LanguageModelLoadDialog::StartRequest(const LanguageModelLoadRequest& request) {
     error_.clear();
     auto state = std::make_shared<LoadState>();
     if (source_ == LanguageModelLoadRequest::Source::Session) {

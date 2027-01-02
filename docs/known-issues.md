@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-27
+last_reviewed: 2026-12-31
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -58,6 +58,14 @@ before comparing it with an older run.
 - **What to do:** nothing; the Mac's CPU route is as fast as its GPU route
   for training on this hardware. Apple no longer develops OpenCL.
 - **Workaround in CyxWiz:** the per-operation veto described above.
+
+### oneAPI verification can fail during random initialization
+
+On Intel UHD Graphics 630 with driver `31.0.101.2140` and ArrayFire 3.10.0,
+the Engine can detect the device but fail verification when the Intel
+graphics compiler builds a random-number operation. The isolated check
+can stop before model initialization. In **File > Preferences... > Devices**,
+verify another route such as OpenCL or CPU before training.
 
 ### oneAPI: training can give wrong results or stop
 

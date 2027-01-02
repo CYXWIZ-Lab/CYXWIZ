@@ -2,7 +2,7 @@
 #include <vector>
 #include "layer_arrayfire_utils.h"
 #include "../arrayfire_backend_utils.h"
-#include "../arrayfire_indexed.h"
+#include "embedding_gradient.h"
 #include "../device_random.h"
 
 #include <cmath>
@@ -211,7 +211,6 @@ Tensor EmbeddingLayer::Backward(const Tensor& grad_output) {
         }
         const size_t batch_size = shape.size() == 2 ? shape[0] : 1;
         const size_t sequence_length = shape.size() == 2 ? shape[1] : shape[0];
-        const size_t total_indices = batch_size * sequence_length;
         const std::vector<size_t> expected_grad_shape = shape.size() == 2
             ? std::vector<size_t>{batch_size, sequence_length,
                                   static_cast<size_t>(embedding_dim_)}
@@ -231,39 +230,8 @@ Tensor EmbeddingLayer::Backward(const Tensor& grad_output) {
             sequence_length,
             static_cast<size_t>(embedding_dim_));
 
-        const af::array ids = cached_indices_.GetRowMajorFlatArray();
-        const af::array valid = (ids >= 0) && (ids < num_embeddings_) && (ids != padding_idx_);
-        // Small batches can reuse the forward's select kernels and skip
-        // where's prefix scans, count readback and two indexed gathers.
-        // Bound both sorting work and the temporary masked gradient. Keep
-        // compaction for long or wide batches that may be mostly padding.
-        constexpr size_t max_masked_rows = 4096;
-        constexpr size_t max_masked_bytes = 1024 * 1024;
-        af::array key_array, token_rows;
-        if (total_indices <= max_masked_rows && grad_output.NumBytes() <= max_masked_bytes) {
-            key_array = af::select(valid, ids, 0.0);
-            // Select exact zeros even when padding gradients are NaN/Inf.
-            // A real row zero still contributes its full gradient.
-            token_rows = af::select(af::tile(valid, 1, embedding_dim_), grad, 0.0);
-        } else {
-            const af::array rows = af::where(valid);
-            if (rows.elements() > 0) {
-                key_array = ids(rows);
-                token_rows = af::lookup(grad, rows, 0);
-            }
-        }
-        if (!key_array.isempty()) {
-            if (key_array.elements() == 1) {
-                // sumByKey needs a key vector; one token is a direct row write.
-                dw(key_array, af::span) = token_rows;
-            } else {
-                af::array sorted_keys, order;
-                SortWithIndex(sorted_keys, order, key_array, 0, true);
-                af::array unique_keys, sums;
-                af::sumByKey(unique_keys, sums, sorted_keys, af::lookup(token_rows, order, 0), 0);
-                dw(unique_keys, af::span) = sums;
-            }
-        }
+        detail::ScatterEmbeddingGradient(dw, cached_indices_.GetRowMajorFlatArray(), grad,
+                                         padding_idx_);
         if (!pending_weight_gradient_.Shape().empty()) {
             dw = dw + pending_weight_gradient_.GetSemanticArray();
         }

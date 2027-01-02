@@ -1,4 +1,5 @@
 #include "extension_node_document.h"
+#include "language_node_types.h"
 
 #include "extension_node_registry.h"
 #include "graph_node_factory.h"
@@ -161,6 +162,21 @@ bool ReadExtensionNode(const json& node_json, int& next_node_id, int& next_pin_i
     const std::string saved_version = block.value("version", std::string{});
     const std::string saved_hash = block.value("content_hash", std::string{});
 
+    // Older language graphs used extension records. Migrate only the exact
+    // version and port contract, before any external provider can claim it.
+    if (provider_id == "cyxwiz.language") {
+        const auto type = language_graph::TypeForRole(type_name);
+        if (type == gui::NodeType::Unknown || saved_version != "1" || saved_hash != "language-v1") {
+            error = "Unsupported language training node or version.";
+            return false;
+        }
+        node = gui::CreateGraphNode(type, node_json.value("name", type_name), next_node_id, next_pin_id);
+        if (!SamePins(saved_inputs, node.inputs) || !SamePins(saved_outputs, node.outputs)) {
+            error = "The saved language training ports do not match the native node.";
+            return false;
+        }
+        return true;
+    }
     node = gui::CreateExtensionGraphNode(type_id, next_node_id, next_pin_id);
 
     if (node.extension_missing) {

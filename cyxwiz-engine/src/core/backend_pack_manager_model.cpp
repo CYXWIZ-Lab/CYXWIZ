@@ -307,6 +307,10 @@ EvaluateBackendPackAction(BackendPackAction action,
     if (!record->installed) {
       return Disabled("Install the backend pack before local verification");
     }
+    // Pack cards describe the next launch. The probe uses the running runtime.
+    if (context.packaged_runtime && !context.maintenance_identity_matches) {
+      return Disabled("Restart the Engine before verifying the installed pack");
+    }
     return {true, {}};
   }
 

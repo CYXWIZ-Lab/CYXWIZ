@@ -584,11 +584,12 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                 m.loss_parts_note = parts_note;
                 if (measured) m.test_measure = std::move(*measured);
                 if (concordance) {
-                    m.test_c_index_strata = concordance->result.strata;
+                    m.test_c_index_strata = std::move(concordance->result.strata);
                     m.test_events = concordance->result.events;
                     m.batches_without_event = concordance->batches_without_event;
                     // The rows the C-index read, in its order (the same batches as row_ids).
-                    if (concordance->row_ids.size() == concordance->risks.size()) m.row_ids = concordance->row_ids;
+                    if (concordance->row_ids.size() == concordance->risks.size())
+                        m.row_ids = std::move(concordance->row_ids);
                     m.risks = std::move(concordance->risks);
                 } else if (regression_mode) {
                     m.test_mae = mae;
@@ -609,32 +610,28 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     // Its accuracy is the decided classes' (the model's kept threshold or
     // calibration); without a kept decision the pass's own accuracy stands.
     if (!value_mode) {
-        const float pass_accuracy = GetMetrics().test_accuracy;
         const bool keep_pass_accuracy = config_.decision.Empty() && config_.metric_sampling == MetricSampling::None;
-        UpdateMetrics([pass_accuracy, keep_pass_accuracy](TestingMetrics& m) {
+        UpdateMetrics([keep_pass_accuracy](TestingMetrics& m) {
+            const float pass_accuracy = m.test_accuracy;
             FinishClassifierMetrics(m);
             // No rows kept (rows_note): no confusion matrix to decide from.
             if (keep_pass_accuracy || !m.rows_note.empty()) m.test_accuracy = pass_accuracy;
         });
     }
 
-    TestingMetrics final_metrics = GetMetrics();
-    float samples_per_sec = final_metrics.total_samples > 0 ?
-        static_cast<float>(static_cast<double>(final_metrics.total_samples) / total_time) : 0.0f;
-
     // Update final state
-    UpdateMetrics([total_time, samples_per_sec](TestingMetrics& m) {
+    UpdateMetrics([total_time](TestingMetrics& m) {
         m.total_time_seconds = total_time;
-        m.samples_per_second = samples_per_sec;
+        m.samples_per_second = m.total_samples > 0 && total_time > 0.0f
+            ? static_cast<float>(static_cast<double>(m.total_samples) / total_time) : 0.0f;
         m.is_testing = false;
         m.is_complete = true;
         m.status_message = "Testing complete";
     });
 
-    is_testing_.store(false);
-
-    // Log results
-    final_metrics = GetMetrics();
+    // The testing thread is the only writer until it releases is_testing_.
+    // Reading the log fields here avoids copying every prediction and layer.
+    const auto& final_metrics = metrics_;
     spdlog::info("TestExecutor: Testing complete");
     if (std::isfinite(final_metrics.test_loss)) spdlog::info("  Loss: {:.4f}", final_metrics.test_loss);
     if (final_metrics.measure)
@@ -650,12 +647,36 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         spdlog::info("  Macro F1: {:.4f}", final_metrics.macro_f1);
     }
     spdlog::info("  Samples: {}", final_metrics.total_samples);
-    spdlog::info("  Time: {:.2f}s ({:.0f} samples/sec)", total_time, samples_per_sec);
+    spdlog::info("  Time: {:.2f}s ({:.0f} samples/sec)", total_time, final_metrics.samples_per_second);
 
-    // Complete callback
+    // Direct callers can start another test inside their callback. Preserve
+    // an independent snapshot for them. TestManager consumes the result once.
     if (complete_cb) {
-        complete_cb(final_metrics);
+        const auto snapshot = GetMetrics();
+        is_testing_.store(false);
+        complete_cb(snapshot);
+    } else {
+        is_testing_.store(false);
     }
+}
+
+bool TestingMetrics::CheckLayerBudget(size_t layer, size_t samples, size_t width) {
+    // Count floats, subtracting before multiplying, even for untrusted shapes.
+    size_t remaining = kLayerFeatureBytes / sizeof(float);
+    for (const auto& f : layer_features) {
+        if (f.values.size() > remaining) {
+            remaining = 0;
+            break;
+        }
+        remaining -= f.values.size();
+    }
+    if (width != 0 && samples <= remaining / width) return true;
+    layer_features_note += (layer_features_note.empty() ? "Too large to keep for the Projector: layer " : ", layer ") +
+                           std::to_string(layer);
+    const auto it = std::find_if(layer_features.begin(), layer_features.end(),
+                                 [layer](const LayerFeatures& f) { return f.layer == layer; });
+    if (it != layer_features.end()) layer_features.erase(it);
+    return false;
 }
 
 void TestExecutor::WatchLayerFeatures(bool on) {
@@ -700,32 +721,61 @@ void TestExecutor::WatchLayerFeatures(bool on) {
             return;
         }
         const size_t samples = static_cast<size_t>(rows.dims(0)), width = static_cast<size_t>(rows.dims(1));
-        // Row-major [samples, width], read through the Tensor's attributed host copy.
+        if (samples == 0 || width == 0) return;
+        const size_t layer = found->second;
+        // The test thread is the only appender. Check the budget before any
+        // host transfer and keep device synchronization outside the metrics lock.
+        bool keep = false;
+        UpdateMetrics([&](TestingMetrics& m) { keep = m.CheckLayerBudget(layer, samples, width); });
+        if (!keep) {
+            dropped_feature_layers_.insert(layer);
+            return;
+        }
+        // The Tensor owns the host read through the synchronous append.
         const Tensor features = Tensor::FromRowMajorFlatArray(af::flat(rows.T()).as(f32), {samples, width});
         const float* read = features.ReadData<float>();
-        const std::vector<float> host(read, read + samples * width);
-        const size_t layer = found->second;
         UpdateMetrics([&](TestingMetrics& m) {
             auto it = std::find_if(m.layer_features.begin(), m.layer_features.end(),
                                    [layer](const TestingMetrics::LayerFeatures& f) { return f.layer == layer; });
             if (it == m.layer_features.end()) {
-                if (dropped_feature_layers_.count(layer)) return;
                 m.layer_features.push_back({layer, width, {}});
                 it = std::prev(m.layer_features.end());
             }
             if (it->width != width) return;
-            size_t bytes = 0;
-            for (const auto& f : m.layer_features) bytes += f.values.size() * sizeof(float);
-            if (bytes + host.size() * sizeof(float) > TestingMetrics::kLayerFeatureBytes) {
-                m.layer_features_note += (m.layer_features_note.empty() ? "Too large to keep for the Projector: layer " : ", layer ") +
-                                         std::to_string(layer);
-                dropped_feature_layers_.insert(layer);
-                m.layer_features.erase(it);
-                return;
-            }
-            it->values.insert(it->values.end(), host.begin(), host.end());
+            it->values.insert(it->values.end(), read, read + samples * width);
         });
     });
+}
+
+// Up to 20M floats (about 80 MB) per score, truth or prediction buffer.
+bool TestingMetrics::CheckCurveBudget(size_t classes) {
+    constexpr size_t kMaxCurveValues = 20'000'000;
+    if (!curves_note.empty()) return false;
+    if (class_probabilities.size() <= kMaxCurveValues &&
+        classes <= kMaxCurveValues - class_probabilities.size()) return true;
+    std::vector<float>().swap(class_probabilities);
+    probability_classes = 0;
+    curves_note = "ROC / PR skipped: the test set has too many scores to keep";
+    return false;
+}
+
+void TestingMetrics::DiscardRegressionRows(const char* reason) {
+    std::vector<float>().swap(regression_truth);
+    std::vector<float>().swap(regression_predictions);
+    std::vector<int64_t>().swap(row_ids);
+    std::vector<std::string>().swap(row_files);
+    regression_width = 0;
+    regression_note = reason;
+}
+
+bool TestingMetrics::CheckRegressionBudget(size_t rows, size_t width) {
+    constexpr size_t kMaxRegressionValues = 20'000'000;
+    if (width == 0) throw std::invalid_argument("Run Test needs a positive regression output width");
+    if (!regression_note.empty()) return false;
+    if (regression_truth.size() <= kMaxRegressionValues &&
+        rows <= (kMaxRegressionValues - regression_truth.size()) / width) return true;
+    DiscardRegressionRows("Per-row results skipped because the test set has too many values to keep");
+    return false;
 }
 
 void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions) {
@@ -742,7 +792,8 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
     const size_t output_width = config_.output_size;
     // The samples' dataset rows; a batch without them leaves row_ids shorter
     // than the samples, which readers take as "rows not known".
-    if (batch.row_ids.size() == batch.size) {
+    const auto keep_row_ids = [this, &batch] {
+        if (batch.row_ids.size() != batch.size) return;
         std::vector<std::string> files;
         if (row_file_) {
             files.reserve(batch.size);
@@ -753,36 +804,21 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
             m.row_files.insert(m.row_files.end(), std::make_move_iterator(files.begin()),
                                std::make_move_iterator(files.end()));
         });
-    }
+    };
     // A time-to-event model's rows are scored together (the C-index, read
     // at the pass's end); none is kept here.
     if (UsesTimeToEventTargets(config_)) {
+        keep_row_ids();
         UpdateMetrics([&batch](TestingMetrics& m) { m.total_samples += static_cast<int64_t>(batch.size); });
         return;
     }
     if (UsesContinuousTargetMetrics(config_)) {
         // MAE / RMSE are the pass's device sums; the rows are read only
         // while the per-row table keeps them.
-        if (output_width == 0) throw std::invalid_argument("Run Test needs a positive regression output width");
-        const auto skip_table = [](TestingMetrics& m, const char* reason) {
-            std::vector<float>().swap(m.regression_truth);
-            std::vector<float>().swap(m.regression_predictions);
-            m.regression_width = 0;
-            m.regression_note = reason;
-        };
-        // Kept up to kMaxRegressionValues per side (about 80 MB each); past
-        // that the per-row table is skipped.
-        constexpr size_t kMaxRegressionValues = 20'000'000;
         bool keep = false;
         UpdateMetrics([&](TestingMetrics& m) {
             m.total_samples += static_cast<int64_t>(batch.size);
-            if (!m.regression_note.empty()) return;
-            if (m.regression_truth.size() > kMaxRegressionValues ||
-                batch.size > (kMaxRegressionValues - m.regression_truth.size()) / output_width) {
-                skip_table(m, "Per-row results skipped because the test set has too many values to keep");
-                return;
-            }
-            keep = true;
+            keep = m.CheckRegressionBudget(batch.size, output_width);
         });
         if (!keep) return;
         const size_t value_count = batch.size * output_width;
@@ -798,17 +834,20 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
                 const double predicted = transform.InverseValue(pred_data[i], i % output_width);
                 constexpr double limit = (std::numeric_limits<float>::max)();
                 if (!(std::abs(truth) <= limit && std::abs(predicted) <= limit)) {
-                    skip_table(m, "Per-row results skipped because a value in the original units is not finite "
-                                  "or exceeds the Float32 range");
+                    m.DiscardRegressionRows("Per-row results skipped because a value in the original units is "
+                                            "not finite or exceeds the Float32 range");
+                    keep = false;
                     return;
                 }
                 m.regression_truth.push_back(static_cast<float>(truth));
                 m.regression_predictions.push_back(static_cast<float>(predicted));
             }
         });
+        if (keep) keep_row_ids();
         return;
     }
 
+    keep_row_ids();
     // The per-row table, confusion matrix and curves read the batch's output
     // and labels (the pass's loss and accuracy do not).
     const float* pred_data = predictions.Data<float>();
@@ -852,25 +891,18 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
 
         // Update metrics
         UpdateMetrics([&, pred_class, true_class, confidence, classes](TestingMetrics& m) {
-            // Kept up to kMaxCurveValues (about 80 MB); past that the curves
-            // are skipped rather than the test running out of memory.
-            constexpr size_t kMaxCurveValues = 20'000'000;
-            if (m.curves_note.empty()) {
-                if (m.class_probabilities.size() + classes > kMaxCurveValues) {
-                    m.class_probabilities.clear();
-                    m.curves_note = "ROC / PR skipped: the test set has too many scores to keep";
-                } else {
-                    m.probability_classes = static_cast<int>(classes);
-                    m.class_probabilities.insert(m.class_probabilities.end(), probabilities.begin(),
-                                                 probabilities.end());
-                }
+            if (m.CheckCurveBudget(classes)) {
+                m.probability_classes = static_cast<int>(classes);
+                m.class_probabilities.insert(m.class_probabilities.end(), probabilities.begin(),
+                                             probabilities.end());
             }
             // An index into the kept per-sample lists: int (a sample past
             // INT_MAX is counted but not kept)
             const int64_t sample = m.total_samples;
             if (keep_inputs && sample <= std::numeric_limits<int>::max() &&
                 (pred_class != true_class || sample < TestingMetrics::kKeptFirstSamples) &&
-                m.kept_input_bytes + sample_width * sizeof(float) <= TestingMetrics::kKeptInputBytes) {
+                m.kept_input_bytes <= TestingMetrics::kKeptInputBytes &&
+                sample_width <= (TestingMetrics::kKeptInputBytes - m.kept_input_bytes) / sizeof(float)) {
                 if (!input_data) input_data = batch.data.ReadData<float>();
                 if (input_data) {
                     const float* row = input_data + b * sample_width;
@@ -898,7 +930,7 @@ MetricEvaluation TestExecutor::EvaluateTestRows(IBatcher& rows, int batch_size, 
     if (batch_limit_ > 0) {
         spec.max_rows = std::min(spec.max_rows, static_cast<size_t>(batch_limit_) * static_cast<size_t>(batch_size));
     }
-    const int total = GetMetrics().total_batches;
+    const int total = metrics_.total_batches;
     int batch_num = 0;
     return EvaluateMetricLearning(
         rows,
@@ -928,10 +960,9 @@ void TestExecutor::KeepRowMetrics(const MetricEvaluation& evaluation, TestingMet
 
 void TestExecutor::TestRowMetrics(IBatcher& rows, int batch_size, const TestBatchCallback& batch_cb) {
     const MetricEvaluation evaluation = EvaluateTestRows(rows, batch_size, /*nearest_neighbours=*/false, batch_cb);
-    const bool alone = MeasuresHeldOutClasses(GetMetrics().measure);
     UpdateMetrics([&](TestingMetrics& m) {
         KeepRowMetrics(evaluation, m);
-        if (alone) m.total_samples = static_cast<int64_t>(evaluation.rows);
+        if (MeasuresHeldOutClasses(m.measure)) m.total_samples = static_cast<int64_t>(evaluation.rows);
     });
     spdlog::info("TestExecutor: {}", DescribeMetricEvaluation(evaluation));
 }
@@ -1002,6 +1033,11 @@ void TestExecutor::Stop() {
 TestingMetrics TestExecutor::GetMetrics() const {
     std::lock_guard<std::mutex> lock(metrics_mutex_);
     return metrics_;
+}
+
+TestingMetrics TestExecutor::TakeMetrics() {
+    std::lock_guard<std::mutex> lock(metrics_mutex_);
+    return std::move(metrics_);
 }
 
 void TestExecutor::UpdateMetrics(const std::function<void(TestingMetrics&)>& updater) {

@@ -358,6 +358,8 @@ public:
     const CheckpointSummary& Summary() const { return summary_; }
     // The weights alone (testing, warm start, generation): names, shapes and
     // types must match the model's exactly; on failure the model is unchanged.
+    // Pinned to the descriptor used by LoadModel. Legacy checkpoints have no descriptor.
+    std::string ModelPayloadDigest() const;
     bool LoadModel(IExecutableModel& model, std::string& error) const;
     // Warm start from the same checkpoint that supplied the fitted steps.
     std::optional<CheckpointMetadata> WarmStart(IExecutableModel& model, const std::string& expected_tokenizer_sha256,

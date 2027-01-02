@@ -592,6 +592,8 @@ void TrainingPlotPanel::RenderWindow() {
     // Header: run status, progress and run actions (always visible).
     RenderTrainingStatus();
 
+    if (!preference_run_.layers.empty()) RenderPreferenceWorkspace();
+
     // Generations (TOFIX159 A4): the run's samples, beside the metrics.
     // A run can change while the UI is reading the previous folder.
     if (!generation_folder_.empty() && generation_view_.Folder() == generation_folder_) {
@@ -1092,6 +1094,8 @@ void TrainingPlotPanel::ClearLocked() {
     checkpoint_val_measure_.reset();
     active_checkpoint_loaded_ = false;
     run_dataset_.clear();
+    preference_run_ = {};
+    test_preference_ = false;
     run_train_rows_ = run_validation_rows_ = run_test_rows_ = 0;
     has_test_metrics_ = false;
     epoch_times_.clear();
@@ -1231,6 +1235,7 @@ void TrainingPlotPanel::SetTrainingComplete(
     test_measure_ = metrics.test_measure;
     test_mae_ = metrics.test_mae;
     test_preference_ = metrics.preference_metrics;
+    if (test_preference_ && has_test_metrics_) preference_split_ = 2;
     test_margin_ = metrics.test_margin;
     test_reward_accuracy_ = metrics.test_reward_accuracy;
 }
@@ -1403,6 +1408,8 @@ void TrainingPlotPanel::SetPreparationState(bool is_preparing,
         active_model_provenance_.clear();
         active_checkpoint_loaded_ = false;
         run_dataset_.clear();
+        preference_run_ = {};
+        test_preference_ = false;
         run_train_rows_ = run_validation_rows_ = run_test_rows_ = 0;
         has_test_metrics_ = false;
     } else {
@@ -2231,8 +2238,7 @@ void TrainingPlotPanel::RenderSequenceMetricsSummary() {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::TextUnformatted("Margin");
-            ui::Tooltip("How much more the model prefers the chosen answer than the reference does, summed over "
-                        "the answer's tokens (the mean over the epoch's pairs).");
+            ui::Tooltip(preference::kMarginHelp);
             // A margin is a log-probability difference, not a percent
             const auto margin_cell = [&](bool has_value, double value) {
                 ImGui::TableNextColumn();
@@ -2245,7 +2251,7 @@ void TrainingPlotPanel::RenderSequenceMetricsSummary() {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::TextUnformatted("Reward accuracy");
-            ui::Tooltip("Share of pairs where the model prefers the chosen answer.");
+            ui::Tooltip(preference::kGainHelp);
             value_cell(has_train_reward, train_reward);
             value_cell(has_val_reward, val_reward);
         }

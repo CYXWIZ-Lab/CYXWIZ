@@ -21,6 +21,7 @@ class LanguageModelLoadDialog {
 public:
     // `source` preselects a source (the empty state's buttons).
     void Open(LanguageModelLoadRequest::Source source = LanguageModelLoadRequest::Source::Checkpoint);
+    void OpenCandidate(const std::string& checkpoint);
     // Draws the dialog while it is open. Returns the loaded model once, on
     // the frame its load finishes (the dialog then closes).
     std::shared_ptr<LoadedLanguageModel> Render();
@@ -47,9 +48,12 @@ private:
     void RefreshGraphs();
     void RefreshRuns();
     void Start();
+    void StartRequest(const LanguageModelLoadRequest& request);
     std::string Blocker() const;
 
     bool open_request_ = false;
+    std::string candidate_;
+    std::weak_ptr<const void> candidate_project_;
     LanguageModelLoadRequest::Source source_ = LanguageModelLoadRequest::Source::Checkpoint;
     std::vector<std::filesystem::path> graphs_;  // The project's .cyxgraph files.
     int graph_index_ = -1;

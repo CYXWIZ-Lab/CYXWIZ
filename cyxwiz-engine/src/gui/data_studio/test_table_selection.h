@@ -26,6 +26,14 @@ public:
         return columns_;
     }
 
+    // Leaving the table releases its rows. Keep the column choices, but
+    // ensure that returning to the same mapping asks for a fresh answer.
+    bool ForgetRead() {
+        if (!requested_) return false;
+        requested_.reset();
+        return true;
+    }
+
     // Compare fields directly. Column names may contain any delimiter.
     Action Update() {
         if (!replaced_ && requested_ && requested_->truth == columns_.truth &&

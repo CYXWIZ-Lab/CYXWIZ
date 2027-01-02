@@ -5,6 +5,7 @@
 #include "../core/graph_topology_utils.h"
 #include "../core/pipeline_type_names.h"
 #include "node_editor.h"
+#include "language_graph_panel.h"
 #include "graph_edit_state.h"
 #include "node_editor_task_nodes.h"
 #include "studio_canvas_cards.h"
@@ -330,6 +331,7 @@ void NodeEditor::CancelOwnedBackgroundWork() {
 }
 
 std::string NodeEditor::GetGraphReplacementBlockReason() const {
+    if (cyxwiz::language_graph::panel::Active()) return "Stop the active language run first.";
     return std::string(GraphReplacementBlockReason({
         is_training_.load() || cyxwiz::TrainingManager::Instance().IsTrainingActive() ||
             HasActiveGraphTrainingPreparation(),

@@ -264,6 +264,31 @@ void TestEmbeddingForwardAndGradientParity() {
               "Embedding padding row gradient component 2");
 }
 
+void TestEmbeddingRepeatedIdsAcrossBatches() {
+    cyxwiz::EmbeddingModule embedding(17, 2, 0);
+    const int ids[] = {16, 1, 0, 9, 1, 16, 0, 16};
+    const float rows[] = {1, -2, 3, 4, 5, 6, 7, -8, 9, 10, 11, 12, 13, 14, -15, 16};
+    embedding.Forward(cyxwiz::Tensor({2, 4}, ids, cyxwiz::DataType::Int32));
+    embedding.Backward(cyxwiz::Tensor({2, 4, 2}, rows, cyxwiz::DataType::Float32));
+    const auto gradients = embedding.GetGradients();
+    const auto& weight = gradients.at("weight");
+    CheckShape(weight, {17, 2}, "Repeated embedding gradients");
+    const float* actual = weight.Data<float>();
+    float expected[17][2] = {};
+    for (int token = 0; token < 8; ++token) {
+        if (ids[token] != 0) {
+            expected[ids[token]][0] += rows[2 * token];
+            expected[ids[token]][1] += rows[2 * token + 1];
+        }
+    }
+    for (int id = 0; id < 17; ++id) {
+        for (int col = 0; col < 2; ++col) {
+            CheckNear(actual[2 * id + col], expected[id][col], 1e-6f,
+                      "Embedding sums repeated ids across batches and skips padding");
+        }
+    }
+}
+
 void TestPositionalEncodingParity() {
     cyxwiz::PositionalEncodingModule positional(4, 3);
     cyxwiz::Tensor input = cyxwiz::Tensor::Zeros({1, 2, 4});
@@ -1078,6 +1103,47 @@ void TestMultiHeadAttentionCrossAttentionParity() {
                         "Cross-attention grad_key matches PyTorch");
     check_tensor_values(grad_value, expected_grad_value, 1e-5f,
                         "Cross-attention grad_value matches PyTorch");
+}
+
+void TestRMSNormModuleParity() {
+    // PyTorch 2.10 CPU reference: F.rms_norm(x, (2, 2), weight, eps=1e-5)
+    // and torch.autograd.grad(y, (x, weight), dy). The module flattens
+    // the two normalized axes for gamma and restores the original input shape.
+    const float x[] = {1, -2, 0, 3, -0.5f, 0.25f, 1, -1.5f};
+    const float dy[] = {0.5f, -1, 1, 2, -0.25f, 0, 1.25f, 0.5f};
+    const float gamma[] = {0.75f, -1.5f, 2, 0.5f};
+    const float y_affine[] = {0.400891274f, 1.603565097f, 0, 0.801782548f,
+                              -0.397357464f, -0.397357464f, 2.119239807f, -0.794714928f};
+    const float dx_affine[] = {0.186128139f, 0.830417573f, 1.069043398f, 0.491569191f,
+                               0.131286919f, -0.164982826f, 1.989118457f, 1.254801989f};
+    const float dgamma[] = {0.399713337f, 1.069043398f, 1.324524879f, 2.412415266f};
+    const float y_plain[] = {0.534521699f, -1.069043398f, 0, 1.603565097f,
+                             -0.529809952f, 0.264904976f, 1.059619904f, -1.589429855f};
+    const float dx_plain[] = {-0.057269216f, 0.114538431f, 0.534521699f, 0.095453203f,
+                              -0.171956897f, -0.046474036f, 1.138628721f, 0.808654189f};
+    const cyxwiz::Tensor input({2, 2, 2}, x, cyxwiz::DataType::Float32);
+    const cyxwiz::Tensor upstream({2, 2, 2}, dy, cyxwiz::DataType::Float32);
+    for (bool affine : {false, true}) {
+        cyxwiz::RMSNormModule module({2, 2}, 1e-5f, affine);
+        if (affine)
+            module.SetParameters({{"gamma", cyxwiz::Tensor({4}, gamma, cyxwiz::DataType::Float32)}});
+        const auto output = module.Forward(input);
+        const auto dx = module.Backward(upstream);
+        const std::string label = affine ? "RMSNorm affine" : "RMSNorm plain";
+        CheckShape(output, input.Shape(), label + " output");
+        CheckShape(dx, input.Shape(), label + " input gradient");
+        CheckTensorNear(output, affine ? y_affine : y_plain, 1e-5f, label + " output");
+        CheckTensorNear(dx, affine ? dx_affine : dx_plain, 1e-5f, label + " input gradient");
+        const auto params = module.GetParameters();
+        const auto grads = module.GetGradients();
+        if (affine) {
+            Check(params.size() == 1 && params.count("gamma") == 1, "RMSNorm trainable gamma only");
+            CheckGradientNear(grads, "gamma", dgamma, 1e-5f, label);
+            CheckShape(grads.at("gamma"), {4}, label + " gamma gradient");
+        } else {
+            Check(params.empty() && grads.empty(), "RMSNorm without affine has no weights or gradients");
+        }
+    }
 }
 
 void TestLayerNormParity() {
@@ -3211,10 +3277,12 @@ int main() {
         TestNearRejectsNonfinite();
         TestFullyBlockedAttentionRows();
         TestEmbeddingForwardAndGradientParity();
+        TestEmbeddingRepeatedIdsAcrossBatches();
         TestPositionalEncodingParity();
         TestScaledDotProductAttentionParity();
         TestMultiHeadAttentionForwardParity();
         TestMultiHeadAttentionCrossAttentionParity();
+        TestRMSNormModuleParity();
         TestLayerNormParity();
         TestTransformerEncoderForwardParity();
         TestTransformerEncoderTwoBlockStackBackwardParity();
