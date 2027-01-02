@@ -32,7 +32,8 @@ public:
 
     void Apply() override;
     void Reset() override;
-    ImVec2 GetDefaultSize() const override { return ImVec2(1080, 780); }
+    ImVec2 GetDefaultSize() const override { return ImVec2(1240, 780); }
+    bool ReadsLiveCompile() const override { return true; }
     bool CanApply() const override { return apply_problem_.empty(); }
     const char* ApplyBlockedReason() const override { return apply_problem_.empty() ? nullptr : apply_problem_.c_str(); }
 
@@ -64,6 +65,7 @@ private:
         Row& operator=(const Row&) = delete;
         const cyxwiz::loader_view::Meaning meaning;
         const char* const after;
+        std::string& said;  // the reason of the row above: not written twice
     };
     // `zero`: the word that stands for 0 ("all").
     void Whole(const char* label, const char* key, int min, int max, const char* after, const char* zero = nullptr);
@@ -111,6 +113,7 @@ private:
     std::optional<Match> match_;
     bool match_taken_ = false;
     std::string name_problem_;
+    mutable std::string reason_said_;  // by the row drawn before (Row::said)
     std::vector<std::string> removed_links_;  // by the last Apply
 
     // See a batch: the reader, what it was opened for, and the batch as drawn.

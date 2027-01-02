@@ -42,6 +42,7 @@ public:
     bool IsDialogBusy() const { return active_dialog_ && active_dialog_->IsBusy(); }
     // A node's configuration dialog is open.
     bool HasOpenDialog() const { return active_dialog_ && active_dialog_->IsOpen(); }
+    bool DialogReadsLiveCompile() const { return HasOpenDialog() && active_dialog_->ReadsLiveCompile(); }
     Properties();
     ~Properties();
 

@@ -72,6 +72,9 @@ public:
     // Cancel stays enabled regardless.
     virtual bool IsBusy() const { return false; }
     virtual bool CanApply() const { return true; }
+    // It shows what the graph compiles to: while it is open the graph is
+    // compiled in Data Pipeline mode too.
+    virtual bool ReadsLiveCompile() const { return false; }
     // Why OK and Apply are off (busy, or CanApply false), or nullptr while
     // they are on; shown on hover.
     virtual const char* ApplyBlockedReason() const;

@@ -88,6 +88,8 @@ void DataLoaderDialog::RenderBatch() {
         preview_.Close();
         preview_key_.clear();
         if (!Facts().linked || !Facts().loaded) return say(t.warning, pins_view_.note);
+        if (node_editor_ && node_editor_->GetExecutionMode() == ExecutionMode::DuckDBPipeline && !node_editor_->IsGraphValid())
+            return say(t.warning, "A batch is read as training reads it, so the graph needs a model and a loss first.");
         if (!live || !live->UpToDate()) return say(t.running, "Compiling the graph...");
         std::string first;
         for (const auto& issue : live->Config()->issues)
@@ -194,9 +196,12 @@ void DataLoaderDialog::RenderBatchTable() {
     if (!ImGui::BeginTable("##batch", static_cast<int>(columns) + 1, flags, ImVec2(0.0f, std::max(200.0f, ImGui::GetContentRegionAvail().y - below)))) return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("row", ImGuiTableColumnFlags_WidthFixed, 60.0f);
-    for (size_t c = 0; c < columns; ++c)
+    for (size_t c = 0; c < columns; ++c) {
+        // As wide as its heading at least, in the dialog's first size.
+        const float heading = ImGui::CalcTextSize((view.columns[c].name + "  " + view.columns[c].shape).c_str()).x + 24.0f;
         ImGui::TableSetupColumn(view.columns[c].name.c_str(), ImGuiTableColumnFlags_WidthStretch,
-                                view.columns[c].preview == cyxwiz::TypeOfData::Preview::Sound ? 5.0f : 1.0f);
+                                view.columns[c].preview == cyxwiz::TypeOfData::Preview::Sound ? 5.0f : std::max(1.0f, heading / 130.0f));
+    }
     ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
     ImGui::TableNextColumn();
     ImGui::TextUnformatted("row");

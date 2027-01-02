@@ -112,7 +112,7 @@ void DataLoaderDialog::Reset() {
 // --- Rows -----------------------------------------------------------------
 
 DataLoaderDialog::Row::Row(const DataLoaderDialog& dialog, const char* label, const char* key, const char* words)
-    : meaning(view::MeaningOf(key, dialog.settings_, dialog.Facts())), after(words) {
+    : meaning(view::MeaningOf(key, dialog.settings_, dialog.Facts())), after(words), said(dialog.reason_said_) {
     ImGui::PushID(key);
     ImGui::BeginDisabled(meaning.locked);
     if (*label) Field(label);
@@ -124,13 +124,14 @@ DataLoaderDialog::Row::~Row() {
         ImGui::TextDisabled("%s", after);
     }
     ImGui::EndDisabled();
-    if (!meaning.reason.empty()) {
+    if (!meaning.reason.empty() && meaning.reason != said) {
         ImGui::Indent();
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(ui::CurrentTokens().text_dim, "%s", meaning.reason.c_str());
         ImGui::PopTextWrapPos();
         ImGui::Unindent();
     }
+    said = meaning.reason;
     ImGui::PopID();
 }
 
@@ -390,7 +391,7 @@ void DataLoaderDialog::RenderAdvanced() {
     Field("Waited for data");
     ImGui::TextUnformatted(waited_for_data_.empty() ? "-" : waited_for_data_.c_str());
     ImGui::SameLine();
-    ImGui::TextDisabled("the share of the time the model waited in the last run; from 10 % on, the Training Dashboard says what helps");
+    ImGui::TextDisabled("the share of the time the model waited in the last run; from 10 %% on, the Training Dashboard says what helps");
 }
 
 // --- The window -----------------------------------------------------------
@@ -402,10 +403,11 @@ void DataLoaderDialog::RenderContent() {
         return;
     }
     Follow();
-    if (!ImGui::BeginTabBar("##data_loader_tabs")) return;
+    if (!ImGui::BeginTabBar("##data_loader_tabs", ImGuiTabBarFlags_DrawSelectedOverline)) return;
     const auto tab = [&](const char* label, void (DataLoaderDialog::*render)()) {
         if (!ImGui::BeginTabItem(label)) return;
         ImGui::Spacing();
+        reason_said_.clear();
         (this->*render)();
         ImGui::EndTabItem();
     };

@@ -270,13 +270,13 @@ void DataLoaderDialog::RenderPins() {
         ImGui::TableSetupColumn("use", fixed, 34.0f);
         ImGui::TableSetupColumn("pin", stretch, 1.0f);
         ImGui::TableSetupColumn("type", stretch, 1.2f);
-        ImGui::TableSetupColumn("column", stretch, 1.3f);
+        ImGui::TableSetupColumn("column", stretch, 1.4f);
         ImGui::TableSetupColumn("stored as", fixed, 84.0f);
-        ImGui::TableSetupColumn("in a batch", stretch, 1.0f);
+        ImGui::TableSetupColumn("in a batch", stretch, 2.1f);
         ImGui::TableSetupColumn("shorter rows", stretch, 1.7f);
         ImGui::TableSetupColumn("cut after", fixed, 84.0f);
-        ImGui::TableSetupColumn("wired to", stretch, 1.1f);
-        ImGui::TableSetupColumn("##order", fixed, 56.0f);
+        ImGui::TableSetupColumn("wired to", stretch, 1.9f);
+        ImGui::TableSetupColumn("##order", fixed, 2.0f * (ImGui::CalcTextSize(ICON_FA_CARET_DOWN).x + 2.0f * ImGui::GetStyle().FramePadding.x) + 14.0f);
         ImGui::TableHeadersRow();
         for (const view::PinRow& row : pins_view_.rows) RenderPinRow(row);
         RenderUnusedColumns();

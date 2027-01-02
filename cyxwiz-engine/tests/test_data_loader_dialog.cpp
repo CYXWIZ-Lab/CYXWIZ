@@ -204,7 +204,7 @@ void TestTabs(const Graph& graph) {
         {"Checkpoints", {"Save the best validation checkpoint", "Early stop patience", "Keep resume checkpoints", "Checkpoint every (minutes)",
                          "Checkpoint folder", "Start from", "Every layer starts from random weights"}},
         {"Generation", {"Generate samples while training"}},
-        {"Advanced", {"Worker threads", "Pin memory", "Report every", "a NaN loss stops at the next", "Waited for data"}},
+        {"Advanced", {"Worker threads", "Pin memory", "Report every", "a NaN loss stops at the next", "Waited for data", "from 10 % on"}},
     };
     s.Until([&] { return s.editor.GetLiveCompile()->CleanConfig() != nullptr; });
     for (const auto& [tab, words] : tabs) {
@@ -247,6 +247,31 @@ void TestApply(const Graph& graph) {
     expected["balance_classes"] = "true";
     expected["balance_mode"] = "oversample";
     Check(s.Node()->parameters == expected && Has(s.Node()->description, "balanced=oversample"), "balancing starts with oversampling, as before");
+}
+
+void TestNotReady(const Graph& graph) {
+    std::cout << "What it says when something is missing\n";
+    Graph no_label = graph;
+    for (gui::MLNode& node : no_label.nodes)
+        if (node.type == T::DataInput) node.parameters["label_column"] = "";
+    {
+        Screen s(no_label, no_label.loader);
+        s.Frame();
+        s.Tab("Balance");
+        const std::string reason = "no label column is chosen on the Data Input";
+        const size_t first = s.text.find(reason);
+        Check(first != std::string::npos && s.text.find(reason, first + 1) == std::string::npos,
+              "the settings balancing has in common say once why they do nothing");
+    }
+    Graph no_model = graph;
+    std::erase_if(no_model.nodes, [](const gui::MLNode& node) { return node.type != T::DataInput && node.type != T::DataSplit && node.type != T::DataLoader; });
+    std::erase_if(no_model.links, [&](const gui::NodeLink& link) { return link.from_node == graph.loader || link.to_node == graph.loss || link.from_node == graph.loss; });
+    Screen s(no_model, no_model.loader);
+    s.editor.SetExecutionMode(gui::ExecutionMode::DuckDBPipeline);
+    s.Frame();
+    s.Tab("See a batch");
+    Check(Has(s.text, "the graph needs a model and a loss first") && !Has(s.text, "Compiling"),
+          "a data pipeline without a model is not said to be compiling");
 }
 
 void TestPins(const Graph& graph) {
@@ -568,6 +593,7 @@ int main() {
         const Graph graph = TableGraph();
         TestTabs(graph);
         TestApply(graph);
+        TestNotReady(graph);
         TestPins(graph);
         TestPinsOfOtherData(graph);
         TestPinsInASubgraph(graph);

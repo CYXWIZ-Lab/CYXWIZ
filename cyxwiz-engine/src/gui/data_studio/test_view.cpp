@@ -268,7 +268,7 @@ void TestView::Render() {
     const bool classification = view_.classification;
     const bool curves = classification && !m->metric_learning_mode && m->roc && m->roc->success && m->pr && m->pr->success;
     const float footer_h = ui::ButtonHeight(ui::ButtonSize::Regular) + ImGui::GetStyle().ItemSpacing.y * 2.0f;
-    if (ImGui::BeginTabBar("##test_sections", ImGuiTabBarFlags_FittingPolicyScroll)) {
+    if (ImGui::BeginTabBar("##test_sections", ImGuiTabBarFlags_FittingPolicyScroll | ImGuiTabBarFlags_DrawSelectedOverline)) {
         const auto section = [&](const char* label, const auto& body, ImGuiTabItemFlags flags = 0) {
             if (!ImGui::BeginTabItem(label, nullptr, flags)) return;
             // Fills the job above the buttons; in a short dock it keeps a

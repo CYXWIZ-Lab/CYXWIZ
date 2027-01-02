@@ -922,7 +922,8 @@ void DataInputColumnsPage::Render() {
     const float header = ImGui::GetTextLineHeightWithSpacing();
     const float room = ImGui::GetContentRegionAvail().y - header - below_ - ImGui::GetStyle().ItemSpacing.y;
     const float all = static_cast<float>(std::max<size_t>(1, shown_.size())) * row;
-    RenderRows(std::min(all, std::max(room, 3.0f * row)));
+    // A short list is shown whole: the page scrolls, not a second bar in it.
+    RenderRows(std::min(all, std::max(room, 6.0f * row)));
     const float under = ImGui::GetCursorPosY();
     RenderPicker();
     if (!view_.parts.empty()) {

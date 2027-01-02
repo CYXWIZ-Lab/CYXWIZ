@@ -214,7 +214,8 @@ A graph with a Sound pin trains on this computer. See
 The rows come from the code a run reads them with, in the order of its first
 epoch, and with the settings on the screen, also before **Apply**. The graph
 has to compile and its data has to be loaded; the tab says which of the two is
-missing. The first look can take as long as preparing the data for a run.
+missing. It works in Data Pipeline mode too, for a graph with a model and a
+loss. The first look can take as long as preparing the data for a run.
 
 - The first 8 rows of the batch are shown, a column for each pin, with the
   pin's shape. A text is shown as text, a picture as a picture, and a sound can

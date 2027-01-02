@@ -631,7 +631,7 @@ const char* SplitDescription(int type) {
 void TokenizerDialog::RenderContent() {
     if (!columns_from_input_checked_) TakeColumnsFromInput();
     // Tabs named by what is decided (board 4): Words, Vocabulary, Length, Try it.
-    if (ImGui::BeginTabBar("TextPreprocessingTabs")) {
+    if (ImGui::BeginTabBar("TextPreprocessingTabs", ImGuiTabBarFlags_DrawSelectedOverline)) {
         if (IsTokenizerNode() && ImGui::BeginTabItem("Words")) {
             RenderWordsTab();
             ImGui::EndTabItem();
