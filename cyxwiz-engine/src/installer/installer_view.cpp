@@ -152,7 +152,6 @@ void EnterCustomSelection(InstallerViewState &state,
 // (held) fades as a whole, its mark in its own colour: it is selected, and
 // another box decides it.
 bool CardCheckbox(bool *value, bool enabled, bool held = false) {
-  constexpr float kHeldAlpha = 0.55f;
   const auto &t = cyxwiz::ui::CurrentTokens();
   ImVec4 fill, hover, active;
   cyxwiz::ui::ButtonFills(ImGui::GetStyleColorVec4(ImGuiCol_ChildBg), &fill,
@@ -163,7 +162,8 @@ bool CardCheckbox(bool *value, bool enabled, bool held = false) {
   const bool muted = !enabled && !held;
   if (muted)
     ImGui::PushStyleColor(ImGuiCol_CheckMark, t.text_dim);
-  ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, held ? kHeldAlpha : 1.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha,
+                      held ? ImGui::GetStyle().DisabledAlpha : 1.0f);
   ImGui::BeginDisabled(!enabled);
   const bool changed = ImGui::Checkbox("##selected", value);
   ImGui::EndDisabled();
