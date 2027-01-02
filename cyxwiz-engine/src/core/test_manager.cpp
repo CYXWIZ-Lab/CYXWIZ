@@ -4,29 +4,22 @@
 
 namespace cyxwiz {
 
+// Tracking tasks may outlive a run, including during shutdown. They own
+// neither the manager nor its full result, only this small progress record.
+struct TestManager::RunProgress {
+    std::mutex mutex;
+    int current_batch = 0;
+    int total_batches = 0;
+    float accuracy = 0.0f;
+    bool finished = false;
+    std::string failure;
+};
+
 namespace {
 
-std::string TestingTaskMetricSummary(const TestingMetrics& metrics) {
-    const std::string measured =
-        metrics.measure ? " - " + metrics.measure->name + ": " + MeasureTestWords(*metrics.measure, metrics.test_measure)
-                        : std::string();
-    if (MeasuredInsteadOfAccuracy(metrics.measure)) return measured;
-    if (metrics.regression_mode) {
-        return " - MAE: " + std::to_string(metrics.test_mae) +
-               " - RMSE: " + std::to_string(metrics.test_rmse) + measured;
-    }
-    return " - Acc: " +
-           std::to_string(static_cast<int>(metrics.test_accuracy * 100)) +
-           "%" + measured;
-}
-
-void FinishTestingTrackingTask(LambdaTask& task) {
-    const auto final_metrics = TestManager::Instance().GetCurrentMetrics();
-    if (!final_metrics.is_complete &&
-        final_metrics.status_message.rfind("Testing failed", 0) == 0) {
-        throw std::runtime_error(final_metrics.status_message);
-    }
-    task.MarkCompleted();
+std::string TestingTaskMetricSummary(float accuracy) {
+    if (!(accuracy >= 0.0f && accuracy <= 1.0f)) return {};
+    return " - Acc: " + std::to_string(static_cast<int>(accuracy * 100)) + "%";
 }
 
 } // namespace
@@ -47,8 +40,23 @@ void TestManager::WaitForTestingStop() {
 }
 
 TestingMetrics TestManager::GetCurrentMetrics() const {
-    std::lock_guard<std::mutex> lock(metrics_mutex_);
-    return cached_metrics_;
+    std::shared_ptr<const TestingMetrics> completed;
+    {
+        std::lock_guard<std::mutex> lock(metrics_mutex_);
+        if (!completed_) {
+            TestingMetrics metrics;
+            if (progress_) {
+                std::lock_guard<std::mutex> progress_lock(progress_->mutex);
+                metrics.current_batch = progress_->current_batch;
+                metrics.total_batches = progress_->total_batches;
+                metrics.test_accuracy = progress_->accuracy;
+                metrics.is_testing = true;
+            }
+            return metrics;
+        }
+        completed = completed_;
+    }
+    return *completed;
 }
 
 bool TestManager::StartTesting(
@@ -82,6 +90,15 @@ bool TestManager::StartTesting(
     }
     if (trained) executor->SetTrainedRun(std::move(*trained));
 
+    // A previous tracker may still be asleep when the next test begins.
+    // Each task follows its own run and never copies the completed rows.
+    auto progress = std::make_shared<RunProgress>();
+    {
+        std::lock_guard<std::mutex> metrics_lock(metrics_mutex_);
+        progress_ = progress;
+        completed_.reset();
+    }
+
     // Set state
     is_testing_.store(true);
     stop_requested_.store(false);
@@ -90,23 +107,26 @@ bool TestManager::StartTesting(
     std::string task_name = "Testing Model";
     current_task_id_.store(AsyncTaskManager::Instance().RunAsync(
         task_name,
-        [](LambdaTask& task) {
-            // This task just tracks the testing - actual work is in testing thread
+        [progress](LambdaTask& task) {
             while (!task.ShouldStop()) {
-                auto& mgr = TestManager::Instance();
-                if (!mgr.IsTestingActive()) {
-                    break;
+                int batch, total;
+                float accuracy;
+                {
+                    std::lock_guard<std::mutex> lock(progress->mutex);
+                    if (progress->finished) {
+                        if (!progress->failure.empty()) throw std::runtime_error(progress->failure);
+                        break;
+                    }
+                    batch = progress->current_batch;
+                    total = progress->total_batches;
+                    accuracy = progress->accuracy;
                 }
-                auto metrics = mgr.GetCurrentMetrics();
-                float progress = metrics.total_batches > 0 ?
-                    static_cast<float>(metrics.current_batch) / metrics.total_batches : 0.0f;
-                task.ReportProgress(progress,
-                    "Batch " + std::to_string(metrics.current_batch) + "/" +
-                    std::to_string(metrics.total_batches) +
-                    TestingTaskMetricSummary(metrics));
+                task.ReportProgress(total > 0 ? static_cast<float>(batch) / total : 0.0f,
+                    "Batch " + std::to_string(batch) + "/" + std::to_string(total) +
+                    TestingTaskMetricSummary(accuracy));
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
-            FinishTestingTrackingTask(task);
+            task.MarkCompleted();
         },
         nullptr,  // progress callback
         nullptr   // completion callback
@@ -171,14 +191,7 @@ void TestManager::TestingThreadFunc(
         current_executor_ = std::move(executor);
     }
 
-    // Initialize cached metrics
-    {
-        std::lock_guard<std::mutex> lock(metrics_mutex_);
-        cached_metrics_ = TestingMetrics();
-        cached_metrics_.is_testing = true;
-    }
-
-    TestingMetrics final_metrics;
+    TestingMetrics result;
 
     // Check if stop was requested before testing started
     if (stop_requested_.load()) {
@@ -193,12 +206,12 @@ void TestManager::TestingThreadFunc(
 
         if (exec) {
             // Set up batch callback for progress updates
-            auto batch_callback = [this](int batch, int total, float accuracy) {
+            auto batch_callback = [this, progress = progress_](int batch, int total, float accuracy) {
                 {
-                    std::lock_guard<std::mutex> lock(metrics_mutex_);
-                    cached_metrics_.current_batch = batch;
-                    cached_metrics_.total_batches = total;
-                    cached_metrics_.test_accuracy = accuracy;
+                    std::lock_guard<std::mutex> lock(progress->mutex);
+                    progress->current_batch = batch;
+                    progress->total_batches = total;
+                    progress->accuracy = accuracy;
                 }
 
                 if (on_progress_) {
@@ -206,42 +219,42 @@ void TestManager::TestingThreadFunc(
                 }
             };
 
+            std::string failure;
             try {
-                exec->Test(
-                    batch_size,
-                    batch_callback,
-                    [&final_metrics](const TestingMetrics& metrics) {
-                        final_metrics = metrics;
-                    }
-                );
+                exec->Test(batch_size, batch_callback);
             } catch (const std::exception& ex) {
                 spdlog::error("TestManager: Testing failed: {}", ex.what());
-                final_metrics = exec->GetMetrics();
-                final_metrics.is_testing = false;
-                final_metrics.is_complete = false;
-                final_metrics.status_message =
-                    std::string("Testing failed: ") + ex.what();
+                failure = std::string("Testing failed: ") + ex.what();
             } catch (...) {
                 spdlog::error("TestManager: Testing failed with unknown error");
-                final_metrics = exec->GetMetrics();
-                final_metrics.is_testing = false;
-                final_metrics.is_complete = false;
-                final_metrics.status_message =
-                    "Testing failed with unknown error";
+                failure = "Testing failed with unknown error";
+            }
+            // No completion callback can still be borrowing this executor.
+            result = exec->TakeMetrics();
+            if (!failure.empty()) {
+                result.is_complete = false;
+                result.status_message = std::move(failure);
             }
         }
     }
 
-    // Get final metrics
+    if (stop_requested_.load() && (result.is_complete || result.status_message.empty())) {
+        result.is_complete = false;
+        result.status_message = "Testing stopped";
+    }
+    result.is_testing = false;
+    const auto snapshot = std::make_shared<const TestingMetrics>(std::move(result));
+    const auto& final_metrics = *snapshot;
+    const bool success = final_metrics.is_complete;
     {
         std::lock_guard<std::mutex> lock(metrics_mutex_);
-        cached_metrics_ = final_metrics;
-        cached_metrics_.is_testing = false;
-        cached_metrics_.is_complete =
-            final_metrics.is_complete && !stop_requested_.load();
+        completed_ = snapshot;
+        std::lock_guard<std::mutex> progress_lock(progress_->mutex);
+        progress_->finished = true;
+        if (!success && final_metrics.status_message.rfind("Testing failed", 0) == 0)
+            progress_->failure = final_metrics.status_message;
     }
 
-    const bool success = !stop_requested_.load() && final_metrics.is_complete;
     TestingEndCallback end_callback;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -275,11 +288,14 @@ void TestManager::TestingThreadFunc(
     // No worker cleanup may acquire mutex_ after publishing inactive.
     is_testing_.store(false);
     AsyncTaskManager::Instance().PostToMainThread(
-        [this, success, final_metrics = std::move(final_metrics),
+        [this, success, snapshot,
          end_callback = std::move(end_callback), on_complete = std::move(on_complete)] {
-            if (success) { last_results_ = final_metrics; has_results_ = true; }
-            if (end_callback) end_callback(success, final_metrics);
-            if (on_complete && success) on_complete(final_metrics);
+            if (success) {
+                last_results_ = snapshot;
+                ++last_results_serial_;
+            }
+            if (end_callback) end_callback(success, *snapshot);
+            if (on_complete && success) on_complete(*snapshot);
         });
 
 }

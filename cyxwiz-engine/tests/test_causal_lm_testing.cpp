@@ -412,13 +412,17 @@ int main(int argc, char** argv) {
         const auto ui=std::this_thread::get_id();int callbacks=0;
         manager.SetOnTestingEnd([&](bool ok,const cyxwiz::TestingMetrics& metrics) {
             Check(std::this_thread::get_id()==ui,"manager end callback must be on UI thread");
+            Check(&metrics == manager.GetLastResultsSnapshot().get(), "end callback shares the published result");
             Check(ok&&metrics.causal_lm_mode,"manager causal result");++callbacks;
         });
         for(int run=0;run<12;++run) {
+            const auto serial = manager.LastResultsSerial();
+            auto previous = manager.GetLastResultsSnapshot();
             Check(manager.StartTesting(config,cyxwiz::ArrowTestRole(dataset,"target_ids",
                 cyxwiz::TestDatasetScope::ConfiguredTestSplit),1,std::make_shared<cyxwiz::SequentialExecutableModel>(model),
                 [&](const cyxwiz::TestingMetrics& metrics) {
                     Check(std::this_thread::get_id()==ui,"manager completion must be on UI thread");
+                    Check(&metrics == &manager.GetLastResults(), "completion borrows the same result");
                     Check(std::abs(metrics.test_accuracy-1.0/3)<1e-6,"manager parity");
                     ++callbacks;
                 }),"repeated test must start");
@@ -426,6 +430,14 @@ int main(int argc, char** argv) {
             while(manager.IsTestingActive()||callbacks<(run+1)*2) {
                 Check(std::chrono::steady_clock::now()<deadline,"manager completion timeout/deadlock");
                 tasks.ProcessCompletedCallbacks();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            Check(manager.LastResultsSerial() == serial + 1, "each successful test publishes once");
+            if (previous) {
+                Check(previous.get() != &manager.GetLastResults() && previous->is_complete &&
+                      std::abs(previous->test_accuracy - 1.0 / 3) < 1e-6, "older snapshot survives its reader");
+                std::weak_ptr<const cyxwiz::TestingMetrics> old = previous;
+                previous.reset();
+                Check(old.expired(), "queued progress tracking does not retain an older full result");
             }
         }
         manager.SetOnTestingEnd(nullptr);manager.WaitForTestingStop();

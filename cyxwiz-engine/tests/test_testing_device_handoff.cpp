@@ -164,6 +164,30 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         manager.WaitForTestingStop();
+        const auto success = manager.GetLastResultsSnapshot();
+        const auto serial = manager.LastResultsSerial();
+        Check(success && success->is_complete && success.get() == &manager.GetLastResults(),
+              "successful result has a single published owner");
+        Check(manager.GetCurrentMetrics().total_target_values == expected.total_target_values,
+              "explicit metrics read still returns the complete test");
+
+        // Reject a later run before scoring. Its failure must reach the UI
+        // without replacing the last successful test or its generation.
+        bool failed = false;
+        manager.SetOnTestingEnd([&](bool ok, const cyxwiz::TestingMetrics& metrics) {
+            Check(!ok && !metrics.is_complete && !metrics.is_testing && &metrics != success.get() &&
+                      metrics.status_message.find("No fallback was attempted") != std::string::npos,
+                  "failed run published its own terminal status");
+            failed = true;
+        });
+        Check(manager.StartTesting(config, cyxwiz::ArrowTestRole(dataset, "",
+            cyxwiz::TestDatasetScope::EntireProvidedDataset), 2, std::make_shared<cyxwiz::SequentialExecutableModel>(model),
+            nullptr, cyxwiz::ProcessDeviceSelection{owner, 1000000}), "manager failure admission");
+        manager.WaitForTestingStop();
+        tasks.ProcessCompletedCallbacks();
+        manager.SetOnTestingEnd(nullptr);
+        Check(failed && manager.GetLastResultsSnapshot() == success && manager.LastResultsSerial() == serial &&
+                  !manager.GetCurrentMetrics().is_complete, "the last success survives a failed run");
         tasks.Shutdown();
         tasks.ProcessCompletedCallbacks();
         Check(cyxwiz::Device::GetProcessDevice()->type == worker, "manager preserves process selection");

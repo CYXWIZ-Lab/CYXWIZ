@@ -1,0 +1,33 @@
+#pragma once
+
+#include "test_executor.h"
+
+#include <limits>
+
+namespace cyxwiz::test_report {
+
+// Kept values are paired [sample, target] arrays. Empty arrays are normal
+// when the test retained aggregate metrics only.
+struct RegressionRows {
+    size_t width = 0;
+    size_t count = 0;
+    const char* problem = nullptr;
+
+    // ImGuiListClipper reserves INT_MAX for an unknown number of rows.
+    bool FitsView() const { return count < static_cast<size_t>((std::numeric_limits<int>::max)()); }
+};
+
+inline RegressionRows KeptRegressionRows(const TestingMetrics& m) {
+    if (!m.regression_mode || (m.regression_truth.empty() && m.regression_predictions.empty())) return {};
+    if (m.regression_width <= 0 || m.regression_truth.size() != m.regression_predictions.size() ||
+        m.regression_truth.size() % static_cast<size_t>(m.regression_width) != 0)
+        return {0, 0, "Regression requires a complete true and predicted value for every target in each row."};
+    const size_t width = static_cast<size_t>(m.regression_width);
+    return {width, m.regression_truth.size() / width};
+}
+
+// Return bias across finite pairs and the requested prefix of the panel's
+// mean absolute error ranking. A row with no finite pair comes last.
+double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t limit, std::vector<int>& order);
+
+}  // namespace cyxwiz::test_report

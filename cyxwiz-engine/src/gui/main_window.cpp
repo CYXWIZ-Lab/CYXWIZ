@@ -1736,7 +1736,8 @@ MainWindow::MainWindow()
             }
         }
         if (data_studio_panel_) {
-            data_studio_panel_->GetTestView()->SetResults(metrics);
+            data_studio_panel_->GetTestView()->SetResults(
+                metrics, success ? cyxwiz::TestManager::Instance().GetLastResultsSnapshot() : nullptr);
             data_studio_panel_->ShowResults(cyxwiz::ResultsView::View::Test);
         }
         if (!success) {

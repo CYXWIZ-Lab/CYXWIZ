@@ -2,6 +2,7 @@
 
 #include "compiled_node_presentation.h"
 #include "roc_threshold_points.h"
+#include "test_regression_rows.h"
 
 #include <algorithm>
 #include <cctype>
@@ -17,7 +18,10 @@ namespace {
 
 std::string Fixed(double value, int decimals) {
     char text[64];
-    std::snprintf(text, sizeof(text), "%.*f", decimals, value);
+    const int written = std::snprintf(text, sizeof(text), "%.*f", decimals, value);
+    // A finite R-squared can have more integer digits than the whole buffer.
+    if (written < 0 || static_cast<size_t>(written) >= sizeof(text))
+        std::snprintf(text, sizeof(text), "%.*e", decimals, value);
     return text;
 }
 
@@ -64,6 +68,7 @@ Comparison CompareRuns(const TestingMetrics& a, const TestingMetrics& b) {
         const char* name;
         double previous, latest;
         bool percent, lower_is_better, show;
+        bool sample_count = false;
     };
     const bool measured_only = MeasuredInsteadOfAccuracy(b.measure);
     const bool classification = !b.regression_mode && !b.causal_lm_mode && !measured_only;
@@ -77,7 +82,7 @@ Comparison CompareRuns(const TestingMetrics& a, const TestingMetrics& b) {
         {"Weighted F1", a.weighted_f1, b.weighted_f1, true, false, classification},
         {"MAE", a.test_mae, b.test_mae, false, true, b.regression_mode},
         {"RMSE", a.test_rmse, b.test_rmse, false, true, b.regression_mode},
-        {"Samples", static_cast<double>(a.total_samples), static_cast<double>(b.total_samples), false, false, true},
+        {"Samples", 0, 0, false, false, true, true},
         {"Time (s)", a.total_time_seconds, b.total_time_seconds, false, true, true},
     };
     // The model's own measure, when both tests have it: after the loss.
@@ -103,9 +108,21 @@ Comparison CompareRuns(const TestingMetrics& a, const TestingMetrics& b) {
         }
         ComparisonRow out;
         out.metric = r.name;
+        if (r.sample_count) {
+            // Counts above 2^53 lose units in double. Even INT64_MAX would
+            // round up to an unrepresentable signed integer on conversion back.
+            out.previous = Count(a.total_samples);
+            out.latest = Count(b.total_samples);
+            const bool down = b.total_samples < a.total_samples;
+            const auto previous = static_cast<uint64_t>(a.total_samples);
+            const auto latest = static_cast<uint64_t>(b.total_samples);
+            out.change = (down ? "-" : "+") + std::to_string(down ? previous - latest : latest - previous);
+            if (a.total_samples != b.total_samples) out.change_tone = down ? Tone::Warning : Tone::Ok;
+            v.rows.push_back(std::move(out));
+            continue;
+        }
         const double scale = r.percent ? 100.0 : 1.0;
         const auto format = [&](double x) {
-            if (std::string(r.name) == "Samples") return Count(static_cast<long long>(x));
             return r.percent ? Fixed(x * scale, 2) + "%" : Fixed(x, 4);
         };
         out.previous = format(r.previous);
@@ -127,6 +144,59 @@ Comparison CompareRuns(const TestingMetrics& a, const TestingMetrics& b) {
 
 bool IsFailedRun(const TestingMetrics& m) {
     return !m.is_complete && !m.status_message.empty();
+}
+
+double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t limit, std::vector<int>& order) {
+    order.clear();
+    if (!rows.count || !rows.FitsView()) return NAN;
+    limit = std::min(limit, rows.count);
+    // The panel needs every row. The evaluation node usually needs only
+    // twenty, so keep its worst k rows in a heap instead of sorting the run.
+    struct Entry { double error; int index; };
+    const auto worse = [](Entry a, Entry b) {
+        return a.error != b.error ? a.error > b.error : a.index < b.index;
+    };
+    std::vector<Entry> heap;
+    std::vector<double> errors;
+    if (limit == rows.count) errors.reserve(rows.count);
+    else heap.reserve(limit);
+    double bias = 0.0;
+    size_t measured = 0;
+    for (size_t row = 0; row < rows.count; ++row) {
+        double absolute = 0.0;
+        size_t count = 0;
+        for (size_t target = 0; target < rows.width; ++target) {
+            const size_t i = row * rows.width + target;
+            const double e = static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
+            if (!std::isfinite(e)) continue;
+            bias += e;
+            absolute += std::abs(e);
+            ++count;
+        }
+        measured += count;
+        const Entry item{count ? absolute / static_cast<double>(count) : -1.0, static_cast<int>(row)};
+        if (limit == rows.count) {
+            errors.push_back(item.error);
+        } else if (limit && (heap.size() < limit || worse(item, heap.front()))) {
+            if (heap.size() == limit) {
+                std::pop_heap(heap.begin(), heap.end(), worse);
+                heap.pop_back();
+            }
+            heap.push_back(item);
+            std::push_heap(heap.begin(), heap.end(), worse);
+        }
+    }
+    order.reserve(limit);
+    if (limit == rows.count) {
+        for (size_t i = 0; i < limit; ++i) order.push_back(static_cast<int>(i));
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            return worse({errors[static_cast<size_t>(a)], a}, {errors[static_cast<size_t>(b)], b});
+        });
+    } else {
+        std::sort_heap(heap.begin(), heap.end(), worse);
+        for (const auto& item : heap) order.push_back(item.index);
+    }
+    return measured ? bias / static_cast<double>(measured) : NAN;
 }
 
 std::string ClassName(const TestingMetrics& m, int index) {
@@ -333,41 +403,13 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
 
     // A regression's kept rows: the bias (mean of predicted - true over every
     // target value) and the rows by their mean |error|, largest first.
-    if (m.regression_mode && m.regression_width > 0 && !m.regression_truth.empty() &&
-        m.regression_truth.size() == m.regression_predictions.size() &&
-        m.regression_truth.size() % static_cast<size_t>(m.regression_width) == 0 &&
-        m.regression_truth.size() / static_cast<size_t>(m.regression_width) <=
-            static_cast<size_t>((std::numeric_limits<int>::max)())) {
-        const size_t width = static_cast<size_t>(m.regression_width);
-        const size_t rows = m.regression_truth.size() / width;
-        // Keep rows with no measured targets last. NaN in the sort
-        // comparison would also break the ordering of measured rows.
-        std::vector<double> row_error(rows, -1.0);
-        double bias = 0.0;
-        size_t measured = 0;
-        for (size_t row = 0; row < rows; ++row) {
-            double absolute = 0.0;
-            size_t count = 0;
-            for (size_t target = 0; target < width; ++target) {
-                const size_t i = row * width + target;
-                const double e = static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
-                if (!std::isfinite(e)) continue;
-                bias += e;
-                absolute += std::abs(e);
-                ++count;
-            }
-            if (count) row_error[row] = absolute / static_cast<double>(count);
-            measured += count;
-        }
-        if (measured) {
-            bias /= static_cast<double>(measured);
+    if (m.regression_mode) {
+        const auto rows = KeptRegressionRows(m);
+        const double bias = RankRegressionRows(m, rows, rows.count, v.largest_errors);
+        if (std::isfinite(bias)) {
             v.facts.emplace_back("Bias", (bias >= 0.0 ? "+" : "") + Fixed(bias, 4) +
                                              (bias > 0.0 ? " (predicts high)" : bias < 0.0 ? " (predicts low)" : ""));
         }
-        v.largest_errors.resize(rows);
-        for (size_t i = 0; i < rows; ++i) v.largest_errors[i] = static_cast<int>(i);
-        std::stable_sort(v.largest_errors.begin(), v.largest_errors.end(),
-                         [&row_error](int a, int b) { return row_error[static_cast<size_t>(a)] > row_error[static_cast<size_t>(b)]; });
     }
 
     if (previous) {

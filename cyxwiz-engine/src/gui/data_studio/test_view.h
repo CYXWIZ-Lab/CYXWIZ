@@ -55,7 +55,8 @@ public:
     ~TestView();
     // A finished test (any thread). A failed run shows its message and keeps
     // the last successful results; it never becomes the run compared against.
-    void SetResults(const TestingMetrics& results);
+    // A matching manager snapshot keeps the row buffers alive without copying them.
+    void SetResults(const TestingMetrics& results, std::shared_ptr<const TestingMetrics> snapshot = {});
     bool HasResults() const;
     // The latest successful test's main score: accuracy, MAE (regression)
     // or the C-index (time to event), with its kind.
@@ -136,8 +137,7 @@ private:
     void ResetExportIds();
 
     mutable std::mutex mutex_;  // results_ / comparison_ / failure_ (SetResults may come from another thread)
-    TestingMetrics results_;
-    bool has_results_ = false;
+    std::shared_ptr<const TestingMetrics> results_;
     test_report::Comparison comparison_;
     std::string failure_;      // the latest run failed: why
     bool dirty_ = true;

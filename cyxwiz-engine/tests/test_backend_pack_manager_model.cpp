@@ -309,6 +309,22 @@ void TestActionPolicy() {
                                            context, &installed)
              .enabled,
         "Maintenance must reject a process running a stale runtime identity");
+
+  auto upgraded =
+      Pack("opencl-v2", cyxwiz::BackendPackCatalogSupport::Supported, true);
+  upgraded.installed_pack_id = upgraded.pack_id;
+  const auto verify = [&] {
+    return cyxwiz::EvaluateBackendPackAction(cyxwiz::BackendPackAction::Verify,
+                                             context, &upgraded);
+  };
+  const auto pending = verify();
+  Check(!pending.enabled && pending.reason.find("Restart") != std::string::npos,
+        "Verifying a pending upgrade would probe the previous runtime");
+  context.maintenance_identity_matches = true;
+  Check(verify().enabled, "The upgraded pack can be verified after restart");
+  context.packaged_runtime = false;
+  context.maintenance_identity_matches = false;
+  Check(verify().enabled, "Source builds can verify without a packaged runtime");
 }
 
 void TestInstallerPlan() {
