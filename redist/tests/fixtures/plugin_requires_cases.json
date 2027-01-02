@@ -6,19 +6,23 @@
     {"why": "two plugins, sorted", "requires": ["com.example.robot-worlds", "org.example.fluid-lab"], "accepted": true},
     {"why": "sorted by bytes: '-', '.', digits, '_', letters", "requires": ["a-b", "a.b", "a0", "a_b", "ab"], "accepted": true},
     {"why": "an id that starts with the pack's own", "requires": ["com.example.world-editor-pro"], "accepted": true},
+    {"why": "128 characters, the longest id", "requires": ["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"], "accepted": true},
     {"why": "an empty list: a pack that needs nothing leaves the field out", "requires": [], "accepted": false},
     {"why": "not sorted", "requires": ["org.example.fluid-lab", "com.example.robot-worlds"], "accepted": false},
     {"why": "the same plugin twice", "requires": ["com.example.robot-worlds", "com.example.robot-worlds"], "accepted": false},
     {"why": "the pack's own plugin", "requires": ["com.example.robot-worlds", "com.example.world-editor"], "accepted": false},
     {"why": "capital letters", "requires": ["com.example.Robot-Worlds"], "accepted": false},
+    {"why": "a letter outside ASCII, whose UTF-8 bytes are all lower-case letters in Windows-1252", "requires": ["com.example.\u30da"], "accepted": false},
     {"why": "a space", "requires": ["com.example.robot worlds"], "accepted": false},
     {"why": "an empty id", "requires": [""], "accepted": false},
     {"why": "a leading dot", "requires": [".example"], "accepted": false},
     {"why": "a path", "requires": ["../robot-worlds"], "accepted": false},
     {"why": "129 characters", "requires": ["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"], "accepted": false},
+    {"why": "a list in the list", "requires": [["com.example.robot-worlds"]], "accepted": false},
     {"why": "a number in the list", "requires": [7], "accepted": false},
     {"why": "an object with a version, as plugin.json writes it", "requires": [{"id": "com.example.robot-worlds", "version": ">=1.0.0"}], "accepted": false},
     {"why": "a string, not a list", "requires": "com.example.robot-worlds", "accepted": false},
+    {"why": "true", "requires": true, "accepted": false},
     {"why": "null", "requires": null, "accepted": false}
   ]
 }

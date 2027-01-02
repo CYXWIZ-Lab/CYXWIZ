@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <clocale>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -788,6 +789,14 @@ int main() {
         // One manifest object for every case: what one pack needs never stays
         // behind for the next.
         VerifiedBackendPackManifest verified;
+        // What is a letter does not depend on the C locale of the process:
+        // judged where the bytes of other alphabets are letters too, where the
+        // system has such a locale.
+#if defined(_WIN32)
+        std::setlocale(LC_CTYPE, ".1252");
+#else
+        std::setlocale(LC_CTYPE, "en_US.ISO-8859-1");
+#endif
         for (const auto& item : document["cases"]) {
             auto body = PluginBody(pack_key);
             body["plugin_id"] = document["plugin_id"];
@@ -801,6 +810,12 @@ int main() {
                         "accepted plugin requirements were not kept as signed"))
                 return 1;
         }
+        std::setlocale(LC_CTYPE, "C");
+        auto needing = PluginBody(pack_key);
+        needing["plugin_requires"] = Json::array({"com.example.robot-worlds"});
+        if (!Expect(verify(needing, verified) && verified.plugin_requires.size() == 1,
+                    "a pack that needs one add-on was refused or lost it"))
+            return 1;
         if (!Expect(verify(PluginBody(pack_key), verified) && verified.plugin_requires.empty(),
                     "a pack made before the field, or needing no add-on, was given requirements"))
             return 1;
@@ -874,6 +889,22 @@ int main() {
                                                     BackendPackManifestKind::PluginPack),
                     "a Python-signed manifest with a changed name was accepted"))
             return 1;
+        // The add-ons it needs are signed too: with another one, one less, or
+        // without the field the signature does not hold
+        for (const auto& requires_now : {Json::array({"com.example.robot-worlds", "org.example.other"}),
+                                         Json::array({"com.example.robot-worlds"}), Json(nullptr)}) {
+            altered = document;
+            if (requires_now.is_null()) altered["signed"].erase("plugin_requires");
+            else altered["signed"]["plugin_requires"] = requires_now;
+            entry.manifest_sha256 = Sha256(WriteJson(altered_path, altered));
+            error.clear();
+            if (!Expect(!python_verifier.VerifyManifest(altered_path, entry, python_manifest, error,
+                                                        BackendPackManifestKind::PluginPack) &&
+                            error.find("signature") != std::string::npos,
+                        ("a Python-signed manifest with changed requirements was accepted, or refused for "
+                         "another reason: " + error).c_str()))
+                return 1;
+        }
     }
 
     std::cout << "backend pack metadata verifier contract tests passed\n";

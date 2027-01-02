@@ -7,7 +7,6 @@
 #include <openssl/evp.h>
 
 #include <algorithm>
-#include <cctype>
 #include <fstream>
 #include <limits>
 #include <memory>
@@ -21,24 +20,29 @@ namespace {
 
 using Json = nlohmann::json;
 
+// ASCII only: <cctype> answers for the C locale of the process, in which the
+// bytes of other letters can count as letters too.
+bool IsDigit(char c) { return c >= '0' && c <= '9'; }
+bool IsLowerOrDigit(char c) { return (c >= 'a' && c <= 'z') || IsDigit(c); }
+bool IsLetterOrDigit(char c) {
+    return IsLowerOrDigit(c) || (c >= 'A' && c <= 'Z');
+}
+
 bool IsIdentifier(const std::string& value) {
-    if (value.empty() || value.size() > 128 ||
-        !std::isalnum(static_cast<unsigned char>(value.front()))) {
+    if (value.empty() || value.size() > 128 || !IsLowerOrDigit(value.front())) {
         return false;
     }
-    return std::all_of(value.begin(), value.end(), [](unsigned char c) {
-        return std::islower(c) || std::isdigit(c) || c == '.' || c == '_' ||
-               c == '-';
+    return std::all_of(value.begin(), value.end(), [](char c) {
+        return IsLowerOrDigit(c) || c == '.' || c == '_' || c == '-';
     });
 }
 
 bool IsVersion(const std::string& value) {
-    if (value.empty() || value.size() > 64 ||
-        !std::isalnum(static_cast<unsigned char>(value.front()))) {
+    if (value.empty() || value.size() > 64 || !IsLetterOrDigit(value.front())) {
         return false;
     }
-    return std::all_of(value.begin(), value.end(), [](unsigned char c) {
-        return std::isalnum(c) || c == '.' || c == '_' || c == '+' ||
+    return std::all_of(value.begin(), value.end(), [](char c) {
+        return IsLetterOrDigit(c) || c == '.' || c == '_' || c == '+' ||
                c == '-';
     });
 }
@@ -52,7 +56,7 @@ bool IsUtc(const std::string& value) {
     for (std::size_t i = 0; i < value.size(); ++i) {
         if (i == 4 || i == 7 || i == 10 || i == 13 || i == 16 || i == 19)
             continue;
-        if (!std::isdigit(static_cast<unsigned char>(value[i]))) return false;
+        if (!IsDigit(value[i])) return false;
     }
     return true;
 }
@@ -300,8 +304,8 @@ bool DecodeBase64Url(
     std::size_t expected_size,
     std::vector<unsigned char>& output) {
     if (encoded.empty() || encoded.find('=') != std::string::npos ||
-        !std::all_of(encoded.begin(), encoded.end(), [](unsigned char c) {
-            return std::isalnum(c) || c == '-' || c == '_';
+        !std::all_of(encoded.begin(), encoded.end(), [](char c) {
+            return IsLetterOrDigit(c) || c == '-' || c == '_';
         })) {
         return false;
     }
@@ -439,10 +443,7 @@ bool ParseNumericVersion(
             wildcard = true;
             return !parts.empty();
         }
-        if (part.empty() ||
-            !std::all_of(part.begin(), part.end(), [](unsigned char c) {
-                return std::isdigit(c);
-            }))
+        if (part.empty() || !std::all_of(part.begin(), part.end(), IsDigit))
             return false;
         try {
             const auto parsed = std::stoul(part);
