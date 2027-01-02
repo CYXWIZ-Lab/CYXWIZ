@@ -20,9 +20,10 @@
 // that runs on the graph runtime (merge / split ops, multi-input layers, a
 // source with named parts, several losses); a cut that the model cut contract
 // refuses (MayCutBetweenMachines: between a weight-tied output projection and
-// its Embedding, for one); layers that read padded rows' lengths; global-norm
-// gradient clipping (it takes every stage's gradients); gradient accumulation
-// over several batches; weight decay exclusions.
+// its Embedding, for one); global-norm gradient clipping (it takes every stage's
+// gradients). Nor, for the whole model as one stage too: layers that read padded
+// rows' lengths; gradient accumulation over several batches; weight decay
+// exclusions.
 // A stage runs on ArrayFire (no fused Dense chains).
 //
 // A step's batch may come in pieces (StagePiece; how many: PiecesOfBatch), so

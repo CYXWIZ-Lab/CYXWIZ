@@ -912,7 +912,10 @@ void CheckRefusals(const cyxwiz::TrainingConfiguration& mlp) {
         tokens.token_padding = cyxwiz::TokenPadding{0};
         const auto reads = cyxwiz::LayersReadingSequenceLengths(tokens);
         Check(std::find(reads.begin(), reads.end(), true) != reads.end(), "the LSTM reads the padded rows' lengths");
-        if (tokens.is_valid) CheckRefused(tokens, {0, 2}, "reads padded rows' lengths", "layers that read lengths");
+        if (tokens.is_valid) {
+            CheckRefused(tokens, {0, 2}, "reads padded rows' lengths", "layers that read lengths");
+            CheckRefused(tokens, {0, tokens.layers.size()}, "reads padded rows' lengths", "the whole model with such layers");
+        }
     }
 
     // Cuts outside the layers
@@ -932,9 +935,11 @@ void CheckRefusals(const cyxwiz::TrainingConfiguration& mlp) {
         auto accumulated = mlp;
         accumulated.grad_accum_steps = 4;
         CheckRefused(accumulated, {2, 5}, "gradient accumulation", "gradient accumulation");
+        CheckRefused(accumulated, {0, mlp.layers.size()}, "gradient accumulation", "gradient accumulation, the whole model");
         auto excluded = mlp;
         excluded.weight_decay_exclude = "norms_and_biases";
         CheckRefused(excluded, {2, 5}, "weight decay exclusions", "weight decay exclusions");
+        CheckRefused(excluded, {0, mlp.layers.size()}, "weight decay exclusions", "weight decay exclusions, the whole model");
     }
 }
 

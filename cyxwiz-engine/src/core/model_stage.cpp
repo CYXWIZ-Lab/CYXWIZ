@@ -45,6 +45,20 @@ std::string ModelStage::StageProblem(const TrainingConfiguration& config, const 
         return "the graph has merges or splits, a layer with several inputs, a source with named parts or several "
                "losses: only a plain layer stack can be cut into stages";
     }
+    // What a stage does not do as the trainer does, the whole model's neither
+    const auto reads = LayersReadingSequenceLengths(config);
+    if (const auto reader = std::find(reads.begin(), reads.end(), true); reader != reads.end()) {
+        return LayerWords(config, static_cast<size_t>(reader - reads.begin())) +
+               " reads padded rows' lengths: a model with such layers cannot be trained in stages yet";
+    }
+    if (training_contract::ClampGradientAccumulationSteps(config.grad_accum_steps) > 1) {
+        return "gradient accumulation over " + std::to_string(config.grad_accum_steps) +
+               " batches is not supported in stages yet: each stage steps after every batch";
+    }
+    if (config.weight_decay_exclude != "none") {
+        return "weight decay exclusions ('" + config.weight_decay_exclude +
+               "') are not supported in stages yet";
+    }
     // The cuts this stage has: before its first layer and after its last.
     std::vector<size_t> cuts;
     if (range.first_layer > 0) cuts.push_back(range.first_layer);
@@ -61,23 +75,9 @@ std::string ModelStage::StageProblem(const TrainingConfiguration& config, const 
         for (const std::string& reason : answer.reasons) why += (why.empty() ? "" : "; ") + reason;
         return "the model cannot be cut before " + LayerWords(config, cut) + ": " + why;
     }
-    // What a cut may need care for, and this version does not take care of.
-    const auto reads = LayersReadingSequenceLengths(config);
-    if (const auto reader = std::find(reads.begin(), reads.end(), true); reader != reads.end()) {
-        return LayerWords(config, static_cast<size_t>(reader - reads.begin())) +
-               " reads padded rows' lengths: a model with such layers cannot be cut into stages yet";
-    }
     if (config.grad_clip_norm > 0.0f) {
         return "gradient clipping by global norm takes the gradients of every stage: it is not supported across "
                "stages yet";
-    }
-    if (training_contract::ClampGradientAccumulationSteps(config.grad_accum_steps) > 1) {
-        return "gradient accumulation over " + std::to_string(config.grad_accum_steps) +
-               " batches is not supported across stages yet: each stage steps after every batch";
-    }
-    if (config.weight_decay_exclude != "none") {
-        return "weight decay exclusions ('" + config.weight_decay_exclude +
-               "') are not supported across stages yet";
     }
     return {};
 }
