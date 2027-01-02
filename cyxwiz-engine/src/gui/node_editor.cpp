@@ -27,7 +27,6 @@
 #include "properties_parameter_rules.h"
 #include "../core/studio_toolbar_presentation.h"
 #include "icons.h"
-#include "../core/audio_input_presentation.h"
 #include "../core/data_registry.h"
 #include "../core/training_input_graph.h"
 #include "../core/training_input_preparation.h"
@@ -300,13 +299,25 @@ NodeEditor::~NodeEditor() {
     }
 }
 
-std::vector<std::string> NodeEditor::SyncParameterDrivenPins(int category_changed) {
-    const PinSyncResult result = gui::SyncParameterDrivenPins(nodes_, links_, next_pin_id_, category_changed);
+std::vector<std::string> NodeEditor::SyncParameterDrivenPins() {
+    PinSyncResult result = gui::SyncParameterDrivenPins(nodes_, links_, next_pin_id_);
+    if (result.pins_changed) DropGoneBoundaryPins(result.removed_links);
     for (const auto& removed : result.removed_links) spdlog::warn("{}", removed);
     // pin_lookup_ holds pointers into each node's pin vector; adding a pin
     // can reallocate it, so the lookup must be rebuilt before any hover query.
     if (result.pins_changed) RebuildPinLookup();
-    return result.removed_links;
+    return std::move(result.removed_links);
+}
+
+std::vector<std::string> NodeEditor::ApplyPinsChange(int loader_id, const cyxwiz::PinsChange& change) {
+    const auto loader = std::find_if(nodes_.begin(), nodes_.end(), [loader_id](const MLNode& node) { return node.id == loader_id; });
+    if (loader == nodes_.end()) return {};
+    SaveUndoState();
+    auto removed = gui::ApplyPinsChange(*loader, change, nodes_, links_, next_pin_id_);
+    DropGoneBoundaryPins(removed);
+    for (const auto& link : removed) spdlog::warn("{}", link);
+    RebuildPinLookup();
+    return removed;
 }
 
 void NodeEditor::SaveUndoStateWithParameters(int node_id, const std::map<std::string, std::string>& parameters) {
@@ -409,10 +420,14 @@ void NodeEditor::Render() {
     rl_playback_->Render();
 
     navigation_.DrawOutline(*this);
-    if (!show_window_) return;
+    // Data Studio waits for a run with the Studio window closed.
+    SyncPipelineExecutionVisualization();
+    if (!show_window_) {
+        LeaveDashboards();  // their windows are not drawn either
+        return;
+    }
 
     SyncParameterDrivenPins();
-    SyncPipelineExecutionVisualization();
 
     // Set the editor context for this node editor instance
     ImNodes::EditorContextSet(editor_context_);
@@ -698,22 +713,36 @@ void NodeEditor::Render() {
                                    ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&  // a node's drag button
             ImGui::IsMouseHoveringRect(canvas_origin_, ImVec2(canvas_origin_.x + canvas_size_.x,
                                                               canvas_origin_.y + canvas_size_.y));
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && press_on_canvas && !on_action) {
+        // The right button held on a node drags it as the left one does. Its menu opens
+        // when the button comes up where it went down.
+        const bool right_on_node = right_click_detected && !frame_right_clicked_ && !group_right_clicked_ &&
+                                   is_node_hovered && hovered_node_id >= 0;
+        const bool right_drag = right_on_node && !on_action && !ImGui::IsMouseDown(ImGuiMouseButton_Left);
+        if (right_on_node) right_press_node_ = hovered_node_id;
+        if (right_drag) {
+            const ImVec2 at = ImNodes::GetNodeScreenSpacePos(hovered_node_id);
+            dragging_knime_node_id_ = hovered_node_id;
+            knime_drag_offset_ = ImVec2(mouse_pos.x - at.x, mouse_pos.y - at.y);
+            node_drag_button_ = ImGuiMouseButton_Right;
+        }
+        const bool left_press = ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsMouseDown(ImGuiMouseButton_Right);
+        if ((left_press || right_drag) && press_on_canvas && !on_action) {
             auto& press = press_snapshot_.emplace();
             press.positions = cached_node_positions_;
             for (const auto& [id, pos] : pending_positions_) press.positions[id] = pos;
             press.frames = frames_;
             press_snapshot_generation_ = graph_generation_;
         }
-        if (press_snapshot_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) FinishCanvasPress();
-        if (node_under_press_ >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            const int clicked = node_under_press_;
-            node_under_press_ = -1;
-            if (IsSubgraphNode(clicked)) {
-                RequestSubgraphAction(clicked, SubgraphRequest::Expand);
-            } else {
-                ConfigureNode(clicked);
-            }
+        if (press_snapshot_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseDown(ImGuiMouseButton_Right))
+            FinishCanvasPress();
+        // A double-click opens the node when its button comes up: held and moved, it is a drag
+        if (node_under_press_ >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+            open_on_release_ = std::exchange(node_under_press_, -1);
+        if (open_on_release_ >= 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            const int clicked = std::exchange(open_on_release_, -1);
+            const bool dragged = ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left);
+            if (!dragged && IsSubgraphNode(clicked)) RequestSubgraphAction(clicked, SubgraphRequest::Expand);
+            else if (!dragged) ConfigureNode(clicked);
         }
 
         // A link whose end has a compile error explains itself on hover
@@ -744,12 +773,15 @@ void NodeEditor::Render() {
         // === Handle right-click context menu AFTER EndNodeEditor ===
         // IsNodeHovered() only works after EndNodeEditor() is called
         // Skip if right-click was on a frame (frame menu already shown)
-        if (right_click_detected && !frame_right_clicked_ && !group_right_clicked_) {
-            if (is_node_hovered && hovered_node_id >= 0) {
-                // Right-click on node - show node-specific menu
-                right_clicked_node_id_ = hovered_node_id;
+        if (right_press_node_ >= 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+            const int pressed = std::exchange(right_press_node_, -1);
+            if (!ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Right) && FindNodeById(pressed)) {
+                right_clicked_node_id_ = pressed;
                 ImGui::OpenPopup("SingleNodeContextMenu");
-            } else if (right_clicked_note >= 0) {
+            }
+        }
+        if (right_click_detected && !right_on_node && !frame_right_clicked_ && !group_right_clicked_) {
+            if (right_clicked_note >= 0) {
                 // A note has its own menu (it opened Add Node before).
                 note_menu_id_ = right_clicked_note;
                 selected_annotation_id_ = right_clicked_note;
@@ -1118,6 +1150,8 @@ void NodeEditor::EndPressCanvasMissed() {
     // own, a node's icon, a frame's header or corner, a note's title.
     editor_context_->ClickInteraction.Type = ImNodesClickInteractionType_None;
     dragging_knime_node_id_ = -1;
+    right_press_node_ = -1;
+    open_on_release_ = -1;
     dragging_frame_id_ = -1;
     resizing_frame_id_ = -1;
     FinishNotePress();
@@ -1855,8 +1889,7 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
     namespace layout = cyxwiz::studio_canvas;
     struct Body {
         std::optional<task_node_canvas::Body> task;
-        std::vector<cyxwiz::audio_input_view::CanvasPinLabel> labels;
-        float label_size = 0;
+        std::vector<std::string> labels;
         int ordinal = 0;
     };
     std::vector<Body> bodies;
@@ -1864,7 +1897,6 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
     bodies.reserve(nodes_.size());
     bounds.reserve(nodes_.size());
     constexpr float kInputPinPitch = 16.f, kOutputPinPitch = 14.f;
-    const float ICON_BOX_SIZE = 64.f * zoom_, label_pad = 4.f * zoom_;
     int dense = 0, relu = 0;
     for (const auto& node : nodes_) {
         if (detail::IsExpandedSubgraph(node.id, subgraphs_)) continue;
@@ -1878,21 +1910,13 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
         const float x = origin.x * zoom_, y = origin.y * zoom_;
         if (TaskNodeGroup(node.type) >= 0)
             body.task = task_node_canvas::Measure(nodes_, links_, node, zoom_);
-        else
-            body.labels = cyxwiz::audio_input_view::CanvasPinLabels(node, nodes_, links_);
-        if (!body.task && body.labels.empty()) {
+        else if (node.type == NodeType::DataLoader)  // its pins follow its data, so it names each
+            for (const auto& output : node.outputs) body.labels.push_back(output.name);
+        if (!body.task) {
             bounds.push_back(layout::Card(x, y, zoom_, level));
             continue;
         }
-        ImVec2 size = body.task ? body.task->size : ImVec2(ICON_BOX_SIZE, ICON_BOX_SIZE);
-        if (!body.labels.empty()) {
-            const auto rows = cyxwiz::studio_toolbar::FitPins(node.outputs.size(), size.y, kOutputPinPitch * zoom_);
-            body.label_size = std::min(rows.pitch, ImGui::GetFontSize() * .8f);
-            float widest = 0;
-            for (const auto& label : body.labels)
-                widest = std::max(widest, ImGui::GetFont()->CalcTextSizeA(body.label_size, FLT_MAX, 0, label.text.c_str()).x);
-            size.x += widest + 2 * label_pad;
-        }
+        ImVec2 size = body.task->size;
         size.y += layout::ActionHeight(level);
         bounds.push_back({x + size.x*.5f, y + size.y*.5f, size.x, size.y, true});
     }
@@ -1974,9 +1998,6 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
             ImNodes::SetNodeDraggable(node.id, false);
             const float CORNER_RADIUS = std::min(10.f * zoom_, box.x * .15f);
             const auto& task_body = body.task;
-            const auto& pin_labels = body.labels;
-            const float label_size = body.label_size;
-            const auto label_rows = cyxwiz::studio_toolbar::FitPins(node.outputs.size(), body_height, kOutputPinPitch * zoom_);
 
             bool show_name = true;
             auto show_name_it = node.parameters.find("show_name");
@@ -2135,23 +2156,18 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
             ImDrawList* draw_list = ImGui::GetWindowDrawList();
             ImVec2 icon_max(icon_pos.x + box.x, icon_pos.y + box.y);
 
-            ImU32 bg_color = title_color;
             const char* icon = GetNodeIcon(node.type);
             ImFont* font = NodeIconFont(static_cast<IconPack>(NodeIconPack()));
             if (!font) font = ImGui::GetFont();
             if (task_body) {
                 task_node_canvas::Draw(draw_list, icon_pos, *task_body, node, title_color, SelectedTaskTerm(node.id),
                                        ImNodes::IsNodeSelected(node.id), zoom_, font, icon);
-            } else if (!rect.fixed) {
-                if (ImGui::IsRectVisible(icon_pos, icon_max))
-                    studio_cards::Draw(*draw_list, node, icon_pos, ImVec2(icon_max.x, icon_max.y - footer), zoom_,
-                                       level, title_color, font, icon, ImNodes::IsNodeSelected(node.id), show_name, body.ordinal, samples, footer);
-            } else {
-                // Background with subtle border
-                draw_list->AddRectFilled(icon_pos, icon_max, bg_color, CORNER_RADIUS);
-                // Add rounded border around the icon box
-                ImU32 border_color = ui::ToU32(ui::WithAlpha(t.border, 200.0f / 255.0f));
-                draw_list->AddRect(icon_pos, icon_max, border_color, CORNER_RADIUS, 0, 1.5f);
+            } else if (ImGui::IsRectVisible(icon_pos, icon_max)) {
+                // The names of the output pins, each on its pin's row
+                const auto rows = cyxwiz::studio_toolbar::FitPins(node.outputs.size(), body_height, kOutputPinPitch * zoom_);
+                studio_cards::Draw(*draw_list, node, icon_pos, ImVec2(icon_max.x, icon_max.y - footer), zoom_,
+                                   level, title_color, font, icon, ImNodes::IsNodeSelected(node.id), show_name, body.ordinal, samples, footer,
+                                   {body.labels, rows.offset, rows.pitch});
             }
 
             // A missing extension: orange outline and "Not installed" under
@@ -2193,43 +2209,6 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
                 draw_list->AddText(
                     ImVec2(icon_pos.x + (box.x - role_size.x) * 0.5f, icon_max.y + 3.0f),
                     role_color, role);
-            }
-
-            // Named speech outputs retain the icon and individually measured pin rows.
-            const bool speech_overview = !pin_labels.empty() && level == layout::Detail::Overview;
-            if (show_name && !pin_labels.empty() && (!speech_overview || ImNodes::IsNodeSelected(node.id))) {
-                const auto name = level == layout::Detail::Full
-                                      ? node.name + "  #" + std::to_string(node.id) : node.name;
-                ImVec2 name_size = ImGui::CalcTextSize(name.c_str());
-                float name_x = icon_pos.x + (box.x - name_size.x) * 0.5f;
-                float name_y = icon_pos.y - name_size.y - 4.0f;
-                draw_list->AddText(ImVec2(name_x, name_y), ui::ToU32(t.text), name.c_str());
-            }
-
-            if (!pin_labels.empty()) {
-                float scaled_icon_size = ICON_BOX_SIZE * 0.55f;
-                ImVec2 icon_text_size = font->CalcTextSizeA(scaled_icon_size, FLT_MAX, 0.0f, icon);
-                ImVec2 icon_text_pos(
-                    icon_pos.x + ((speech_overview ? box.x : ICON_BOX_SIZE) - icon_text_size.x) * 0.5f,
-                    icon_pos.y + (ICON_BOX_SIZE - icon_text_size.y) * 0.5f
-                );
-                draw_list->AddText(font, scaled_icon_size, icon_text_pos,
-                                   ui::ToU32(ui::ReadableOn(t, ImGui::ColorConvertU32ToFloat4(bg_color))), icon);
-            }
-
-            // The output pins' labels: against the box's right edge, each on
-            // its pin's row, in the icon's colour: readable on the node's own
-            // (paler for a pin that gives nothing in the chosen mode; the theme's dim
-            // text cannot be read on it). The dots keep the node's colour.
-            const ImVec4 label_color = ui::ReadableOn(t, ImGui::ColorConvertU32ToFloat4(bg_color));
-            for (size_t i = 0; !speech_overview && i < pin_labels.size() && i < node.outputs.size(); ++i) {
-                const auto& label = pin_labels[i];
-                const ImVec2 size = ImGui::GetFont()->CalcTextSizeA(label_size, FLT_MAX, 0.0f, label.text.c_str());
-                const float row_top = icon_pos.y + label_rows.offset + label_rows.pitch * static_cast<float>(i);
-                const bool disabled = label.tone == cyxwiz::audio_input_view::PinLabelTone::Disabled;
-                draw_list->AddText(ImGui::GetFont(), label_size,
-                                   ImVec2(icon_max.x - label_pad - size.x, row_top + (label_rows.pitch - size.y) * 0.5f),
-                                   ui::ToU32(disabled ? ui::WithAlpha(label_color, 0.55f) : label_color), label.text.c_str());
             }
 
             // A frozen layer: the box is dimmed and carries a snowflake mark.
@@ -2294,13 +2273,14 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
                 ImVec2 mouse_pos = ImGui::GetMousePos();
                 ImVec2 node_pos = ImNodes::GetNodeScreenSpacePos(node.id);
                 knime_drag_offset_ = ImVec2(mouse_pos.x - node_pos.x, mouse_pos.y - node_pos.y);
+                node_drag_button_ = ImGuiMouseButton_Left;
             }
-            if (dragging_knime_node_id_ == node.id && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+            if (dragging_knime_node_id_ == node.id && ImGui::IsMouseDragging(node_drag_button_)) {
                 ImVec2 mouse_pos = ImGui::GetMousePos();
                 ImVec2 new_pos(mouse_pos.x - knime_drag_offset_.x, mouse_pos.y - knime_drag_offset_.y);
                 ImNodes::SetNodeScreenSpacePos(node.id, new_pos);
             }
-            if (dragging_knime_node_id_ == node.id && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+            if (dragging_knime_node_id_ == node.id && ImGui::IsMouseReleased(node_drag_button_)) {
                 dragging_knime_node_id_ = -1;
             }
             ImGui::SetCursorScreenPos(cursor_backup);

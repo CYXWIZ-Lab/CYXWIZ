@@ -78,6 +78,7 @@ inline const char* LayerTypeName(gui::NodeType type) {
         case gui::NodeType::DurationAverage: return "DurationAverage";
         case gui::NodeType::ApplyMask: return "ApplyMask";
         case gui::NodeType::CosineDense: return "CosineDense";
+        case gui::NodeType::PairedEmbeddings: return "PairedEmbeddings";
         case gui::NodeType::LinearAttention: return "LinearAttention";
         case gui::NodeType::ConvTranspose2D: return "ConvTranspose2D";
         case gui::NodeType::Upsample: return "Upsample";
@@ -218,6 +219,7 @@ inline bool IsKnownArrayFireTensorLayer(gui::NodeType type) {
         case gui::NodeType::AttentivePool:
         case gui::NodeType::AdaptiveAvgPool:
         case gui::NodeType::CosineDense:
+        case gui::NodeType::PairedEmbeddings:
         case gui::NodeType::Flatten:
         case gui::NodeType::Reshape:
         case gui::NodeType::View:

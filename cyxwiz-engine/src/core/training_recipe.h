@@ -53,6 +53,17 @@ struct TrainedRun {
 // trains: not compared (its Run Test checks the vocabulary); its
 // ignore_index (RunIgnoreIndex) is.
 std::string TrainedGraphChange(const TrainingConfiguration& trained, const TrainingConfiguration& now);
+// The recordings a test reads, once `config` knows their rate, against the trained
+// run's: the graph's own settings were compared before. Throws when they differ.
+void CheckTrainedRecordings(const TrainedRun* trained, const TrainingConfiguration& config);
+// Why a model trained with a split that keeps the rows of each value of `kept`
+// together cannot be tested on one that keeps those of `now` (its test part
+// would hold rows it trained on, or lack some); empty when they are the same.
+std::string SplitGroupChange(const std::string& kept, const std::string& now);
+// Run Test reads the rows that the run left out: the Data Split it trained with
+// in place of the one `config`, compiled from today's graph, has. Says what it
+// does when they differ; empty when they are the same.
+std::string TakeTrainedSplit(const TrainingConfiguration& trained, TrainingConfiguration& config);
 
 // The batcher a run's held-out test reads, for Run Test (TOFIX242 2.3e): the
 // recipe's own test role, built as the run's batchers are, so Run Test scores
@@ -123,7 +134,9 @@ TrainingRecipe MakeTrainingRecipe(
         make,
     TestRoleBuilder make_test = {});
 
-// In-memory and disk-backed tables, read by the executor's own batchers.
+// In-memory and disk-backed tables, read by the executor's own batchers; one in
+// memory whose Data Loader gives its rows by pins with names
+// (TrainingConfiguration::loader_pins) by pins_batcher.h's.
 TrainingRecipe ArrowTrainingRecipe(std::shared_ptr<ArrowDataset> dataset, std::string label_column);
 TrainingRecipe ParquetTrainingRecipe(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column);
 // A table's test role: the run's own test part (the batchers training builds,

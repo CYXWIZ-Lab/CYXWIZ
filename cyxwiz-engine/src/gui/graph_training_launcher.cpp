@@ -8,6 +8,7 @@
 
 #include "../core/arrow_dataset.h"
 #include "../core/async_task_manager.h"
+#include "../core/column_role_exclusions.h"
 #include "../core/data_registry.h"
 #include "../core/held_training_input.h"
 #include "../core/label_column_resolver.h"
@@ -17,6 +18,7 @@
 #include "../core/pipeline_runtime_capabilities.h"
 #include "../core/training_input_preparation.h"
 #include "../core/profiler_trace.h"
+#include "../core/run_pins.h"
 #include "../core/sparse_feature_dataset.h"
 #include "../core/process_memory_snapshot.h"
 #include "../core/training_trace_collector.h"
@@ -381,8 +383,18 @@ std::vector<MissingValuesBlock> FindMissingTrainingValues(cyxwiz::DataRegistry& 
         // The label as training will read it. A label the table lacks is
         // refused where the run's label is resolved; here it counts no label.
         const std::string label = cyxwiz::ResolveRuntimeLabelColumn(train_table, requested, config, &nodes).column;
-        if (auto block = CountMissingTrainingValues(registry, train_table, cyxwiz::TrainingTargetColumns(config, label),
-                                                    config.excluded_feature_columns)) {
+        std::vector<std::string> targets = cyxwiz::TrainingTargetColumns(config, label);
+        std::vector<std::string> excluded = config.excluded_feature_columns;
+        if (targets.empty() && !label.empty()) cyxwiz::KeepOutColumn(label, excluded);
+        // Pins with names: only what the wired ones read.
+        const auto schema = !config.loader_pins.Empty() ? cyxwiz::TabularDatasetSchema(train_table) : nullptr;
+        if (schema) {
+            excluded = cyxwiz::ColumnsNoPinReads(config, *schema, label);
+            std::erase_if(targets, [&excluded](const std::string& name) {
+                return std::find(excluded.begin(), excluded.end(), name) != excluded.end();
+            });
+        }
+        if (auto block = CountMissingTrainingValues(registry, train_table, targets, excluded)) {
             block->role = "Train";
             block->source_node_id = config.data_source_node_id;
             blocks.push_back(std::move(*block));
@@ -688,16 +700,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
         config.dataset_roles.train.dataset_name = dataset_name;
     }
     config.dataset_roles.train.label_column = label_column;
-    if (config.dataset_roles.dev.IsSupplied()) {
-        config.dataset_roles.dev.label_column = FindLabelColumn(
-            nodes, config.dataset_roles.dev.dataset_name,
-            config.dataset_roles.dev.source_node_id);
-    }
-    if (config.dataset_roles.test.IsSupplied()) {
-        config.dataset_roles.test.label_column = FindLabelColumn(
-            nodes, config.dataset_roles.test.dataset_name,
-            config.dataset_roles.test.source_node_id);
-    }
+    cyxwiz::NameSuppliedRoleLabels(nodes, config.dataset_roles);
 
     auto validate_supplied_role = [&registry](const cyxwiz::ResolvedDatasetRole& role,
                                               const char* role_name,

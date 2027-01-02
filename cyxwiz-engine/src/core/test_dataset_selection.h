@@ -30,6 +30,7 @@ inline TrainingConfiguration ConfigureTestDatasetScope(
     config.shuffle = false;
     config.drop_last = false;
     config.balance_classes = false;
+    config.loader = {};
     return config;
 }
 

@@ -4,8 +4,7 @@
 // without depending on them (TOFIX118 P2: the compiler is part of the
 // GUI-free training core). The Engine installs hooks backed by its loader
 // registry (gui/loaders/data_loader.cpp); hosts without loaders keep the
-// defaults: no dataset is registered, and categories carry no loader facts but
-// those of a paired speech set (audio, its targets with it).
+// defaults: no dataset is registered, and categories carry no loader facts.
 
 #include "audio_clip_mode.h"
 #include "dataset_partitions.h"
@@ -66,6 +65,19 @@ struct GraphImageQualityResult {
     std::vector<std::string> excluded;
 };
 
+// What Row Filters keep of a set of recordings or pictures (media_row_filter.h).
+struct GraphRowFilterResult {
+    struct Step {
+        std::string error;    // why its condition cannot be used; empty: it can
+        size_t read = 0;      // the rows the conditions before it kept
+        size_t left_out = 0;  // of these
+    };
+    std::string no_index;                      // why there is nothing to filter by; empty: there is
+    std::vector<Step> steps;                   // one a condition
+    std::vector<std::string> left_out;         // the files' paths as the set lists them
+    std::vector<std::string> emptied_classes;  // had rows, and have none now
+};
+
 // The clips of an audio dataset, as training reads them: every one `samples`
 // samples at `sample_rate`; in Whole clip mode each its own length, from
 // `shortest` to `samples`.
@@ -88,6 +100,9 @@ struct GraphDatasetCatalog {
     std::function<std::optional<GraphAudioClips>(const std::string& name)> audio_clips;
     // The file a tabular dataset was loaded from (source fingerprinting).
     std::function<std::optional<std::string>(const std::string& name)> source_path;
+    // Where a file is that a graph names: one of the open project is saved
+    // relative to it. Unset: as the graph says.
+    std::function<std::string(const std::string& saved)> saved_path;
     // What backs a dataset (the Engine answers from its dataset catalog);
     // unset: the compiler works it out from the lookups above.
     std::function<DatasetStorageKind(const std::string& name)> storage_kind;
@@ -99,6 +114,9 @@ struct GraphDatasetCatalog {
     // settings, leaving out `excluded` (image_split_counts.cpp; TOFIX178 1.5).
     std::function<ImageSplitCounts(const std::string& name, const SampleSplitSettings& split,
                                    const std::vector<std::string>& excluded)> image_split;
+    // The rows of a set's index that every one of the conditions keeps
+    // (media_row_filter_index.cpp).
+    std::function<GraphRowFilterResult(const std::string& name, const std::vector<std::string>& conditions)> row_filter;
 };
 
 void SetGraphDatasetCatalog(GraphDatasetCatalog catalog);
@@ -128,7 +146,23 @@ public:
 private:
     std::optional<GraphAudioClips> before_;
 };
+// While it lives, a graph compiled on this thread reads clips like these when
+// it asks for the data set `name`: the set without what the graph leaves out.
+class ClipsOfFilteredDataset {
+public:
+    ClipsOfFilteredDataset(std::string name, GraphAudioClips clips);
+    ~ClipsOfFilteredDataset();
+    ClipsOfFilteredDataset(const ClipsOfFilteredDataset&) = delete;
+    ClipsOfFilteredDataset& operator=(const ClipsOfFilteredDataset&) = delete;
+
+private:
+    std::optional<std::pair<std::string, GraphAudioClips>> before_;
+};
 std::optional<std::string> GraphDatasetSourcePath(const std::string& name);
+// The folder of the file the table `name` was loaded from, where the files its
+// cells name are looked for; `file`, the Data Input's, when the catalog does
+// not know the table's. Empty: neither is known.
+std::string GraphTableFolder(const std::string& name, const std::string& file);
 // The catalog's answer; nullopt when the installed catalog has no storage_kind.
 std::optional<DatasetStorageKind> GraphDatasetStorageKind(const std::string& name);
 // An image dataset's split as training makes it; nullopt when this host
@@ -138,5 +172,7 @@ std::optional<ImageSplitCounts> GraphImageSplit(const std::string& name, const S
 // The catalog's verdict; nullopt when this host cannot judge image quality.
 std::optional<GraphImageQualityResult> GraphImageQuality(const std::string& name, int width, int height,
                                                          const std::map<std::string, std::string>& parameters);
+// The catalog's answer; nullopt when this host keeps no index.
+std::optional<GraphRowFilterResult> GraphRowFilter(const std::string& name, const std::vector<std::string>& conditions);
 
 }  // namespace cyxwiz

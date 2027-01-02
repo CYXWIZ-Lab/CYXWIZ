@@ -209,6 +209,9 @@ int main() {
     Check(head.data == "digits_8x8 \xC2\xB7 1,433 training, 176 validation, 188 test rows \xC2\xB7 batches of 128",
           "data: " + head.data);
     Check(head.outcome == "Finished: every epoch ran." && head.outcome_tone == td::Tone::Good, "outcome");
+    Check(td::ActiveModelWords("run_final_state", 0) == "the final state of the run" &&
+              td::ActiveModelWords("", 3).empty(),
+          "a state without its epoch, and one nobody recorded");
     Check(head.active_model == "Active model: the best validation checkpoint, epoch 10" &&
               head.active_model_detail == "(validation loss 0.2554, accuracy 92.61%)",
           "active model: " + head.active_model + " " + head.active_model_detail);
@@ -226,6 +229,23 @@ int main() {
     Check(row(head, "Path") == h.checkpoint_path, "checkpoint path");
     Check(row(head, "Batches") == "128 samples each \xC2\xB7 metrics every 10 batches", "batches: " + row(head, "Batches"));
     Check(row(head, "Last batch loss").empty(), "no last batch loss after the run");
+    Check(row(head, "Waited for data").empty() && row(head, "Rows used").empty(),
+          "a run on every row that measured no wait says nothing of either");
+    {
+        // Ended by the Data Loader's Stop after: why, in words; a run on one
+        // batch is a try, and how long the model waited for its batches.
+        td::HeaderFacts limited = h;
+        limited.terminal_reason = "stop_after_steps_5000";
+        limited.try_note = "A try on one batch.";
+        limited.data_wait = "12% of the time";
+        const td::Header lh = td::BuildHeader(done, limited);
+        Check(lh.outcome.find("5000 optimizer steps") != std::string::npos &&
+                  lh.outcome.find("A try on one batch.") != std::string::npos && lh.outcome_tone == td::Tone::Good,
+              "a run ended by Stop after steps says so, and that it is a try: " + lh.outcome);
+        Check(row(lh, "Stop code") == "stop_after_steps_5000" && row(lh, "Waited for data") == "12% of the time" &&
+                  row(lh, "Rows used") == "A try on one batch.",
+              "its code, its wait and its rows under Run details");
+    }
 
     // Training: epoch 6, batch 10 of 12.
     td::HeaderFacts live = h;
@@ -450,8 +470,9 @@ int main() {
         Check(Find(td::BuildCards(plain_run), "##kpi_acc") != nullptr,
               "before an epoch finishes a run shows its Accuracy card");
         td::RunFacts tte_run = plain_run;
-        tte_run.measure = td::RunFacts::Measure{};
-        tte_run.measure->what = tte.measure;
+        auto measure = std::make_shared<td::RunFacts::Measure>();
+        measure->what = tte.measure;
+        tte_run.measure = measure;
         Check(Find(td::BuildCards(tte_run), "##kpi_acc") == nullptr,
               "a time-to-event run shows no Accuracy card, even before an epoch finishes");
     }

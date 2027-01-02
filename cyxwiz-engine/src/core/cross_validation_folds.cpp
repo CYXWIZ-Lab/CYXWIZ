@@ -213,7 +213,7 @@ SplitPartitionOptions SplitOptionsOf(const TrainingSplitPolicy& policy, const ar
     return SplitPartitionOptions{policy.label_column, policy.train,   policy.val, policy.test,
                                  policy.shuffle,      policy.seed,    stratify,   log_context,
                                  policy.continuous_target, stratify_column, policy.whole_classes,
-                                 /*missing_is_group=*/true};
+                                 /*missing_is_group=*/true, policy.group_column};
 }
 
 arrow::Result<TableFoldPlan> FoldPlanOfTable(const std::shared_ptr<arrow::Table>& table, const SplitPartitionOptions& split,

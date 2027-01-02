@@ -203,6 +203,16 @@ What TrimSilence takes away: Ends the silence before the first and after the las
 - `Ends`
 - `All`
 
+## LevelSpec
+
+`struct cyxwiz::audio::LevelSpec`
+
+The level EvenLevel brings a recording to. dB are of full scale: a sine from -1 to 1 has a level of -3 dB and a peak of 0.
+
+- `float target_db = -23.0f`: -60 .. 0: the level, the root mean square of the recording's samples.
+- `float peak_db = -1.0f`: target_db .. 0: no sample goes above this. A recording with loud peaks stays below target_db for it.
+- `float most_gain_db = 40.0f`: 0 .. 120: no recording is raised by more, so an empty one does not become a loud hiss.
+
 ## MelToAudioOptions
 
 `struct cyxwiz::audio::MelToAudioOptions`
@@ -320,6 +330,14 @@ In `cyxwiz::audio`:
   No library computes this: the reference is the same rule written out frame by frame in float64.
 
 - `af::array TrimSilence(const af::array& waveforms, const af::array& lengths, const af::array& activity, const AudioFeatureSpec& spec, SilenceTrim trim, af::array& kept)`: Each clip without its silence, moved to the front: waveforms (samples, clips) and their own `lengths` in, (samples, clips) out with zeros after what is left, and `kept` (s32, one value per clip) the samples left. `activity` (1, frames, clips) marks the frames of `spec` above 0, as VoiceActivity gives it; a sample belongs to the frame whose centre is nearest. The samples kept are not changed, and no cross-fade is put where two stretches meet. A clip with no active frame has 0 samples left.
+
+**Level**
+
+- `std::string ValidateLevel(const LevelSpec& level)`: Empty when recordings can be brought to this level, otherwise why not.
+
+- `af::array EvenLevel(const af::array& waveforms, const af::array& lengths, const LevelSpec& level = {}, af::array* gains = nullptr)`: Each clip (samples, clips) times one gain of its own, the smallest of the three LevelSpec allows: the sound is louder or softer and otherwise the same. Level and peak are measured over the clip's first lengths[c] samples (an integer or float vector, one value per clip, taken as 0 to samples); nothing after them is read, and they are 0 in the result. Digital silence stays as it is. `gains`, when given, gets the gain of each clip (f32, a factor).
+
+  The gain is torch's sqrt(mean(x^2)) and max(|x|) put together; torchaudio.functional.gain applies it.
 
 **A mel spectrogram back into sound**
 

@@ -27,7 +27,6 @@
 #include "paired_speech_graph_test_util.h"
 #include "speak_checkpoint_test_util.h"
 
-#include "../src/core/audio_manifest.h"
 #include "../src/core/dataset_batcher.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/model_builder.h"
@@ -77,48 +76,17 @@ void Check(bool condition, const std::string& message) {
 // The Mel a model speaks against PyTorch's, relative to its largest value.
 constexpr double kMelTolerance = 1e-5;
 
-// A loaded paired set for the compile: three speakers, and texts of the
-// fixture's characters.
+// A loaded table for the compile: three speakers, and texts of the fixture's
+// characters.
 void Install() {
-    auto manifest = std::make_shared<cyxwiz::AudioManifest>();
-    manifest->paired = true;
-    manifest->fingerprint = "speech conv training";
     const char* const texts[8] = {"the cat sat", "a cold day", "we lost it", "hello there",
                                   "red coast",   "shy bear",   "old tree",   "toy boat"};
-    for (size_t i = 0; i < 8; ++i) {
-        cyxwiz::AudioManifestRow row;
-        row.path = "clip" + std::to_string(i) + ".wav";
-        row.sample_rate = 8000;
-        row.channels = 1;
-        row.frames = 5000;
-        row.rms = 0.1;
-        row.text = texts[i];
-        row.speaker = std::vector<std::string>{"ann", "bob", "cid"}[i % 3];
-        row.line = i + 2;
-        manifest->rows.push_back(row);
-    }
-    cyxwiz::GraphCompilerDatasetHooks hooks;
-    hooks.is_dataset_registered = [](const std::string&) { return true; };
-    hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
-        return category == "paired_speech";
-    };
-    hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
-        if (category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
-        return std::nullopt;
-    };
-    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
-    cyxwiz::GraphDatasetCatalog catalog;
-    catalog.is_kind = [](const std::string&, cyxwiz::GraphDatasetKind kind) {
-        return kind == cyxwiz::GraphDatasetKind::Audio;
-    };
-    std::shared_ptr<const cyxwiz::AudioManifest> shared = manifest;
-    catalog.audio_clips = [shared](const std::string&) -> std::optional<cyxwiz::GraphAudioClips> {
-        return cyxwiz::GraphAudioClips{8000, 5000, cyxwiz::AudioClipMode::Whole, 5000, shared};
-    };
-    cyxwiz::SetGraphDatasetCatalog(catalog);
+    std::vector<MadeUpRow> rows;
+    for (size_t i = 0; i < 8; ++i) rows.push_back({texts[i], std::vector<std::string>{"ann", "bob", "cid"}[i % 3], 5000, {}});
+    InstallRows(rows);
 }
 
-// The fixture's rows as a speech batcher gives them, padded to the longest;
+// The fixture's rows as the pins' batcher gives them, padded to the longest;
 // what follows a row's own characters and frames is `pad_id` and `pad_frame`.
 cyxwiz::Batch BatchOf(const json& rows, int64_t pad_id = cyxwiz::kSpeechTextPadId, float pad_frame = 0.0f) {
     const size_t n = rows.size(), bins = rows.at(0).at("audio").at("shape").at(1).get<size_t>();

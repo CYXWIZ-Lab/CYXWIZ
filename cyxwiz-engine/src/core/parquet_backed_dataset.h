@@ -116,7 +116,9 @@ public:
                                      bool use_threads = true,
                                      const CsvProgressCallback& progress_callback = {},
                                      char quote_char = '"',
-                                     const CsvSourceObserver* source_observer = nullptr);
+                                     const CsvSourceObserver* source_observer = nullptr,
+                                     const std::vector<std::string>& as_written = {},
+                                     std::string* problem = nullptr);  // CsvProblemText, on failure
 
     /**
      * Read a single row group as an in-memory Arrow Table.

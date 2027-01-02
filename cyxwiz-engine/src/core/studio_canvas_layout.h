@@ -10,7 +10,7 @@
 namespace cyxwiz::studio_canvas {
 
 // Screen pixels relative to the canvas. Ordinary nodes keep the center of their
-// original 64-unit square. Row editors and named outputs keep their own bounds.
+// original 64-unit square. Row editors keep their own bounds.
 struct Box {
     float cx, cy, width, height;
     bool fixed;
@@ -36,6 +36,18 @@ inline float FooterHeight(const Box& b, Detail level) {
 inline Box Card(float x, float y, float zoom, Detail level) {
     const float h = level == Detail::Overview ? 128.f : level == Detail::Preview ? 155.f : 148.f;
     return {x + 32 * zoom, y + 32 * zoom, 180 * zoom, h * zoom + ActionHeight(level), false};
+}
+
+// The part of a card between its title and its setting, as shares of its height
+inline constexpr float kSymbolTop = .30f, kSymbolBottom = .78f;
+
+// The text size of the names of a card's output pins, a name to a row of `pitch`,
+// the first row `offset` below its top: 0 (no names) where they could not be read,
+// would leave the symbol no room, or would reach the title. `widest`: the longest
+// name's width at `font` size.
+inline float PinNameSize(float pitch, float offset, float font, float widest, float width, float height) {
+    const float size = std::min(pitch, font * .8f);
+    return size >= 8.f && widest * size <= width * .4f * font && offset >= height * kSymbolTop ? size : 0.f;
 }
 
 inline float Gutter(float zoom) { return std::max(16.f, 44 * zoom); }

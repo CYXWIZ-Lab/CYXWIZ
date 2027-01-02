@@ -298,6 +298,9 @@ void CheckRefusals() {
     Check(!ImportanceInputsRefusal(trained, {}, {"x1"}).empty(), "unknown inputs are refused");
     Check(!ImportanceInputsRefusal(trained, {"x1", "x2"}, {"x1", "x2", "x1"}).empty(),
           "duplicate feature names cannot silently select the first column");
+    trained.fields.resize(1);
+    Check(ImportanceInputsRefusal(trained, {"x1", "x2"}, {"x1", "x2"}).find("several pins") != std::string::npos,
+          "a model of a Data Loader's pins is refused before it is run");
 }
 
 // Weight-Based reads every input; the picked ones are kept and ranked again.

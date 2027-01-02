@@ -21,9 +21,12 @@
 #include "debug_numerics.h"
 #include "error_codes.h"
 #include "graph_training_prep.h"
+#include "input_as_answer.h"
+#include "media_row_filter.h"
 #include "metric_learning_sampling.h"
 #include "model_builder.h"
 #include "optimizer_step.h"
+#include "run_measure.h"
 #include "training_input_preparation.h"
 #include "sparse_feature_dataset_batcher.h"
 #include "training_batcher_setup.h"
@@ -111,6 +114,7 @@ TrainingBatcherSet TableBatchers(TrainingConfiguration& config, const std::vecto
     auto& roles = config.dataset_roles;
     if (roles.dev.IsSupplied() || roles.test.IsSupplied() || data.IsSparseFeatureDataset(name)) {
         LaunchBlock block;
+        NameSuppliedRoleLabels(nodes, roles);
         if (!ValidateSuppliedRolePreflight(roles, config, block))
             throw std::runtime_error(block.error_message.empty() ? block.detail : block.error_message);
         ResolvedTabularDatasets sets;
@@ -272,6 +276,10 @@ SmokeRunResult SmokeRunExecutor::Run(
         if (stop_requested()) throw std::runtime_error("Stopped.");
         auto& registry = DataRegistry::Instance();
         const int batch_size = capability.batch_size;
+        // The check reads plain batches of its own size. What the Data Loader
+        // says of a run's rows and batches (so many of each class, a length)
+        // need not fit them.
+        config.loader = {};
         std::shared_ptr<IBatcher> metric_source;
         std::shared_ptr<IBatcher> history_validation, history_test;
         const auto original_table = options.preparation && config.preprocessing_domain == PreprocessingDomain::Tabular
@@ -293,7 +301,8 @@ SmokeRunResult SmokeRunExecutor::Run(
             batcher_source = "Training images";
         } else if (config.preprocessing_domain == PreprocessingDomain::Audio) {
             auto entry = registry.CopyAudioDatasetEntry(config.dataset_name);
-            if (!entry || entry->paired) throw std::runtime_error("Load a single-input audio dataset.");
+            if (!entry) throw std::runtime_error("Load the audio dataset " + config.dataset_name + ".");
+            *entry = WithoutExcludedFiles(std::move(*entry), config.dataset_name, config);
             stage = "Prepare audio features";
             auto audio = MakeAudioTrainingBatcher(*entry, config, batch_size, AudioTrainingSplit(config), &label_policy);
             ApplyAudioInputShape(audio->FeatureShape(), config);
@@ -370,7 +379,8 @@ SmokeRunResult SmokeRunExecutor::Run(
             if (!input.Next(first)) throw std::runtime_error("The Train sampler returned no batch. Check Drop last.");
             const Batch& batch = *first.batch;
             const auto shape = batch.data.Shape();
-            if (shape.empty() || !batch.size || shape.front() != batch.size || batch.labels.NumElements() == 0)
+            if (shape.empty() || !batch.size || shape.front() != batch.size ||
+                (batch.labels.NumElements() == 0 && !LearnsItsInput(config)))
                 throw std::runtime_error("Missing image data or labels.");
             if (config.input_size && batch.data.NumElements() / batch.size != config.input_size)
                 throw std::runtime_error("Prepared image dimensions do not match the first layer.");
@@ -432,7 +442,7 @@ SmokeRunResult SmokeRunExecutor::Run(
         // forward, loss, backward and optimizer step a training run takes on a
         // window of one batch; its loss and accuracy are read after it, the
         // Smoke Run's per-batch report.
-        TrainingPassBatches batches(*batcher);
+        TrainingPassBatches batches(*batcher, config);
         TrainingStepInput step;
         for (int batch_index = 1; batch_index <= max_batches && !batches.Complete(); ++batch_index) {
             if (stop_requested()) {
@@ -532,8 +542,9 @@ SmokeRunResult SmokeRunExecutor::Run(
 
             result.last_accuracy = batch_metrics.Accuracy();
 
+            const std::vector<size_t>& target_shape = step.targets ? step.targets->Shape() : batch.labels.Shape();
             const auto shape_compatibility = CheckDebugPredictionTargetShapes(
-                predictions.Shape(), batch.labels.Shape(), config.loss_type);
+                predictions.Shape(), target_shape, config.loss_type);
             const bool target_shape_mismatch =
                 shape_compatibility.available && !shape_compatibility.compatible;
             auto loss_record = MakeSmokeRecord(
@@ -544,13 +555,14 @@ SmokeRunResult SmokeRunExecutor::Run(
             loss_record.payload["batch"] = batch_index;
             loss_record.payload["loss"] = batch_loss;
             if (preference) loss_record.payload["loss_note"] = kSmokeRunPreferenceNote;
-            if (!UsesContinuousTargetMetrics(config)) loss_record.payload["accuracy"] = result.last_accuracy;
+            if (!UsesContinuousTargetMetrics(config) && IsAccuracy(result.last_accuracy))
+                loss_record.payload["accuracy"] = result.last_accuracy;
             if (images && batch_index == 1 && !pred_bad && !target_shape_mismatch &&
                 config.metric_sampling == MetricSampling::None)
                 InspectImages(result, *images, batch, predictions, config);
             loss_record.payload["predictions_have_non_finite"] = pred_bad;
             loss_record.payload["prediction_shape"] = predictions.Shape();
-            loss_record.payload["target_shape"] = batch.labels.Shape();
+            loss_record.payload["target_shape"] = target_shape;
             loss_record.payload["prediction_target_shape_check_available"] =
                 shape_compatibility.available;
             loss_record.payload["prediction_target_shapes_compatible"] =

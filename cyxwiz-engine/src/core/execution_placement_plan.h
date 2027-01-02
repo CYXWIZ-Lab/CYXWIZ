@@ -466,6 +466,7 @@ inline bool IsArrayFireTrainingLoss(gui::NodeType type) {
         case gui::NodeType::ContrastiveLoss:
         case gui::NodeType::CosineEmbeddingLoss:
         case gui::NodeType::AngularMarginLoss:
+        case gui::NodeType::MatchingPairsLoss:
         case gui::NodeType::SoftDiceLoss:
         case gui::NodeType::TverskyLoss:
         case gui::NodeType::JaccardLoss:
@@ -524,7 +525,9 @@ inline bool IsSupportedTrainingMetricContract(
         return true;
     }
     if (config.target.value_kind == TargetValueKind::Continuous) {
-        return IsRegressionTrainingLoss(config.loss_type);
+        // A BCE on rows of shares between 0 and 1.
+        return IsRegressionTrainingLoss(config.loss_type) || config.loss_type == gui::NodeType::BCELoss ||
+               config.loss_type == gui::NodeType::BCEWithLogits;
     }
     if (config.target.value_kind == TargetValueKind::Categorical ||
         config.target.value_kind == TargetValueKind::TokenIds) {
@@ -538,6 +541,10 @@ inline bool IsSupportedTrainingMetricContract(
     // sample.
     if (config.target.value_kind == TargetValueKind::Sound) {
         return IsSoundLossType(config.loss_type) || IsRegressionTrainingLoss(config.loss_type);
+    }
+    // Which rows are the same thing: the loss that compares them.
+    if (config.target.value_kind == TargetValueKind::Pairs) {
+        return LossComparesPairs(config.loss_type);
     }
     return false;
 }
@@ -589,17 +596,21 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
         if (chain.provider) placement.runtime_device = NeuralProviderRuntimeDevice(chain.provider.get(), bound_target);
     };
     // First, as it is in the run: the plan's summary keeps its beginning.
-    if (config.preprocessing_domain == PreprocessingDomain::Audio && config.audio_preprocessing.has_feature_node) {
+    const auto place_features = [&](const AudioPreprocessingConfig& sound) {
         AppendExecutionPlacement(plan, MakeExecutionPlacementEntry(
-            config.audio_preprocessing.feature_node_id,
+            sound.feature_node_id,
             "audio_features",
-            std::string("DataPreparation.") + AudioFeatureName(config.audio_preprocessing.feature_type),
+            std::string("DataPreparation.") + AudioFeatureName(sound.feature_type),
             context,
             ExecutionPlacementStatus::ArrayFire,
             "audio_features_arrayfire",
             backend,
             "ArrayFire computes audio features on the selected backend when needed. Batches can reuse prepared "
             "features or recordings from device memory or the mapped file."));
+    };
+    for (const auto& [pin, sounds] : config.loader_pins.sounds) place_features(sounds.features);
+    if (config.preprocessing_domain == PreprocessingDomain::Audio && config.audio_preprocessing.has_feature_node) {
+        place_features(config.audio_preprocessing);
     } else if (config.preprocessing_domain == PreprocessingDomain::Audio) {
         // No feature node: the model reads the raw waveform.
         AppendExecutionPlacement(plan, MakeExecutionPlacementEntry(
@@ -803,6 +814,7 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
                           ? "Metrics.Regression"
                           : (UsesTimeToEventTargets(config) ? "Metrics.ConcordanceIndex"
                              : UsesSoundTargets(config)     ? "Metrics.SiSdrGain"
+                             : UsesPairTargets(config)      ? "Metrics.MatchingPairs"
                                                             : "Metrics.Classification"))),
         context,
         supported_metrics ? ExecutionPlacementStatus::ArrayFire

@@ -2,6 +2,7 @@
 
 #include "graph_model.h"
 
+#include <algorithm>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <utility>
@@ -26,11 +27,18 @@ inline std::vector<std::pair<std::string, std::string>> RoleKeptOutColumns(
         return kept_out;
     }
     for (const auto& [column, role] : parsed.items()) {
-        if (!role.is_string() || column == label) continue;
+        if (!role.is_string() || (!label.empty() && column == label)) continue;  // a column can have no name
         const std::string id = role.get<std::string>();
         if (id == "id" || id == "group" || id == "weight" || id == "ignore") kept_out.emplace_back(column, id);
     }
     return kept_out;
+}
+
+// Adds a column that another setting keeps out, in the order of the roles' own:
+// the same columns are one list, whichever setting named them.
+inline void KeepOutColumn(const std::string& column, std::vector<std::string>& kept_out) {
+    const auto at = std::lower_bound(kept_out.begin(), kept_out.end(), column);
+    if (at == kept_out.end() || *at != column) kept_out.insert(at, column);
 }
 
 }  // namespace cyxwiz

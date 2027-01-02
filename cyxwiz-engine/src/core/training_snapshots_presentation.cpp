@@ -1,5 +1,8 @@
 #include "training_snapshots_presentation.h"
 
+#include "run_limit.h"
+#include "run_measure.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -18,11 +21,12 @@ std::string Fixed(double value, int digits) {
 }
 
 std::string MetricText(float value, RunMetric kind) {
+    if (const RunMeasure* measure = MeasureOfMetric(kind)) return MeasureText(*measure, value);
     return ScoreIsPercent(kind) ? Fixed(value * 100.0, 2) + " %" : Fixed(value, 3);
 }
 
 std::string MetricPrefix(RunMetric kind) {
-    return kind == RunMetric::Accuracy ? "" : std::string(RunMetricName(kind)) + " ";
+    return kind == RunMetric::Accuracy ? "" : RunMetricMidName(kind) + " ";
 }
 
 const TrainingEpochRecord* EpochOf(const std::optional<TrainingRunRecord>& record, int epoch) {
@@ -94,10 +98,15 @@ RunRow TrainingRunRow(const std::string& run_id, const std::optional<TrainingRun
     std::string detail = std::to_string(record->total_epochs) + " epochs";
     if (static_cast<int>(record->epochs.size()) < record->total_epochs)
         detail = std::to_string(record->epochs.back().epoch) + " of " + detail;
+    if (const std::string limit = RunLimitWords(record->ended); !limit.empty()) detail += kDot + limit;
     const TrainingEpochRecord* best = nullptr;
+    const RunMeasure* measure = MeasureOfMetric(record->Metric());
+    const auto better = [&](float a, float b) {
+        return measure ? BetterMeasure(*measure, a, b) : record->regression ? a < b : a > b;
+    };
     for (const auto& e : record->epochs) {
         if (!e.val_metric) continue;
-        if (!best || (record->regression ? *e.val_metric < *best->val_metric : *e.val_metric > *best->val_metric))
+        if (!best || better(*e.val_metric, *best->val_metric))
             best = &e;
     }
     if (record->scores.best.epoch) {
@@ -110,7 +119,7 @@ RunRow TrainingRunRow(const std::string& run_id, const std::optional<TrainingRun
                   MetricText(*best->val_metric, record->Metric()) + " (epoch " + std::to_string(best->epoch) + ")";
     else
         detail += kDot + std::string("final training loss ") + Fixed(record->epochs.back().train_loss, 3);
-    row.detail = detail + kDot + snapshots;
+    row.detail = detail + kDot + snapshots + (record->note.empty() ? "" : kDot + record->note);
     return row;
 }
 
@@ -170,7 +179,7 @@ SnapshotTable SnapshotTableFor(const std::string& run_id, const std::optional<Tr
     table.heading = "Snapshots of " + run_id + (record && !record->graph_name.empty() ? kDot + record->graph_name : "") +
                     (record && record->total_epochs > 0 ? " (" + std::to_string(record->total_epochs) + " epochs)" : "");
     table.metric_header = kind == RunMetric::Accuracy ? "Validation accuracy"
-                          : std::string("Validation ") + RunMetricName(kind);
+                          : "Validation " + RunMetricMidName(kind);
     for (const auto& c : captures) {
         if (c.epoch <= 0) continue;
         SnapshotRow row;
@@ -181,7 +190,7 @@ SnapshotTable SnapshotTableFor(const std::string& run_id, const std::optional<Tr
             row.train_loss = Fixed(e->train_loss, 3);
             row.val_loss = e->val_loss ? Fixed(*e->val_loss, 3) : "no validation";
             row.val_metric = e->val_metric ? MetricText(*e->val_metric, kind) :
-                             e->val_no_pairs ? "no comparable pairs" : e->val_loss ? "not recorded" : "no validation";
+                             e->val_no_pairs ? NothingMeasuredText(kind) : e->val_loss ? "not recorded" : "no validation";
         } else {
             row.train_loss = row.val_loss = row.val_metric = "not recorded";
         }

@@ -40,6 +40,12 @@ result. When a node above changes, the dashboard says it is out of date
 until you refresh; a node that runs only inside training says so instead of
 showing old charts.
 
+A Data Input that loaded a folder of images or recordings has no rows of its
+own: the dashboard reads the table that lists its files (`<set>_index`), with
+each file's class, size, length, level and what was found in it. Select
+**Apply** in the Data Input first; until then the node says to. A list of
+recordings with their text is read as the list itself, with its own columns.
+
 ### The automatic layout
 
 The first time it opens, the dashboard profiles the data (the same profile
@@ -55,6 +61,17 @@ as Data Studio's Profile tab) and builds:
   as missing in Data Studio count), when there are any;
 - the **target by its most correlated column** (a scatter, or a box per
   class for a category target).
+
+When a column names files the Engine can show (pictures or sounds), the layout
+starts with these, whatever the columns are called:
+
+- the **mean of the first four number columns** (a recording's length and
+  level, a picture's width and height), leaving out one that is the same in
+  every row;
+- the **histograms of the first two**;
+- the **mean of the second by the first category** (the level by speaker), and
+  the mean of the first by class;
+- a **[Samples](#samples)** widget with the files themselves.
 
 **Regenerate** rebuilds these automatic widgets from the current data and
 roles; widgets you added stay. A column that only numbers the rows (a CSV's
@@ -81,6 +98,39 @@ texts of that many words. The words are split once per text column in the
 background and saved in the project's `cache/dashboard_words` folder; a
 changed source file (new size or time) splits again. Deleting the folder is
 safe.
+
+### Samples
+
+The **Samples** widget shows the rows themselves, a page at a time, under the
+same filters as the charts. What it shows of a row follows the type of the
+column picked under **Shows**:
+
+| The column | Shows |
+| --- | --- |
+| Files of sound | The recording's wave, and Play / Stop |
+| Files of pictures | A thumbnail |
+| Text | Its words, up to three lines (all of them on hover) |
+| None: **(each row's values)** | The row's columns with their values |
+
+- **Titled by** picks the columns written beside each sample ("0, george"). A
+  class or a category in a title can be clicked: the other widgets then show
+  only its rows, as after a click on a bar. Click it again to remove the
+  filter.
+- **Sorted by** and **Highest first** order the rows. Empty cells come last;
+  rows with the same value keep the order of the data.
+- **Samples per page** is 1 to 100 (5 at first, 10 for pictures). The arrows
+  under the samples turn the pages; a filter starts again at the first one.
+- **Folder of the files** says where the files are when their names have no
+  folder of their own. Empty: beside the file the data was read from.
+
+A file that is not there, or cannot be read, keeps its place in the page and
+says why. A name that points to another computer (`\\server\...`) is not opened
+from a table; it is when it belongs to a loaded set, or when **Folder of the
+files** is on that computer too.
+
+Only the page shown is read. The waves of a loaded set come from its index;
+others are read in the background. One recording plays at a time, and it stops
+when you turn the page, remove the widget or close the dashboard.
 
 ### Sparse features
 
@@ -121,12 +171,12 @@ roles set in Data Studio, then inferred ones.
 
 | Control | Does |
 | --- | --- |
-| **Add widget** | A KPI, Table, Missing values, or any plot type (grouped as in the Plot window), starting with fitting columns |
-| Click a widget's title | Edit it on the right: title, plot type, columns (X, Y, Colour by), a KPI's measure (rows, sum, mean, median, min, max, distinct, missing) and field, a table's columns and rows |
+| **Add widget** | A KPI, Table, Missing values, [Samples](#samples), or any plot type (grouped as in the Plot window), starting with fitting columns |
+| Click a widget's title | Edit it on the right: title, plot type, columns (X, Y, Colour by), a KPI's measure (rows, sum, mean, median, min, max, distinct, missing) and field, a table's columns and rows, what a Samples widget shows |
 | **All settings in the Plot window** | The full Plot window on the same data; changes go back into the widget |
 | **View large** | The plot in its own window (resize, dock, another screen), with the plot toolbar; it follows the filters, and a click there filters the dashboard |
 | Size and place | Width (1 to 12 columns), height, **Earlier** / **Later**, **Remove widget** |
-| **Re-query** | Runs every widget's query again |
+| **Re-query** | Runs every widget's query again, and reads the files of Samples widgets again |
 | **View SQL** | The query the widget runs, with the filters written in; **Open in Query tab** and **Copy** |
 
 Widgets read only the columns they need; tables over 1,000,000 rows are
@@ -136,7 +186,8 @@ drawn from a reproducible sample of that many rows (the widget says
 ### Export and Data Studio
 
 - **Export PNG** saves the summary strip and widgets as they are on
-  screen; scroll first if the widgets you want are further down.
+  screen; scroll first if the widgets you want are further down. Samples are
+  drawn with their waves or pictures and their names, without Play buttons.
 - **Open in Data Studio** opens the Query tab on the rows the dashboard
   shows (the dataset with the current filters) and runs it:
 

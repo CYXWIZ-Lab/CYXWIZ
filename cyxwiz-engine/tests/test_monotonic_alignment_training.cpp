@@ -21,13 +21,10 @@
 // padded characters get 0, and each boundary (the running sum) is within one
 // frame of the known durations. At a step, before training and after it,
 // the duration loss's target is the aligner's output as the loss reads it:
-// log(1 + durations) in Float32, with the text's lengths. And A7's words
-// (SpeechAlignRefusal): a row with more characters than Mel frames is
-// refused by line and path; one with as many is read. The speech batcher's
-// own A7 check (PrepareData, before the first step) is in
-// test_speech_batcher.
+// log(1 + durations) in Float32, with the text's lengths. And A7's words: a
+// table with a row of more characters than Mel frames is refused by its number
+// and file, when the graph is compiled; one with as many is read.
 // Prints "test device:" (CYXWIZ_TEST_ARRAYFIRE_BACKEND) and its time.
-#include "../src/core/audio_manifest.h"
 #include "../src/core/dataset_batcher.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
@@ -137,7 +134,7 @@ Corpus MakeCorpus(uint64_t seed) {
     return corpus;
 }
 
-// The parts a speech batcher gives in Align mode (no durations part): the
+// The parts the pins give a model with an aligner (no durations part): the
 // text padded with [PAD] to the batch's longest, the audio's Mel frames (the
 // graph's Mel node hands them on as they are) padded with 0, each with its
 // rows' lengths.
@@ -204,45 +201,14 @@ private:
     size_t next_ = 0;
 };
 
-// A loaded paired set the compile reads (its texts and its longest
-// recording, kLongestFrames Mel frames), no durations column.
+// The table the compile reads (its texts and its longest recording,
+// kLongestFrames Mel frames), without durations.
 void Install() {
-    auto manifest = std::make_shared<cyxwiz::AudioManifest>();
-    manifest->paired = true;
-    manifest->fingerprint = "monotonic alignment training";
     const char* const texts[8] = {"the cat sat", "a dog ran", "we sing", "hello there",
                                   "red sky",     "blue sea",  "old tree", "my hat"};
-    for (size_t i = 0; i < 8; ++i) {
-        cyxwiz::AudioManifestRow row;
-        row.path = "clip" + std::to_string(i) + ".wav";
-        row.sample_rate = 8000;
-        row.channels = 1;
-        row.frames = kHop * (kLongestFrames - 1) - 64 * static_cast<int64_t>(i);
-        row.rms = 0.1;
-        row.text = texts[i];
-        row.line = i + 2;
-        manifest->rows.push_back(row);
-    }
-    cyxwiz::GraphCompilerDatasetHooks hooks;
-    hooks.is_dataset_registered = [](const std::string&) { return true; };
-    hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
-        return category == "paired_speech";
-    };
-    hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
-        if (category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
-        return std::nullopt;
-    };
-    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
-    cyxwiz::GraphDatasetCatalog catalog;
-    catalog.is_kind = [](const std::string&, cyxwiz::GraphDatasetKind kind) {
-        return kind == cyxwiz::GraphDatasetKind::Audio;
-    };
-    std::shared_ptr<const cyxwiz::AudioManifest> shared = manifest;
-    catalog.audio_clips = [shared](const std::string&) -> std::optional<cyxwiz::GraphAudioClips> {
-        return cyxwiz::GraphAudioClips{8000, kHop * (kLongestFrames - 1), cyxwiz::AudioClipMode::Whole,
-                                       kHop * (kLongestFrames - 1) - 64 * 7, shared};
-    };
-    cyxwiz::SetGraphDatasetCatalog(catalog);
+    std::vector<MadeUpRow> rows;
+    for (size_t i = 0; i < 8; ++i) rows.push_back({texts[i], {}, kHop * (kLongestFrames - 1) - 64 * static_cast<int64_t>(i), {}});
+    InstallRows(rows, false, false);
 }
 
 std::vector<float> Floats(const cyxwiz::Tensor& tensor) {
@@ -435,25 +401,21 @@ void CheckTraining(const fs::path& work) {
               std::to_string(after.within_one) + " of " + std::to_string(after.rows) + " rows)");
 }
 
-// A7 (SpeechAlignRefusal): a row with more characters than Mel frames.
+// A7: a row with more characters than Mel frames.
 void CheckTooFewFrames() {
     std::cout << "a row with fewer frames than characters\n";
-    cyxwiz::AudioManifest manifest;
-    manifest.paired = true;
-    for (const auto& [text, line] : {std::pair{"the cat sat", 2}, std::pair{"A dog", 3}}) {
-        cyxwiz::AudioManifestRow row;
-        row.path = "wavs/clip" + std::to_string(line) + ".wav";
-        row.text = text;
-        row.line = static_cast<size_t>(line);
-        manifest.rows.push_back(row);
-    }
-    Check(cyxwiz::SpeechAlignRefusal(manifest, {0, 1}, {11, 4}, true) ==
-              "line 3 ('wavs/clip3.wav') has 5 characters and 4 Mel frames: Align gives every character at least "
-              "one frame, so a recording needs at least as many frames as characters. Use a smaller hop length on "
-              "the Mel node, or leave the row out.",
-          "A7: refused by line and path, in its words");
-    Check(cyxwiz::SpeechAlignRefusal(manifest, {0, 1}, {11, 5}, true).empty(),
-          "as many frames as characters are read");
+    const auto errors = [](int64_t frames) {
+        InstallRows({{"the cat sat", {}, kHop * 10, {}}, {"a dog", {}, kHop * (frames - 1), {}}}, false, false);
+        Graph g = AlignerGraph(kBins).g;
+        for (const auto& [key, value] : Params{{"train_ratio", "1"}, {"val_ratio", "0"}, {"test_ratio", "0"}}) g.Node(g.split).parameters[key] = value;
+        return ErrorsOf(Compile(g));
+    };
+    const std::string refused = errors(4);
+    Check(refused.find("row 1 ('clip1_384.wav') has 5 characters and 4 Mel frames, and 'Aligner' gives every character at least one frame") != std::string::npos &&
+              refused.find("leave the row out") != std::string::npos,
+          "A7: refused by its number and file, in its words: " + refused);
+    const std::string read = errors(5);
+    Check(read.empty(), "as many frames as characters are read: " + read);
 }
 
 }  // namespace

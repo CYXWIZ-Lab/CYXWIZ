@@ -237,14 +237,22 @@ set(ENGINE_SOURCES
     src/core/image_batchers.cpp
     src/core/image_dataset_batcher.cpp
     src/core/image_quality_analysis.cpp
+    src/core/prepared_image_rows.cpp
     src/core/prepared_image_set.cpp
     src/core/image_index.cpp
     src/core/image_split_counts.cpp
+    src/core/media_row_filter_index.cpp  # which files a Row Filter leaves out, by the set's index
     src/core/image_split_presentation.cpp
     src/core/image_index_service.cpp
     src/core/image_profile_presentation.cpp
     src/core/image_gallery_presentation.cpp
+    src/core/sample_gallery_presentation.cpp
+    src/core/sample_parts.cpp
+    src/core/graph_sounds.cpp
+    src/core/recipe_presentation.cpp
+    src/core/leave_out.cpp
     src/core/image_recipe_presentation.cpp
+    src/core/sound_recipe_presentation.cpp
     src/core/image_pixels.cpp
     src/core/image_viewer.cpp
     src/core/image_pipeline_preview.cpp
@@ -256,7 +264,19 @@ set(ENGINE_SOURCES
     src/core/audio_manifest.cpp
     src/core/prepared_audio_reader.cpp
     src/core/prepared_audio_set.cpp
-    src/core/speech_batcher.cpp
+    src/core/data_types.cpp
+    src/core/data_parts.cpp
+    src/core/part_reader.cpp
+    src/core/counted_list_reader.cpp
+    src/core/picture_reader.cpp
+    src/core/sound_reader.cpp
+    src/core/column_check.cpp
+    src/core/data_columns_presentation.cpp
+    src/core/table_head.cpp
+    src/core/data_loader_presentation.cpp
+    src/core/data_loader_facts.cpp
+    src/core/batch_view_presentation.cpp
+    src/core/batch_preview_source.cpp
     src/core/pitch_statistics_fit.cpp
     src/core/project_cache_dir.cpp
     src/core/waveform_batch.cpp
@@ -270,6 +290,13 @@ set(ENGINE_SOURCES
     src/core/asset_preview_task.cpp
     src/core/audio_player.cpp  # the one place miniaudio is compiled
     src/core/clip_preview.cpp
+    src/core/heard_clip.cpp
+    src/core/sound_recipe_preview.cpp
+    src/core/sound_index.cpp
+    src/core/sound_index_service.cpp
+    src/core/sound_gallery_presentation.cpp
+    src/core/sound_profile_presentation.cpp
+    src/core/sound_feature_stats.cpp
     src/core/sound_presentation.cpp
     src/core/model_window_presentation.cpp
     src/core/model_window_session.cpp
@@ -318,9 +345,12 @@ set(ENGINE_SOURCES
     src/core/dashboard/dashboard_runtime.cpp
     src/core/dashboard/text_words.cpp
     src/core/dashboard/dashboard_session.cpp
+    src/core/dashboard/dashboard_samples.cpp
+    src/core/dashboard/sample_waves.cpp
     src/core/pipeline_executor.cpp  # Unified Canvas Phase 2: Moved from data_studio
     src/core/combine_predictions.cpp  # Combine Predictions SQL builder (TOFIX274 274.4a)
     src/core/filter_condition.cpp  # Row Filter condition language (TOFIX129 B-5)
+    src/core/filter_condition_sql.cpp
     src/core/dataset_lineage.cpp
     src/core/sql_transform.cpp  # TOFIX101 package C SQL step
     src/core/pipeline_execution_task.cpp  # Task-backed Data Studio execution
@@ -579,6 +609,7 @@ set(ENGINE_SOURCES
     src/gui/properties_truth.cpp
     src/gui/properties_compiled_card.cpp
     src/gui/properties_kernel_grid.cpp
+    src/gui/properties_data_loader.cpp
     src/core/compiled_node_presentation.cpp
     src/core/node_explainer_cyx_decoder.cpp
     src/gui/panels/node_info_explainer.cpp
@@ -605,6 +636,9 @@ set(ENGINE_SOURCES
     src/core/archive_extract.cpp
     src/core/cloud_connection.cpp
     src/core/test_results_presentation.cpp
+    src/core/row_errors_presentation.cpp
+    src/core/test_rows_table.cpp
+    src/core/tested_rows.cpp
     src/core/pair_scores_chart.cpp
     src/core/test_evaluation_tables.cpp
     src/core/kept_tests.cpp
@@ -637,7 +671,6 @@ set(ENGINE_SOURCES
     src/core/html_table.cpp
     src/core/language_results.cpp
     src/core/variables_presentation.cpp
-    src/core/paired_columns.cpp
     src/core/plot_script.cpp
     src/core/script_keys.cpp
     src/core/editor/text_document.cpp
@@ -664,11 +697,12 @@ set(ENGINE_SOURCES
     src/gui/data_input_dialog_preview.cpp
     src/gui/data_input_dialog_profile.cpp
     src/gui/data_input_dialog_helpers.cpp
-    src/gui/data_input_dialog_filter_tabs.cpp
+    src/gui/data_input_dialog_columns.cpp
+    src/gui/data_input_columns_page.cpp
+    src/gui/data_input_table_check.cpp
     src/gui/data_input_dialog_status_tabs.cpp
     src/gui/data_input_dialog_summary.cpp
     src/gui/data_input_dialog_sequence.cpp
-    src/gui/data_input_dialog_paired_speech.cpp
     src/gui/data_input_dialog_source_options.cpp
     src/gui/data_input_dialog_text_cut.cpp
     src/gui/data_input_dialog_cloud_source.cpp
@@ -679,6 +713,11 @@ set(ENGINE_SOURCES
     src/gui/data_input_dialog_hdf5_apply.cpp
     src/gui/data_io_dialogs.cpp
     src/gui/data_loader_generation_tab.cpp
+    src/gui/data_loader_dialog.cpp
+    src/gui/data_loader_dialog_pins.cpp
+    src/gui/data_loader_dialog_batch.cpp
+    src/gui/data_loader_dialog_checkpoints.cpp
+    src/gui/data_loader_widgets.cpp
     src/gui/generation_settings_widgets.cpp
     src/gui/generation_preview_view.cpp
     src/core/data_convert_task.cpp
@@ -726,6 +765,7 @@ set(ENGINE_SOURCES
     src/gui/ui_buttons.cpp
     src/gui/ui_tokens.cpp
     src/gui/ui_widgets.cpp
+    src/gui/measure_table.cpp
     src/gui/plugin_permission_request.cpp
     src/gui/plugin_ui_kit.cpp
     src/gui/frame_metrics.cpp
@@ -976,8 +1016,14 @@ set(ENGINE_SOURCES
     src/gui/data_studio/profile_view.cpp
     src/gui/data_studio/image_profile_view.cpp
     src/gui/data_studio/image_gallery_view.cpp
+    src/gui/data_studio/samples_view.cpp
+    src/gui/data_studio/sound_gallery_view.cpp
+    src/gui/data_studio/sound_profile_view.cpp
     src/gui/data_studio/image_viewer_view.cpp
-    src/gui/data_studio/image_recipe_view.cpp
+    src/gui/data_studio/recipe_view.cpp
+    src/gui/data_studio/picture_recipe.cpp
+    src/gui/data_studio/sound_recipe.cpp
+    src/gui/data_studio/leave_out_action.cpp
     src/gui/image_thumbnails.cpp
     src/gui/data_studio/missing_view.cpp
     src/gui/data_studio/explore_tab.cpp
@@ -1001,6 +1047,7 @@ set(ENGINE_SOURCES
     src/gui/data_studio/publish_view.cpp
     src/gui/data_studio/results_view.cpp
     src/gui/data_studio/test_view.cpp
+    src/gui/data_studio/row_errors_view.cpp
     src/gui/data_studio/test_errors_by_value.cpp
     src/gui/data_studio/explore_plots.cpp
     src/gui/data_studio/folds_view.cpp
@@ -1008,6 +1055,7 @@ set(ENGINE_SOURCES
     src/gui/dashboard/dashboard_window.cpp
     src/gui/dashboard/dashboard_sparse.cpp
     src/gui/dashboard/dashboard_links.cpp
+    src/gui/dashboard/samples_card.cpp
     src/gui/data_studio/visualizer.cpp
     src/gui/data_studio/data_studio_panel.cpp
     src/gui/data_studio/data_studio_panel_render.cpp
@@ -1256,6 +1304,7 @@ set(ENGINE_HEADERS
     src/gui/data_studio/query_editor.h
     src/gui/data_studio/profile_view.h
     src/gui/data_studio/test_view.h
+    src/gui/data_studio/row_errors_view.h
     src/gui/data_studio/test_errors_by_value.h
     src/gui/data_studio/explore_plots.h
     src/gui/data_studio/folds_view.h
@@ -3763,6 +3812,7 @@ add_test(NAME model_input_normalization COMMAND test_model_input_normalization)
 add_executable(test_graph_fingerprint tests/test_graph_fingerprint.cpp src/core/graph_fingerprint.cpp
     src/core/graph_topology_utils.cpp)
 target_include_directories(test_graph_fingerprint PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_graph_fingerprint PRIVATE nlohmann_json::nlohmann_json)
 if(WIN32)
     target_compile_definitions(test_graph_fingerprint PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
@@ -6476,6 +6526,21 @@ add_custom_target(copy_test_training_checkpoint_fixture
 )
 add_dependencies(test_training_checkpoint copy_test_training_checkpoint_fixture)
 
+# ===== Test: how a run ends (Stop after steps and minutes, the epochs, early stopping), a resume past it, and the
+# largest batch that fits, on a real run (TOFIX222) =====
+add_executable(test_run_ends tests/test_run_ends.cpp)
+configure_training_executor_harness(test_run_ends)
+
+# ===== Test: the rules of a run's end, its clock, and what its record says of the wait and of a try (TOFIX222) =====
+add_executable(test_run_limit tests/test_run_limit.cpp)
+configure_training_executor_harness(test_run_limit)
+add_test(NAME run_limit COMMAND test_run_limit)
+
+# ===== Test: the search for the largest batch that fits, with a step made up by the test (TOFIX222) =====
+add_executable(test_largest_batch tests/test_largest_batch.cpp)
+configure_training_executor_harness(test_largest_batch)
+add_test(NAME largest_batch COMMAND test_largest_batch)
+
 # ===== Test: the tokenizer kept in every checkpoint (TOFIX159) =====
 add_executable(test_checkpoint_tokenizer
     tests/test_checkpoint_tokenizer.cpp)
@@ -6756,7 +6821,31 @@ target_link_libraries(test_audio_manifest PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_manifest PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_manifest)
 
-# ===== Test: paired speech sources: recordings with their text, file shapes, unusable rows, refusals (TOFIX251 251.11) =====
+# ===== Test: the index of an audio dataset: what is found in its recordings, what is kept, what Samples shows =====
+add_executable(test_sound_index
+    tests/test_sound_index.cpp
+)
+target_link_libraries(test_sound_index PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sound_index PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_sound_index)
+
+# ===== Test: the profile of an audio dataset, its features' statistics and its prepared sets =====
+add_executable(test_sound_profile
+    tests/test_sound_profile.cpp
+)
+target_link_libraries(test_sound_profile PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sound_profile PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_sound_profile)
+
+# ===== Test: the parts of the split and what the model hears, as Samples shows them =====
+add_executable(test_samples_of_a_graph
+    tests/test_samples_of_a_graph.cpp
+)
+target_link_libraries(test_samples_of_a_graph PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_samples_of_a_graph PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_samples_of_a_graph)
+
+# ===== Test: the texts of recordings read by character and the numbers counted for them, against Python (TOFIX251 251.11) =====
 add_executable(test_paired_speech_source
     tests/test_paired_speech_source.cpp
 )
@@ -6764,21 +6853,233 @@ target_link_libraries(test_paired_speech_source PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_paired_speech_source PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_paired_speech_source)
 
-# ===== Test: the paired speech batcher: text, speaker, durations and audio fields, order, resume, refusals (TOFIX251 251.12) =====
-add_executable(test_speech_batcher
-    tests/test_speech_batcher.cpp
+# ===== Test: the Data Loader's settings for every type of data: absent is off, refusals by name, conflicts, declared once (TOFIX222) =====
+add_executable(test_loader_settings
+    tests/test_loader_settings.cpp
 )
-target_link_libraries(test_speech_batcher PRIVATE cyxwiz-engine-lib)
-target_link_libraries(test_speech_batcher PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
-configure_training_executor_harness(test_speech_batcher)
+target_link_libraries(test_loader_settings PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_loader_settings PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_loader_settings)
 
-# ===== Test: a graph on a paired speech Data Input's named pins trains, resumes and is tested (TOFIX251 251.13) =====
+# ===== Test: the types of data: what a column is taken for (TOFIX222) =====
+add_executable(test_data_types
+    tests/test_data_types.cpp
+)
+target_link_libraries(test_data_types PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_data_types PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_data_types)
+
+# ===== Test: the Dashboard's Samples widget: what a column's cells are, a page of rows, the files and their waves (TOFIX222) =====
+add_executable(test_dashboard_samples
+    tests/test_dashboard_samples.cpp
+)
+target_link_libraries(test_dashboard_samples PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_dashboard_samples PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_dashboard_samples)
+
+# ===== Test: the pins of a Data Loader as data (TOFIX222) =====
+add_executable(test_data_parts
+    tests/test_data_parts.cpp
+)
+target_link_libraries(test_data_parts PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_data_parts PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_data_parts)
+
+# ===== Test: the rows of a batch for one pin (TOFIX222) =====
+add_executable(test_part_reader
+    tests/test_part_reader.cpp
+)
+target_link_libraries(test_part_reader PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_part_reader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_part_reader)
+
+# ===== Test: a column that names picture files, read by a Picture pin: the batches of a set of pictures, bit for bit (TOFIX222) =====
+add_executable(test_picture_reader
+    tests/test_picture_reader.cpp
+)
+target_link_libraries(test_picture_reader PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_picture_reader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_picture_reader)
+
+# ===== Test: a column that names sound files, read by a Sound pin: the batches of a set of sounds, bit for bit; lists counted in a sound (TOFIX222) =====
+add_executable(test_sound_reader
+    tests/test_sound_reader.cpp
+)
+target_link_libraries(test_sound_reader PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sound_reader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_sound_reader)
+
+# ===== Test: what Apply finds in the cells of a table's columns, each type's own check, one of a type from outside (TOFIX222) =====
+add_executable(test_column_check
+    tests/test_column_check.cpp
+)
+target_link_libraries(test_column_check PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_column_check PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_column_check)
+
+# ===== Test: the batches of a Data Loader's pins: a part a pin, the order of the rows, resume, refusals, a type from outside (TOFIX222) =====
+add_executable(test_pins_batcher
+    tests/test_pins_batcher.cpp
+)
+target_link_libraries(test_pins_batcher PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_pins_batcher PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_pins_batcher)
+
+# ===== Test: the pins of a Data Loader are what trains: compile, train, resume, test, show, export, refusals (TOFIX222) =====
+add_executable(test_pins_training
+    tests/test_pins_training.cpp
+)
+target_link_libraries(test_pins_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_pins_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_pins_training)
+
+# ===== Test: pictures a table names, in a graph: steps of a pin, compile, train, resume, test, refusals (TOFIX222) =====
+add_executable(test_picture_pins
+    tests/test_picture_pins.cpp
+)
+target_link_libraries(test_picture_pins PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_picture_pins PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_picture_pins)
+
+# ===== Test: a model that learns to give its own input back: compile, train, resume, test, refusals (TOFIX222) =====
+add_executable(test_input_as_answer
+    tests/test_input_as_answer.cpp
+)
+target_link_libraries(test_input_as_answer PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_input_as_answer PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_input_as_answer)
+
+# ===== Test: a test's rows by their error, and a page of them read again (TOFIX222) =====
+add_executable(test_row_errors_presentation
+    tests/test_row_errors_presentation.cpp
+)
+target_link_libraries(test_row_errors_presentation PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_row_errors_presentation)
+add_test(NAME row_errors_presentation COMMAND test_row_errors_presentation)
+add_executable(test_tested_rows
+    tests/test_tested_rows.cpp
+)
+target_link_libraries(test_tested_rows PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_tested_rows PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_tested_rows)
+add_executable(test_row_errors_view
+    tests/test_row_errors_view.cpp
+)
+target_link_libraries(test_row_errors_view PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_row_errors_view PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui implot::implot SndFile::sndfile)
+configure_training_executor_harness(test_row_errors_view)
+
+# ===== Test: the Data Input's Columns page as data (TOFIX222) =====
+add_executable(test_data_columns_presentation
+    tests/test_data_columns_presentation.cpp
+)
+target_link_libraries(test_data_columns_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_data_columns_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_data_columns_presentation)
+
+# ===== Test: the start of a table's file, read as the load reads it (TOFIX222) =====
+add_executable(test_table_head
+    tests/test_table_head.cpp
+)
+target_link_libraries(test_table_head PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_table_head PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_table_head)
+
+# ===== Test: the Data Input's window drawn without one: its Columns page, what Apply writes, Undo (TOFIX222) =====
+add_executable(test_data_input_dialog
+    tests/test_data_input_dialog.cpp
+)
+target_link_libraries(test_data_input_dialog PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_data_input_dialog PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+target_compile_definitions(test_data_input_dialog PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+configure_training_executor_harness(test_data_input_dialog)
+
+# ===== Test: the Data Loader as its screens show it: edits, what a setting means for the data, a row a pin (TOFIX222) =====
+add_executable(test_data_loader_presentation
+    tests/test_data_loader_presentation.cpp
+)
+target_link_libraries(test_data_loader_presentation PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_data_loader_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_data_loader_presentation)
+
+# ===== Test: a batch for the screen: a cell a pin, the filler measured, and the rows a run's own batchers give (TOFIX222) =====
+add_executable(test_batch_preview
+    tests/test_batch_preview.cpp
+)
+target_link_libraries(test_batch_preview PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_batch_preview PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_batch_preview)
+
+# ===== Test: the Data Loader's dialog drawn without a window: its tabs, what Apply writes, a pin and its wires, a batch (TOFIX222) =====
+add_executable(test_data_loader_dialog
+    tests/test_data_loader_dialog.cpp
+)
+target_link_libraries(test_data_loader_dialog PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_data_loader_dialog PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_data_loader_dialog)
+
+# ===== Test: which rows make which batch: class balancing as a table's, every other loader setting, resume (TOFIX222) =====
+add_executable(test_row_order
+    tests/test_row_order.cpp
+)
+target_link_libraries(test_row_order PRIVATE cyxwiz-training-core)
+
+# ===== Test: the Data Loader's settings on pictures, sounds and speech: rows and draws as recorded, batches made ahead (TOFIX222) =====
+add_executable(test_media_loader
+    tests/test_media_loader.cpp
+)
+target_link_libraries(test_media_loader PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_media_loader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_media_loader)
+
+# ===== Test: the Data Loader's settings on tables: in memory, on disk, sparse, token sequences, time series; rows as recorded (TOFIX222) =====
+add_executable(test_table_loader
+    tests/test_table_loader.cpp
+)
+target_link_libraries(test_table_loader PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_table_loader PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_table_loader)
+
+# ===== Test: the batches of recordings with their texts: a table of Sound, Text, Category and Number list pins, order, resume, refusals (TOFIX251 251.12, TOFIX222) =====
+add_executable(test_sounds_beside_texts
+    tests/test_sounds_beside_texts.cpp
+)
+target_link_libraries(test_sounds_beside_texts PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sounds_beside_texts PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_sounds_beside_texts)
+
+# ===== Test: the batches of the speech and matching-pairs examples, and of a file of one's own, as recorded (TOFIX222) =====
+add_executable(test_sound_batches_recorded
+    tests/test_sound_batches_recorded.cpp
+)
+target_link_libraries(test_sound_batches_recorded PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sound_batches_recorded PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+target_compile_definitions(test_sound_batches_recorded PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
+configure_training_executor_harness(test_sound_batches_recorded)
+
+# ===== Test: a graph on a table of recordings' named pins trains, resumes and is tested (TOFIX251 251.13) =====
 add_executable(test_speech_training
     tests/test_speech_training.cpp
 )
 target_link_libraries(test_speech_training PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_speech_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_speech_training)
+
+# ===== Test: two encoders that learn matching pairs train, stop, resume and are tested (TOFIX222) =====
+add_executable(test_matching_pairs_training
+    tests/test_matching_pairs_training.cpp
+)
+target_link_libraries(test_matching_pairs_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_matching_pairs_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_matching_pairs_training)
+
+# ===== Test: one step of a matching pairs model, and what else reads such a model (TOFIX222) =====
+add_executable(test_matching_pairs_model
+    tests/test_matching_pairs_model.cpp
+)
+target_link_libraries(test_matching_pairs_model PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_matching_pairs_model PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_matching_pairs_model)
 
 # ===== Test: a trained speech model speaks from its checkpoint folder alone (TOFIX251 251.18) =====
 add_executable(test_speak_model
@@ -6836,6 +7137,30 @@ add_executable(test_noise_removal_example
 target_link_libraries(test_noise_removal_example PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_noise_removal_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_noise_removal_example)
+
+# ===== Test: the matching pairs examples: one graph in each form on one set, a short run, what length alone finds; --measure prints their figures (TOFIX222) =====
+add_executable(test_matching_pairs_example
+    tests/test_matching_pairs_example.cpp
+)
+target_link_libraries(test_matching_pairs_example PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_matching_pairs_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_matching_pairs_example)
+
+# ===== Test: the example of pictures and texts: a caption finds its picture and a picture its caption; --measure prints the README's figures (TOFIX222) =====
+add_executable(test_pictures_and_texts_example
+    tests/test_pictures_and_texts_example.cpp
+)
+target_link_libraries(test_pictures_and_texts_example PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_pictures_and_texts_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_pictures_and_texts_example)
+
+# ===== Test: the example of odd readings: a model of normal rows puts the odd ones on top by their error; --measure prints the README's figures (TOFIX222) =====
+add_executable(test_odd_readings_example
+    tests/test_odd_readings_example.cpp
+)
+target_link_libraries(test_odd_readings_example PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_odd_readings_example PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_odd_readings_example)
 
 # ===== Test: the Speak window's jobs: load, speak, cancel, close, take turns (TOFIX251 251.19) =====
 add_executable(test_speak_session
@@ -6924,6 +7249,17 @@ if(MSVC)  # the node registry is built on the main thread
     target_link_options(test_speaker_graph_training PRIVATE /STACK:4194304)
 endif()
 
+# ===== Test: a saved sound model opens where its recordings are not loaded =====
+add_executable(test_sound_model_without_data
+    tests/test_sound_model_without_data.cpp
+)
+target_link_libraries(test_sound_model_without_data PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_sound_model_without_data PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_sound_model_without_data)
+if(MSVC)  # the node registry is built on the main thread
+    target_link_options(test_sound_model_without_data PRIVATE /STACK:4194304)
+endif()
+
 # ===== Test: the audio clip policy: head, centre, random and whole clips, each clip's frames, lengths, replay (TOFIX251 251.7) =====
 add_executable(test_audio_clip_policy
     tests/test_audio_clip_policy.cpp
@@ -6976,6 +7312,30 @@ add_executable(test_audio_voice_activity
 target_link_libraries(test_audio_voice_activity PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
 target_link_libraries(test_audio_voice_activity PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_voice_activity)
+
+# ===== Test: Even Out the Level, each recording brought to one level when it is prepared, its order with Voice Activity, the set's key, Normalize's statistics after it (TOFIX137) =====
+add_executable(test_even_level
+    tests/test_even_level.cpp
+)
+target_link_libraries(test_even_level PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(test_even_level PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_even_level)
+
+# ===== Test: Row Filters over recordings and pictures: who is left out of which part, by condition and by name (TOFIX137) =====
+add_executable(test_media_row_filter
+    tests/test_media_row_filter.cpp
+)
+target_link_libraries(test_media_row_filter PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(test_media_row_filter PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_media_row_filter)
+
+# ===== Test: Data Studio > Prepare > Recipe for recordings and pictures: its rows, moves, additions, filters, Leave out, Fix in Prepare (TOFIX137) =====
+add_executable(test_recipe_presentation
+    tests/test_recipe_presentation.cpp
+)
+target_link_libraries(test_recipe_presentation PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+target_link_libraries(test_recipe_presentation PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_recipe_presentation)
 
 # ===== Test: the Audio Augmentation's recorded noise and rooms, and made rooms, on Train clips (TOFIX251 251.21a) =====
 add_executable(test_audio_augmentation_recordings
@@ -8931,6 +9291,17 @@ set_target_properties(test_image_gallery_presentation PROPERTIES
 )
 add_test(NAME image_gallery_presentation COMMAND test_image_gallery_presentation)
 
+# ===== Test: the page of a set's samples, whatever their type =====
+add_executable(test_sample_gallery_presentation
+    tests/test_sample_gallery_presentation.cpp
+)
+target_link_libraries(test_sample_gallery_presentation PRIVATE cyxwiz-engine-lib)
+set_target_properties(test_sample_gallery_presentation PROPERTIES
+    CXX_STANDARD 20
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME sample_gallery_presentation COMMAND test_sample_gallery_presentation)
+
 # ===== Test: Data Studio > Prepare's image recipe (TOFIX178 1.6) =====
 add_executable(test_image_recipe_presentation
     tests/test_image_recipe_presentation.cpp
@@ -9706,6 +10077,19 @@ target_compile_definitions(test_oracle_audio_activity PRIVATE
     CYXWIZ_AUDIO_ACTIVITY_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_activity_reference.json")
 set_target_properties(test_oracle_audio_activity PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# ===== Oracle: recordings brought to one level against torch and torchaudio (TOFIX137) =====
+# cyxwiz/audio_dsp.h (EvenLevel, ValidateLevel),
+# fixtures/audio_level_reference.json (reference/generate_audio_level_fixtures.py, run
+# from the oracle venv).
+add_executable(test_oracle_audio_level
+    tests/oracle/test_oracle_audio_level.cpp
+)
+target_include_directories(test_oracle_audio_level PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include)
+target_link_libraries(test_oracle_audio_level PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_audio_level PRIVATE
+    CYXWIZ_AUDIO_LEVEL_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_level_reference.json")
+set_target_properties(test_oracle_audio_level PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # ===== Oracle: a mask on a sound's spectrum, back to sound (TOFIX251 251.21d) =====
 # cyxwiz/audio_layers.h (ApplyMaskModule) and, by own lengths, cyxwiz/audio_dsp.h
 # (Stft, StftAdjoint, InverseStft, InverseStftAdjoint, ValidateInverseStft),
@@ -9747,6 +10131,27 @@ target_compile_definitions(test_oracle_speaker_layers PRIVATE
     CYXWIZ_SPEAKER_LAYERS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/speaker_layers_pytorch.json")
 set_target_properties(test_oracle_speaker_layers PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# ===== Oracle: two encoders that learn matching pairs (TOFIX222) =====
+# PairedEmbeddings (cyxwiz/layers/paired_embeddings.h) and MatchingPairsLoss
+# (cyxwiz/losses/matching_pairs.h), fixtures/matching_pairs_pytorch.json
+# (reference/generate_matching_pairs_fixtures.py, run from the oracle venv).
+# The backend's src folder: the observer of copies to the host.
+add_executable(test_oracle_matching_pairs
+    tests/oracle/test_oracle_matching_pairs.cpp
+)
+target_include_directories(test_oracle_matching_pairs PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+target_link_libraries(test_oracle_matching_pairs PRIVATE nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_matching_pairs PRIVATE
+    CYXWIZ_MATCHING_PAIRS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/matching_pairs_pytorch.json")
+set_target_properties(test_oracle_matching_pairs PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# The time and memory of a step of the two as the batch grows.
+add_executable(cyxwiz-bench-matching-pairs tests/tool_bench_matching_pairs.cpp)
+target_include_directories(cyxwiz-bench-matching-pairs PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_link_libraries(cyxwiz-bench-matching-pairs PRIVATE cyxwiz-backend)
+
 # ===== Oracle: every pair of rows compared (TOFIX251 251.21e) =====
 # ComputePairVerification (core/metric_learning_metrics.h): equal error rate,
 # threshold and detection cost, fixtures/pair_verification_numpy.json
@@ -9763,6 +10168,23 @@ if(WIN32)
     target_compile_definitions(test_oracle_pair_verification PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
 set_target_properties(test_oracle_pair_verification PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+# ===== Oracle: the best right answer of each row (TOFIX222) =====
+# SearchRows (core/metric_learning_metrics.h), which Retrieval Metrics and the
+# recall of matching pairs read: fixtures/row_search_numpy.json
+# (reference/generate_row_search_fixtures.py, run from the oracle venv).
+add_executable(test_oracle_row_search
+    tests/oracle/test_oracle_row_search.cpp
+)
+target_include_directories(test_oracle_row_search PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_oracle_row_search PRIVATE
+    cyxwiz-training-core nlohmann_json::nlohmann_json cyxwiz-backend)
+target_compile_definitions(test_oracle_row_search PRIVATE
+    CYXWIZ_ROW_SEARCH_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/row_search_numpy.json")
+if(WIN32)
+    target_compile_definitions(test_oracle_row_search PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_oracle_row_search PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 # ===== Oracle: the pitch of speech (TOFIX251 251.20b) =====
 # audio::MeasurePitch (cyxwiz/audio_dsp.h) against the paper's sums in float64,
@@ -10796,12 +11218,12 @@ target_link_libraries(test_machine_capability PRIVATE cyxwiz-training-core)
 add_executable(test_extension_graph_document tests/test_extension_graph_document.cpp)
 target_link_libraries(test_extension_graph_document PRIVATE cyxwiz-training-core)
 
-# ===== Test: a paired speech set's parts on its Data Loader, on load and as its source and category change; removed links named (TOFIX251 251.13, 251.13b) =====
-add_executable(test_data_loader_part_pins tests/test_data_loader_part_pins.cpp)
-target_link_libraries(test_data_loader_part_pins PRIVATE cyxwiz-training-core)
-add_test(NAME data_loader_part_pins COMMAND test_data_loader_part_pins)
+# ===== Test: a Data Loader's pins from its saved list, on load and through every change of it, with their links (TOFIX222) =====
+add_executable(test_data_loader_pins tests/test_data_loader_pins.cpp)
+target_link_libraries(test_data_loader_pins PRIVATE cyxwiz-training-core)
+add_test(NAME data_loader_pins COMMAND test_data_loader_pins)
 
-# ===== Test: a paired speech Data Input's pins bound at Compile, each refusal by its words (TOFIX251 251.13) =====
+# ===== Test: the pins of a table of recordings bound at Compile, each refusal by its words (TOFIX251 251.13) =====
 add_executable(test_graph_compiler_paired tests/test_graph_compiler_paired.cpp)
 target_link_libraries(test_graph_compiler_paired PRIVATE cyxwiz-training-core)
 # The node registry is built inside the first Compile (two registration
@@ -10874,6 +11296,24 @@ if(MSVC)
     target_link_options(test_noise_removal_compile PRIVATE /STACK:4194304)
 endif()
 add_test(NAME noise_removal_compile COMMAND test_noise_removal_compile)
+
+# ===== Test: two encoders that learn matching pairs at Compile: the right graph in both forms, each refusal and warning by its words, what the compiled graph says (TOFIX222) =====
+add_executable(test_graph_compiler_matching_pairs tests/test_graph_compiler_matching_pairs.cpp)
+target_link_libraries(test_graph_compiler_matching_pairs PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_graph_compiler_matching_pairs PRIVATE /STACK:4194304)
+endif()
+add_test(NAME graph_compiler_matching_pairs COMMAND test_graph_compiler_matching_pairs)
+
+# ===== Test: the Data Loader's settings held against the data at Compile: each error, warning and note by its words (TOFIX222) =====
+add_executable(test_loader_settings_compile tests/test_loader_settings_compile.cpp)
+target_link_libraries(test_loader_settings_compile PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_loader_settings_compile PRIVATE /STACK:4194304)
+endif()
+add_test(NAME loader_settings_compile COMMAND test_loader_settings_compile)
 
 # ===== Test: a sound of any length through a model in pieces that fade into each other (TOFIX251 251.21d) =====
 add_executable(test_sound_pieces tests/test_sound_pieces.cpp)
@@ -11150,10 +11590,13 @@ set(CYXWIZ_ORACLE_TESTS
     test_oracle_audio_kaldi
     test_oracle_audio_measures
     test_oracle_audio_activity
+    test_oracle_audio_level
     test_oracle_apply_mask
     test_oracle_sound_losses
     test_oracle_speaker_layers
+    test_oracle_matching_pairs
     test_oracle_pair_verification
+    test_oracle_row_search
     test_oracle_audio_pitch
     test_oracle_audio_pitch_digits
     test_computation_truth_batchnorm1d
@@ -11230,9 +11673,38 @@ set(CYXWIZ_ORACLE_TESTS
     test_modality_batcher_drop_last
     test_audio_ingress
     test_audio_manifest
+    test_sound_index
+    test_sound_profile
+    test_samples_of_a_graph
     test_paired_speech_source
-    test_speech_batcher
+    test_loader_settings
+    test_data_types
+    test_dashboard_samples
+    test_data_parts
+    test_part_reader
+    test_picture_reader
+    test_sound_reader
+    test_column_check
+    test_pins_batcher
+    test_pins_training
+    test_picture_pins
+    test_input_as_answer
+    test_tested_rows
+    test_row_errors_view
+    test_data_columns_presentation
+    test_table_head
+    test_data_input_dialog
+    test_data_loader_presentation
+    test_batch_preview
+    test_data_loader_dialog
+    test_row_order
+    test_media_loader
+    test_table_loader
+    test_sounds_beside_texts
+    test_sound_batches_recorded
     test_speech_training
+    test_matching_pairs_training
+    test_matching_pairs_model
     test_speak_model
     test_speak_session
     test_speech_conv_training
@@ -11240,15 +11712,22 @@ set(CYXWIZ_ORACLE_TESTS
     test_tiny_tts_example
     test_tiny_tts_pitch_example
     test_noise_removal_example
+    test_matching_pairs_example
+    test_pictures_and_texts_example
+    test_odd_readings_example
     test_sound_presentation
     test_audio_training
     test_speaker_graph_compile
     test_speaker_graph_training
+    test_sound_model_without_data
     test_audio_clip_policy
     test_audio_normalize
     test_audio_deltas
     test_audio_feature_options
     test_audio_voice_activity
+    test_even_level
+    test_media_row_filter
+    test_recipe_presentation
     test_audio_augmentation_recordings
     test_noise_removal_training
     test_clean_model
@@ -11261,6 +11740,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_role_transform
     test_normalize_from_checkpoint
     test_run_test_trained_labels
+    test_run_ends
     test_sequence_ignore_index
     test_one_batch_type
     test_token_lengths

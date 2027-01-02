@@ -311,6 +311,7 @@ Plugin Manager's **Install...** and `cyxwiz-plugin-check` show them.
 | `std::map<std::string, Tensor> GetParameters()`, `SetParameters(...)`, `GetGradients()` | The module has weights. The three use the same keys; `SetParameters` may get only some keys |
 | `bool HasParameters() const` | The module has weights (return `true`) |
 | `std::vector<std::string> GetStateNames() const` | `GetParameters` also returns state the module keeps but does not train, such as BatchNorm's running statistics: name those keys. They need no gradient; the optimizer leaves them, the gradient check skips them, and saved models keep them |
+| `std::vector<std::string> GetNoDecayNames() const` | Some weights must not shrink, such as a learned scale: name those keys. Weight decay and an L1 or L2 penalty leave them alone, whatever the optimizer node says |
 | `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const` | Your forward keeps more than its output for the backward pass (attention weights, gate values, a mask): return how many elements, per sample of that shape (no batch axis). The Engine's training-memory estimate (Compile, F7) adds it |
 | `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const` | Your backward allocates large temporaries while it runs (unfolded input columns): return their elements per sample, without the gradients of its output and input. When your forward needs more, return that instead, less one output and one input. Only the largest over the model counts |
 | `IncrementalDecoding GetIncrementalDecoding() const` | Return `PositionWise` when each output position depends only on the same input position (activations, per-position layers) |
@@ -333,6 +334,9 @@ All members have empty defaults; override what you need. The
 `val_accuracy`, `learning_rate` and `custom_metrics`. In `OnEpochEnd` and
 `ShouldStopEarly`, `val_loss` is NaN when the epoch did not validate (test it
 with `std::isnan`): a loss may be below 0, so no number stands for "none".
+`train_accuracy` and `val_accuracy` are below 0 when there is none: the run
+counts no right answers (time to event, clean sound, matching pairs), or the
+epoch did not validate.
 
 | Member | Called today |
 |---|---|

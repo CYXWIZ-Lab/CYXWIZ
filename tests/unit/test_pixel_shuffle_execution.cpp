@@ -25,7 +25,7 @@ TEST_CASE("PixelShuffle rejects empty and unrepresentable geometry before "
     REQUIRE_THROWS_AS(layer.Forward(empty), std::runtime_error);
     REQUIRE_THROWS_AS(layer.Backward(empty), std::runtime_error);
   }
-  if (sizeof(size_t) > sizeof(int)) {
+  if constexpr (sizeof(size_t) > sizeof(int)) {
     // Metadata-only Tensor avoids a multi-GB allocation. The provider
     // dimension guard must reject before any attempt to read its storage.
     const size_t extent =

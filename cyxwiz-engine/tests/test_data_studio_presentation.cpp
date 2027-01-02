@@ -343,25 +343,33 @@ int main() {
         images.nodes[0].labels_csv.clear();
         Check(Build(images).sources[0].source_note == "image folder, class folders", "Bring in: class folders");
 
-        // Audio is never shown as a table: a folder of clips, a paired speech file.
+        // Audio is never shown as a table: a folder of clips.
         Input audio;
         GraphNode digits = Node(2, NodeType::DataInput, "Spoken digits");
         digits.folder_path = "D:/data/spoken_digits";
         digits.dataset_name = "digits";
         GraphNode speech = Node(3, NodeType::DataInput, "Speech");
-        speech.file_path = "D:/data/speech/metadata.csv";
+        speech.folder_path = "D:/data/speech";
         speech.dataset_name = "speech";
         audio.nodes = {digits, speech};
         Dataset clips{"digits", "", 400, 1, false};
         clips.unit = "clips";
-        Dataset recordings{"speech", "", 398, 1, false};
-        recordings.unit = "recordings with text";
-        audio.datasets = {clips, recordings};
+        Dataset spoken{"speech", "", 398, 1, false};
+        spoken.unit = "clips";
+        audio.datasets = {clips, spoken};
         const View heard = Build(audio);
-        Check(heard.sources.size() == 2 && heard.sources[0].size == "400 clips" &&
-                  heard.sources[0].source_note == "audio folder" && heard.sources[1].size == "398 recordings with text" &&
-                  heard.sources[1].source_note == "paired speech file" && heard.sources[1].file == speech.file_path,
-              "Bring in: an audio folder and a paired speech file, by what their rows are: " + heard.sources[1].size);
+        Check(heard.sources.size() == 2 && heard.sources[0].size == "400 clips" && heard.sources[0].source_note == "audio folder",
+              "Bring in: an audio folder, by what its rows are: " + heard.sources[0].size);
+
+        // Recordings have an index table too.
+        audio.image_index_progress["digits"] = "120 of 400";
+        audio.datasets.push_back({"speech_index", "", 398, 15, true});
+        const View listed = Build(audio);
+        const auto& rows = listed.rail[0].items;
+        Check(rows.size() == 4 && rows[1].kind == RailItem::Kind::ImageIndex && rows[1].label == "digits_index" &&
+                  rows[1].meta == "indexing" && rows[1].tip.find("One row per recording") == 0 &&
+                  rows[3].dataset == "speech_index" && rows[3].meta == "398 \xC3\x97 15",
+              "rail: the index of recordings under their Data Input");
 
         // The index table: "indexing" while it builds, then a row under its Data Input.
         images.image_index_progress["cat_dog"] = "12,480 of 25,000";
@@ -391,6 +399,30 @@ int main() {
                   prepare.chips[0].note == "Resize 64x64, CLAHE, Center Crop 64, \xE2\x80\xA6" &&
                   prepare.chips[0].ids == std::vector<int>({4, 5, 6, 7}) && prepare.node_ids == prepare.chips[0].ids,
               "Prepare chip on an image graph: " + (prepare.chips.empty() ? std::string() : prepare.chips[0].note));
+        // A Row Filter over the pictures is one of those steps, and the split
+        // still reads the Data Input's files.
+        Input filtered = recipe_graph;
+        GraphNode keep = Node(9, NodeType::FilterRows, "Large enough"), parts = Node(10, NodeType::DataSplit, "Split");
+        keep.input_from = {cats.id};
+        parts.input_from = {9};
+        filtered.nodes.push_back(keep);
+        filtered.nodes.push_back(parts);
+        const View filtered_view = Build(filtered);
+        const JobView& with_filter = JobOfView(filtered_view, Job::Prepare);
+        Check(with_filter.state == "4 image steps" && with_filter.chips.size() == 1 && with_filter.chips[0].ids.size() == 5,
+              "a filter over pictures is an image step: " + with_filter.state);
+        Check(filtered_view.split_sets.size() == 1 && filtered_view.split_sets[0].parts.size() == 1 &&
+                  filtered_view.split_sets[0].parts[0].label == cats.name + ", after Large enough",
+              "the split reads the pictures after the filter");
+        // The steps of recordings, the same way.
+        Input sounds = recipe_graph;
+        sounds.nodes = {cats, Node(4, NodeType::VoiceActivity, "Voice Activity"), Node(5, NodeType::EvenLevel, "Level"),
+                        Node(6, NodeType::MelSpectrogram, "Mel")};
+        const View sound_view = Build(sounds);
+        const JobView& sound_steps = JobOfView(sound_view, Job::Prepare);
+        Check(sound_steps.state == "3 sound steps" && sound_steps.chips.size() == 1 && sound_steps.chips[0].name == "sound steps" &&
+                  sound_steps.chips[0].note == "Voice Activity, Level, Mel",
+              "Prepare on a graph of recordings: " + sound_steps.state);
         for (const auto& section : indexed.rail)
             for (const auto& item : section.items)
                 Check(section.title == "Data Inputs" || item.dataset != "cat_dog_index", "the index is not listed twice");

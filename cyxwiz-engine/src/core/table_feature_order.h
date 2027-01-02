@@ -2,6 +2,7 @@
 
 #include "graph_compiler.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -25,18 +26,21 @@ inline const std::vector<std::string>& TrainedFeatureNames(const TrainingConfigu
     return source.preprocessing.norm_per_column ? source.preprocessing.norm_channel_names : unknown;
 }
 
+// Throws with the first column that differs, also where their numbers do.
 inline void CheckTableFeatureOrder(const std::vector<std::string>& expected, const std::vector<std::string>& actual,
-                                  const char* role) {
-    if (expected.empty()) return;
+                                  const std::string& role) {
+    if (expected.empty() || expected == actual) return;
+    const size_t at = static_cast<size_t>(
+        std::mismatch(expected.begin(), expected.end(), actual.begin(), actual.end()).first - expected.begin());
+    const std::string number = std::to_string(at + 1);
     if (expected.size() != actual.size())
-        throw std::invalid_argument(std::string(role) + " has " + std::to_string(actual.size()) +
-                                    " feature columns, but the model trained on " + std::to_string(expected.size()));
-    for (size_t i = 0; i < expected.size(); ++i) {
-        if (expected[i] != actual[i])
-            throw std::invalid_argument(std::string(role) + " feature column " + std::to_string(i + 1) +
-                                        " is '" + actual[i] + "', but the model trained on '" + expected[i] +
-                                        "'. Use the same feature columns in the same order");
-    }
+        throw std::invalid_argument(role + " has " + std::to_string(actual.size()) +
+                                    " feature columns, but the model trained on " + std::to_string(expected.size()) +
+                                    (at < actual.size() ? ": column " + number + " is '" + actual[at] + "'"
+                                                        : ": column " + number + ", '" + expected[at] + "', is missing"));
+    throw std::invalid_argument(role + " feature column " + number + " is '" + actual[at] +
+                                "', but the model trained on '" + expected[at] +
+                                "'. Use the same feature columns in the same order");
 }
 
 inline void ValidateTableFeatureNames(const std::vector<std::string>& names) {

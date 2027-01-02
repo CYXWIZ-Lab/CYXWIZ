@@ -10,6 +10,7 @@
 //   same budget, over several seeds;
 // - the CSV has a row per trial and marks the best.
 #include "../src/core/hyperparam_search.h"
+#include "../src/core/run_measure.h"
 
 #include <chrono>
 #include <cmath>
@@ -149,6 +150,62 @@ int main() {
         Check(RunToEnd(search).size() == 3 && search.GetBestTrialId() == -1 &&
                   search.GetEnd() == SearchEnd::Failures,
               "all-invalid objectives have no winner and follow the failed-trial policy");
+    }
+
+    // A run with its own measure: the search follows it in its direction, and
+    // the CSV has it. A gain below 0 is a value like another.
+    for (const char* key : {"si_sdr_gain", "eer"}) {
+        const auto measure = std::make_shared<const cyxwiz::RunMeasure>(*cyxwiz::RunMeasureByKey(key));
+        HyperparamSearch search;
+        auto config = BowlConfig(SearchStrategy::Random, 4, 5);
+        config.objective = "val_measure";
+        config.minimize = !measure->higher_is_better;
+        search.SetConfig(config);
+        search.SetTrialFunction([measure, calls = 0](const std::vector<TrialChange>&, const TrialCallbacks&) mutable {
+            const float values[] = {-2.0f, 3.0f, -5.0f};
+            TrialOutcome result;
+            result.ok = true;
+            result.score.val_loss = 0.5f - 0.1f * static_cast<float>(calls);
+            result.score.val_accuracy = result.score.train_accuracy = cyxwiz::kNoAccuracy;
+            result.score.measure = measure;
+            if (calls < 3) result.score.val_measure = values[calls];
+            ++calls;
+            return result;
+        });
+        const auto results = RunToEnd(search);
+        const int best = search.GetBestTrialId();
+        const std::string csv = SearchResultsCsv(config, results, best);
+        Check(results.size() == 4 && best == (measure->higher_is_better ? 1 : 2) && !results[3].completed &&
+                  results[3].error_message.find(measure->none_test) != std::string::npos &&
+                  csv.find(std::string(",train_accuracy,val_") + key + ",epochs") != std::string::npos &&
+                  csv.find(",0.4,,0,0,0,,3,") != std::string::npos,
+              std::string("searched by ") + measure->name + " the best trial is number " + std::to_string(best + 1));
+    }
+
+    // A run whose loss counts no accuracy: searched by its loss, refused by
+    // its accuracy, and none written down.
+    for (const bool by_loss : {true, false}) {
+        HyperparamSearch search;
+        auto config = BowlConfig(SearchStrategy::Random, 2, 5);
+        config.minimize = by_loss;
+        config.objective = by_loss ? "val_loss" : "val_accuracy";
+        search.SetConfig(config);
+        search.SetTrialFunction([](const std::vector<TrialChange>&, const TrialCallbacks&) {
+            TrialOutcome result;
+            result.ok = true;
+            result.score.val_loss = result.score.train_loss = 0.5f;
+            result.score.val_accuracy = result.score.train_accuracy = cyxwiz::kNoAccuracy;
+            return result;
+        });
+        const auto results = RunToEnd(search);
+        if (by_loss)
+            Check(results.size() == 2 && results[0].completed &&
+                      SearchResultsCsv(config, results, 0).find("0.5,,0,0,0.5,,") != std::string::npos,
+                  "a run without an accuracy is searched by its loss, and the CSV leaves its accuracies empty");
+        else
+            Check(results.size() == 2 && !results[0].completed && search.GetBestTrialId() == -1 &&
+                      results[0].error_message.find("counts no accuracy") != std::string::npos,
+                  "searching it by accuracy says why it cannot");
     }
 
     // Invalid scalar domains and overflowing grids are refused before sampling.

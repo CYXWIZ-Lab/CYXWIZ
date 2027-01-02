@@ -1,4 +1,5 @@
 #include "debug_recommendation_engine.h"
+#include "run_measure.h"
 
 #include <algorithm>
 #include <cmath>
@@ -347,7 +348,7 @@ std::vector<DebugRecommendation> DebugRecommendationEngine::Build(
                 "Smoke Run", "Smoke Run needs attention",
                 smoke_result.summary,
                 "Do not start full training until the Smoke Run passes on real data.");
-        } else if (smoke_result.last_accuracy < 0.15f &&
+        } else if (IsAccuracy(smoke_result.last_accuracy) && smoke_result.last_accuracy < 0.15f &&
                    std::any_of(traces.begin(), traces.end(), [](const DebugTraceRecord& t) {
                        return t.phase == "SmokeRun.Loss" && t.payload.contains("accuracy");
                    })) {

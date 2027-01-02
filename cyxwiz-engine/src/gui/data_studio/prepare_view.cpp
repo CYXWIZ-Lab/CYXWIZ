@@ -3,6 +3,7 @@
 #include "../../core/arrow_dataset.h"
 #include "../../core/data_registry.h"
 #include "../../core/guided_sql.h"
+#include "../../core/live_graph_compile.h"
 #include "../../core/node_metadata_registry.h"
 #include "../../core/sql_step_presentation.h"
 #include "../../core/sql_preview_worker.h"
@@ -12,6 +13,8 @@
 #include "../sql_workbench_ui.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
+#include "picture_recipe.h"
+#include "sound_recipe.h"
 
 #include <imgui.h>
 #include <spdlog/spdlog.h>
@@ -103,9 +106,22 @@ PrepareView::PrepareView() {
     grid_.options.data_bars = false;
     grid_.options.rows_per_page = 200;
     guided_.on_changed = [this] { OnGuidedChanged(); };
+    recipe_view_.Add(std::make_unique<PictureRecipe>());
+    auto sounds = std::make_unique<SoundRecipe>();
+    sounds_ = sounds.get();
+    recipe_view_.Add(std::move(sounds));
 }
 
 PrepareView::~PrepareView() = default;
+
+void PrepareView::SetPlayer(AudioPlayer* player) { sounds_->SetPlayer(player); }
+
+void PrepareView::ProposeFor(const std::string& check, size_t count) {
+    show_sounds_ = true;  // of a table graph; another has no other page
+    recipe_view_.Proposes([this, check, count](const recipe::Recipe& recipe) {
+        return sound_recipe::ProposalFor(check, count, recipe, editor_->GetNodes());
+    });
+}
 
 const studio::GraphNode* PrepareView::NodeById(int id) const {
     return snapshot_.Find(id);
@@ -119,6 +135,7 @@ void PrepareView::SetGraph(::gui::NodeEditor* editor, const studio::GraphSnapsho
         // IDs can be reused by a different project. Never offer to save the
         // previous query into the new graph or show its results here.
         graph_generation_ = generation;
+        show_sounds_ = false;
         recipe_ = selected_ = loaded_ = -1;
         pick_after_ = -2;
         message_.clear();
@@ -136,7 +153,9 @@ void PrepareView::SetGraph(::gui::NodeEditor* editor, const studio::GraphSnapsho
         if (n.recipe && editor_) recipes_.push_back(n.id);
     for (int id : prepare_nodes) {
         const auto* node = NodeById(id);
-        if (node && !node->recipe && snapshot_.RecipeOf(id) < 0) loose_.push_back(id);
+        // A step on pictures or recordings belongs to their recipe; the pipeline cannot run it.
+        if (node && !node->recipe && snapshot_.RecipeOf(id) < 0 && !studio::IsImageStepType(node->type) && !studio::IsSoundStepType(node->type))
+            loose_.push_back(id);
     }
     if (recipe_ >= 0 && std::find(recipes_.begin(), recipes_.end(), recipe_) == recipes_.end()) recipe_ = -1;
     if (recipe_ < 0 && !recipes_.empty() && loose_.empty()) recipe_ = recipes_.front();
@@ -476,11 +495,26 @@ void PrepareView::Render() {
         return;
     }
     if (editor_->GraphGeneration() != graph_generation_) return;  // wait for the next panel refresh
-    // An image graph prepares images: its image recipe, not table steps.
-    if (ImageRecipeView::IsImageGraph(editor_)) {
-        image_recipe_.show_on_canvas = show_on_canvas;
-        ImGui::BeginChild("##image_recipe", ImVec2(0.0f, 0.0f));
-        image_recipe_.Render(editor_);
+    // A table whose column names recordings has steps of its own, and those on
+    // the recordings behind the Data Loader's pin.
+    const auto* live = editor_->GetLiveCompile();
+    const std::string column = live && live->Config() ? sounds_->TableColumn(*live->Config()) : std::string();
+    if (!column.empty()) {
+        const std::string recordings = "Recordings of '" + column + "'";
+        const char* const of[] = {"Table steps", recordings.c_str()};
+        int shown = show_sounds_;
+        if (ui::SegmentedControl("##prepare_of", of, 2, &shown)) {
+            show_sounds_ = shown == 1;
+            recipe_view_.Leave();
+        }
+        ImGui::Spacing();
+    }
+    sounds_->ShowTable(show_sounds_);
+    // A graph of pictures or recordings prepares those: its recipe, not table steps.
+    if (recipe_view_.Shows(editor_)) {
+        recipe_view_.show_on_canvas = show_on_canvas;
+        ImGui::BeginChild("##recipe", ImVec2(0.0f, 0.0f));
+        recipe_view_.Render(editor_);
         ImGui::EndChild();
         return;
     }

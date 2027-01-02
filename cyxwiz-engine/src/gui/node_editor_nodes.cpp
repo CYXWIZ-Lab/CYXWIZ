@@ -6,7 +6,12 @@
 #include "../core/node_metadata_registry.h"
 #include "../core/extension_node_registry.h"
 #include "../core/fitted_state_link.h"
+#include "../core/column_role_store.h"
+#include "../core/data_input_formats.h"
+#include "../core/data_parts.h"
 #include "../core/data_registry.h"
+#include "../core/dataset_catalog.h"
+#include "../core/graph_run_identity.h"
 #include "../core/pipeline_executor.h"
 #include "plot/plot_node_lane.h"
 #include "loaders/data_loader.h"
@@ -75,6 +80,34 @@ static void UnregisterNodeDatasetIfOwned(const MLNode& node) {
     if (it != node.parameters.end() && !it->second.empty()) UnregisterInputDataset(it->second);
 }
 
+// The settings a Data Input's data is read with: not what this session holds,
+// nor what the graph makes of its columns.
+static nlohmann::json LoadSettings(const MLNode& node) {
+    nlohmann::json entry = {{"type", static_cast<int>(node.type)}, {"parameters", node.parameters}};
+    nlohmann::json graph = {{"nodes", nlohmann::json::array({std::move(entry)})}};
+    nlohmann::json settings = cyxwiz::WithoutSessionState(std::move(graph))["nodes"][0]["parameters"];
+    for (const char* key : {"event_column", "column_roles", cyxwiz::kColumnTypesParameter, cyxwiz::kColumnReadingParameter}) settings.erase(key);
+    const auto saved = [&node](const char* key) {
+        const auto it = node.parameters.find(key);
+        return it == node.parameters.end() ? std::string() : it->second;
+    };
+    // The load of a delimited file is told which columns are texts or names.
+    if (const std::string format = cyxwiz::data_input::ResolveFormat(saved("file_type"), saved("file_path")); format == "csv" || format == "tsv")
+        settings["as_written"] = cyxwiz::ColumnsAsWritten(node.parameters);
+    return settings;
+}
+
+// The project's record of its columns' roles follows the graph's: a node
+// without any would take the old ones back from it.
+static void KeepRolesOf(const MLNode& node, const std::string& dataset) {
+    const auto entry = cyxwiz::DatasetCatalog::Instance().Resolve(dataset);
+    const auto text = node.parameters.find("column_roles");
+    const auto roles = cyxwiz::RolesFromText(text == node.parameters.end() ? std::string() : text->second);
+    auto& store = cyxwiz::ProjectColumnRoles();
+    if (!entry || !roles || !store.TakeRoles(cyxwiz::RoleSourceKey(entry->source_path, entry->Shown()), *roles)) return;
+    if (std::string error; !store.Save(&error)) spdlog::warn("Column roles: {}", error);
+}
+
 void NodeEditor::SyncDataAfterSwap(const std::vector<MLNode>& before, const std::vector<SubgraphData>& collapsed) {
     // Every node now on the canvas or inside a collapsed subgraph.
     std::vector<MLNode*> after;
@@ -87,20 +120,33 @@ void NodeEditor::SyncDataAfterSwap(const std::vector<MLNode>& before, const std:
         const auto it = node.parameters.find("dataset_name");
         return it == node.parameters.end() ? "" : it->second;
     };
-    std::map<int, std::string> now;  // id -> its dataset name
-    std::set<std::string> named;
+    std::map<int, const MLNode*> now;
+    std::map<std::string, std::vector<nlohmann::json>> wanted;  // dataset name -> the settings it is to be read with
     for (const MLNode* node : after) {
-        now[node->id] = dataset_of(*node);
-        if (!now[node->id].empty()) named.insert(now[node->id]);
+        now[node->id] = node;
+        if (const std::string name = dataset_of(*node); !name.empty()) wanted[name].push_back(LoadSettings(*node));
     }
     // Gone: a node no longer in the graph, or a Data Input whose undo went
-    // back to another file. Its data and its run results go.
+    // back to another file or another way to read it. Its data and its run
+    // results go.
     std::set<int> released;
     const auto release_old = [&](const MLNode& node) {
         const auto it = now.find(node.id);
         const std::string was = dataset_of(node);
-        if (it == now.end() || it->second != was) released.insert(node.id);
-        if (!was.empty() && !named.count(was)) UnregisterNodeDatasetIfOwned(node);
+        const bool same_name = it != now.end() && dataset_of(*it->second) == was;
+        if (was.empty()) {
+            if (!same_name) released.insert(node.id);
+            return;
+        }
+        const auto roles_of = [](const MLNode& of) {
+            const auto roles = of.parameters.find("column_roles");
+            return roles == of.parameters.end() ? std::string() : roles->second;
+        };
+        if (same_name && roles_of(*it->second) != roles_of(node)) KeepRolesOf(*it->second, was);
+        const auto& readings = wanted[was];
+        const bool kept = std::find(readings.begin(), readings.end(), LoadSettings(node)) != readings.end();
+        if (!same_name || !kept) released.insert(node.id);
+        if (!kept) UnregisterNodeDatasetIfOwned(node);
     };
     for (const auto& node : before) release_old(node);
     for (const auto& data : collapsed)

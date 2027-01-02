@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 592 | 450 |
+| Engine tests | 638 | 496 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 30 | 30 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -93,14 +93,17 @@ its own program and exits with a non-zero code when a check fails.
 | `test_oracle_audio_activity` | Voice activity and silence trimming (cyxwiz/audio_dsp.h: VoiceActivity, TrimSilence) against the rule written out frame by frame in float64. | yes |
 | `test_oracle_audio_dsp` | The audio DSP core (cyxwiz/audio_dsp.h) against torchaudio 2.10. | yes |
 | `test_oracle_audio_kaldi` | Kaldi's filterbank features and pre-emphasis (cyxwiz/audio_dsp.h: KaldiFbank, KaldiFrameCount, Preemphasis) against torchaudio 2.10's compliance.kaldi.fbank and functional.preemphasis. | yes |
+| `test_oracle_audio_level` | Recordings brought to one level (cyxwiz/audio_dsp.h: EvenLevel, ValidateLevel) against torch's root mean square and peak in float64 and torchaudio's gain. | yes |
 | `test_oracle_audio_measures` | PCEN, chroma and the values per frame (cyxwiz/audio_dsp.h: Pcen, ChromaFilterbank, ChromaSpectrogram, RmsEnergy, ZeroCrossingRate, SpectralCentroid, SpectralBandwidth, SpectralRolloff) against ... | yes |
 | `test_oracle_audio_pitch` | The pitch of speech (audio::MeasurePitch, cyxwiz/audio_dsp.h) on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND selects. | yes |
 | `test_oracle_audio_pitch_digits` | audio::MeasurePitch (cyxwiz/audio_dsp.h) on real speech. | yes |
 | `test_oracle_audio_room` | Rooms and recorded noise (cyxwiz/audio_dsp.h: Convolve, AddRoomEcho, MakeRoomResponses, RecordingPieces) against torchaudio 2.10's fftconvolve and NumPy. | yes |
 | `test_oracle_audio_synthesis` | A mel spectrogram back into sound (cyxwiz/audio_dsp.h) against torchaudio 2.10. | yes |
 | `test_oracle_data` | Level 3 of the oracle harness, tabular data end to end. | yes |
+| `test_oracle_matching_pairs` | Two encoders that learn matching pairs. | yes |
 | `test_oracle_pair_verification` | Every pair of rows compared. | yes |
 | `test_oracle_resume` | The resume oracle: a run resumed from a checkpoint is the run that was never stopped. | yes |
+| `test_oracle_row_search` | The best right answer of each row. | yes |
 | `test_oracle_sound_losses` | The losses that compare sounds (cyxwiz/losses/audio.h: SISDRLoss, MultiResolutionStftLoss, DefaultStftResolutions), alone and behind Apply Mask, against PyTorch. | yes |
 | `test_oracle_speaker_layers` | The layers and the loss of a speaker model. | yes |
 | `test_oracle_train` | Level 2 of the oracle harness. | yes |
@@ -163,6 +166,7 @@ its own program and exits with a non-zero code when a check fails.
 | --- | --- | --- |
 | `test_dashboard_model` | Dashboard model: spec JSON round trip and refusals, the shared filter (cross-filter rule, bound parameters), fields and renames, widget kinds over every plot kind. | yes |
 | `test_dashboard_runtime` | Dashboard runtime: binding checks with rename candidates, widget / KPI / summary SQL run through the real engine, the automatic layout. | yes |
+| `test_dashboard_samples` | The Dashboard's Samples widget without its window (dashboard_samples.h, sample_waves.h). | yes |
 | `test_plot_arrow_source` | Plot source from an Arrow table: numeric types, nulls, strings, chunks, row limit. | yes |
 | `test_plot_export` | Plot exports: CSV with all values (also when the drawing was reduced), quoting, and SVG for every kind. | yes |
 | `test_plot_graph` | Graph and mesh algorithms: groups, force / layered / circle layouts, the tidy tree, Delaunay triangles. | yes |
@@ -317,6 +321,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_onnx_export` | Tests for ModelExporter::ExportONNX functionality Verifies model export to ONNX format and roundtrip verification. | yes |
 | `test_remote_model_weights` | Checks `network/remote_model_weights.h` *(no description in the source yet)* | yes |
 | `test_runtime_log_export` | Checks `core/runtime_log_export.h` *(no description in the source yet)* | no |
+| `test_sound_model_without_data` | A saved sound model opens where its recordings are not loaded. | yes |
 | `test_table_package` | A table graph exported as a package that scores new rows without the Engine. | yes |
 | `test_training_checkpoint` | Checkpoint v2: one format, written by SaveTrainingCheckpoint and opened by OpenCheckpoint. | yes |
 | `test_tree_model_artifact` | Checks `core/node_executors/decision_tree_trainer.h` *(no description in the source yet)* | no |
@@ -355,6 +360,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_arrow_batcher_resident` | Device-resident training features. | yes |
 | `test_async_task_lifecycle` | Task-manager shutdown and owner lifetime. | no |
 | `test_audio_training` | Audio graphs from the Data Input to a trained model. | yes |
+| `test_batch_preview` | See a batch (core/batch_view_presentation.h, core/batch_preview_source.h). | yes |
 | `test_batcher_refusals` | A batcher refuses what it cannot train on, with the reason, instead of returning something that trains silently wrong. | yes |
 | `test_branch_graph_training` | Branched graphs through the Engine's own path, against PyTorch: Data Input -&gt; Split -&gt; two Dense branches -&gt; Concatenate / Add -&gt; MSE. | yes |
 | `test_classification_probabilities` | ClassificationClassProbabilities: the per-class probabilities the Test step keeps for its curves. | yes |
@@ -376,10 +382,12 @@ its own program and exits with a non-zero code when a check fails.
 | `test_hyperparam_search_presentation` | Hyperparameter Search's presentation. | yes |
 | `test_inference_server_lifecycle` | Only used with a stopped listener. | yes |
 | `test_kept_tests` | Kept tests: a test's per-row table saved once as a Parquet file in &lt;project&gt;/results/tests - the file name, the round trip with its metadata and kept name, never replacing a file, and the list newest ... | yes |
+| `test_largest_batch` | The search for the largest batch size that fits (core/largest_batch.h) with steps that only pretend to train. | yes |
 | `test_lean_optimizer_step` | The training step stores each layer's new weights before it steps the next layer, and Adam steps a large tensor one of its three at a time. | yes |
 | `test_learning_rate_range` | The learning rate range test. | yes |
 | `test_length_regulator_graph_training` | The Length Regulator on the graph runtime. | yes |
 | `test_masked_regression_training` | A padded target trains as PyTorch's masked mean, training-core only. | yes |
+| `test_matching_pairs_training` | A graph of two encoders that learns matching pairs trains, stops, resumes and is tested, through the Engine's own path. | yes |
 | `test_metric_accumulator` | MetricAccumulator: a pass's loss and metrics summed on the device and read once, against the same sums worked by hand. | yes |
 | `test_metric_graph_training` | Metric learning through the Engine's own path, against PyTorch. | yes |
 | `test_metric_learning_batch_contracts` | Checks `core/metric_learning_batch.h` *(no description in the source yet)* | no |
@@ -396,6 +404,8 @@ its own program and exits with a non-zero code when a check fails.
 | `test_normalize_from_training` | Normalize from the training rows. | yes |
 | `test_one_batch_type` | One batch type for every kind of data. | yes |
 | `test_one_vs_rest_curves` | Multi-class ROC / PR for the Test step. | yes |
+| `test_pins_batcher` | The batches of a Data Loader's pins (core/pins_batcher.h). | yes |
+| `test_pins_training` | The pins of a Data Loader are what trains (core/pins_compile.h, run_pins.h, pins_batcher.h). | yes |
 | `test_prefetch_batcher_forwarding` | A prefetching batcher answers the item lookups as its source does. | yes |
 | `test_regularization_node_training` | Regularization nodes through the Engine's own path, against PyTorch: Data Input -&gt; Dense -&gt; MSE -&gt; penalty node -&gt; SGD. | yes |
 | `test_round_training_session` | One group-training round of the Engine against the PyTorch reference (tests/computation_truth/reference/round_training_reference.py). | yes |
@@ -403,13 +413,13 @@ its own program and exits with a non-zero code when a check fails.
 | `test_scheduler_node_training` | Scheduler nodes through the Engine's own path, against PyTorch: Data Input -&gt; Dense -&gt; MSE -&gt; SGD -&gt; scheduler node. | yes |
 | `test_sequence_batch_padding` | Sequence batches padded to their longest row, not the context (SequenceBatcherConfig::pad_to_longest_row). | yes |
 | `test_sequence_tag_metrics` | Sequence-tag metrics on the device. | yes |
+| `test_sound_batches_recorded` | A graph on a table with a Sound column reads the batches it read before its sounds were read by a pin. | yes |
 | `test_sparse_feature_dataset_batcher` | Checks `core/model_input_normalization.h` *(no description in the source yet)* | yes |
 | `test_sparse_training_executor` | Checks `core/sparse_feature_dataset.h` *(no description in the source yet)* | yes |
 | `test_speaker_graph_training` | Training a graph that tells people apart. | yes |
-| `test_speech_batcher` | The paired speech batcher. | yes |
 | `test_speech_conv_training` | A voice model whose feed-forward parts hold Conv1D, against PyTorch. | yes |
 | `test_speech_pitch_training` | The recordings' pitch in a run, through the Engine's own path: WAV files, the prepared sets, the split, the speech batches, the graph. | yes |
-| `test_speech_training` | A graph on a paired speech Data Loader's named pins trains, resumes and is tested, through the Engine's own path. | yes |
+| `test_speech_training` | A graph on the named pins of a table of recordings and texts trains, resumes and is tested, through the Engine's own path. | yes |
 | `test_system_metrics` | What the machine and the process use, and the sampler that keeps a history. | yes |
 | `test_threshold_calibration` | Results &gt; Test &gt; Threshold and Calibration against scikit-learn / scipy (generate_threshold_calibration_fixtures.py, on the penguins predictions of fixtures/evaluation_sklearn.json). | yes |
 | `test_training_batcher_setup` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | yes |
@@ -448,11 +458,13 @@ its own program and exits with a non-zero code when a check fails.
 | `test_cache_prune` | The prepared-data caches' rule. | yes |
 | `test_cloud_datasets_presentation` | The Cloud Browser's words and rules. | yes |
 | `test_cloud_job_datasets` | The Engine's side of a CyxCloud dataset in a remote job. | yes |
+| `test_column_check` | What Apply finds when it reads the cells of a table's columns (core/column_check.h): each type of data checks its own (TypeOfData::check). | yes |
 | `test_column_transform_operators` | Fitted column transforms. | yes |
 | `test_csv_records` | CSV records (RFC 4180) for the Table Viewer: quoted commas, line breaks and quotes, as pandas writes the sentiment dataset. | yes |
 | `test_cyxql_parser` | Checks `gui/query/cyxql_examples.h` *(no description in the source yet)* | yes |
 | `test_data_analyzer_distributions` | The normal CDF and the Distribution tab's fits (maximum-likelihood parameters, AIC, BIC, Kolmogorov-Smirnov), against scipy. | yes |
 | `test_data_budget` | The data budget leaves the compute device room to start. | yes |
+| `test_data_columns_presentation` | The Data Input's Columns page as data (core/data_columns_presentation.h). | yes |
 | `test_data_convert_format_controls` | Checks `gui/data_convert_format_controls.h` *(no description in the source yet)* | yes |
 | `test_data_convert_formats` | Checks `core/data_convert_formats.h` *(no description in the source yet)* | yes |
 | `test_data_convert_pipeline_input` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
@@ -460,8 +472,12 @@ its own program and exits with a non-zero code when a check fails.
 | `test_data_convert_service` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | yes |
 | `test_data_convert_task` | Checks `core/data_convert_task.h` *(no description in the source yet)* | no |
 | `test_data_explore` | Data Studio Explore queries: incomplete rows, missing patterns, missing rows, outliers by three rules, correlation matrix. | yes |
-| `test_data_input_presentation` | The Data Input dialog's data strip, on the sentiment project's real numbers. | yes |
-| `test_data_loader_part_pins` | A paired speech set's parts leave by its Data Loader. | yes |
+| `test_data_input_dialog` | The Data Input's window drawn without one. | yes |
+| `test_data_input_presentation` | The Data Input dialog's data strip. | yes |
+| `test_data_loader_dialog` | The Data Loader's dialog drawn without a window. | yes |
+| `test_data_loader_pins` | The pins of a Data Loader are the list it saved. | yes |
+| `test_data_loader_presentation` | The Data Loader as Properties and its dialog show it (core/data_loader_presentation.h). | yes |
+| `test_data_parts` | The pins of a Data Loader as data (core/data_parts.h). | yes |
 | `test_data_preview_controls` | Checks `gui/data_preview_table_renderer.h` *(no description in the source yet)* | no |
 | `test_data_preview_service` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
 | `test_data_sources_presentation` | Preferences &gt; Data sources. | yes |
@@ -469,6 +485,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_data_studio_presentation` | Data Studio's shell model: jobs, rail, node strip and the last run. | yes |
 | `test_data_studio_publish` | Data Studio &gt; Publish's model: the outputs table on the Berean tier1 recipe (SQL step -&gt; 4 checks -&gt; Export Parquet). | yes |
 | `test_data_studio_results` | Data Studio &gt; Results' model: a test's errors joined back to the data by row, for a classifier and a regression. | yes |
+| `test_data_types` | The types of data (core/data_types.h). | yes |
 | `test_dataset_audit` | Last on purpose: the checks are asserts, and they must run in Release too (NDEBUG would compile them to nothing). | no |
 | `test_dataset_catalog` | Dataset catalog: one list over every registry map, one rule for what a dataset is, change events with generations delivered outside any lock. | yes |
 | `test_dataset_contract` | Column roles and the dataset contract. | yes |
@@ -480,7 +497,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_excel_table_adapter` | Checks `core/data_convert_service.h` *(no description in the source yet)* | yes |
 | `test_explore_presentation` | Data Studio Explore tabs' words. | yes |
 | `test_filter_condition` | The Row Filter's condition as dialog rows: rows build the text the executor runs, and a saved condition reads back into rows. | yes |
-| `test_graph_executable_model` | Checks `core/graph_executable_model.h` *(no description in the source yet)* | no |
+| `test_graph_executable_model` | Checks `core/data_parts.h` *(no description in the source yet)* | no |
 | `test_grouped_split` | The split with rows kept together (split_partitioning.h, AssignGroupedSplitPartitions; SplitSamples with groups). | yes |
 | `test_groups_explore` | Data Studio's Explore tabs Groups and Projection, against scikit-learn and scipy on the Palmer penguins table (fixtures/generate_groups_fixtures.py). | yes |
 | `test_guided_sql` | Guided SQL steps: the operation library, JSON round trip, column tracking, errors, summaries and the shape of the generated SQL. | yes |
@@ -497,7 +514,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_hub_datasets` | Datasets on Kaggle and Hugging Face: what a user pastes, the requests sent for it, and the providers' answers read into one file list and plain words. | yes |
 | `test_image_cv_steps` | The OpenCV image steps. | yes |
 | `test_image_formats` | The Engine's image types (core/image_formats.h): every listed type decodes through the Engine's OpenCV, and types it cannot decode are not listed. | yes |
-| `test_image_gallery_presentation` | Explore &gt; Images: chips, filter, sort, pages, details. | yes |
+| `test_image_gallery_presentation` | Explore &gt; Samples for images: checks, class, sort, pages, details. | yes |
 | `test_image_index` | The image index table: header reads agree with a decode, rows follow the dataset, display names, cancel, quality columns. | yes |
 | `test_image_pipeline_preview` | "What the model sees": an image through Resize, the fixed transforms and draws of the random ones, with the code training runs. | yes |
 | `test_image_profile_presentation` | Explore &gt; Profile for an image dataset: tiles, classes, sizes, the Resize, prepared sets. | yes |
@@ -506,10 +523,12 @@ its own program and exits with a non-zero code when a check fails.
 | `test_image_split_presentation` | Data Studio &gt; ML readiness for an image dataset: the three parts the compile counted, each class's share in them, and the balance verdict. | yes |
 | `test_image_transform_graph` | Image transform nodes in a training graph. | yes |
 | `test_image_transforms` | Image transform nodes against torchvision. | yes |
-| `test_image_viewer` | Explore &gt; Images &gt; Viewer. | yes |
+| `test_image_viewer` | Explore &gt; Samples &gt; Viewer. | yes |
 | `test_label_column_resolver` | Checks `core/label_column_resolver.h` *(no description in the source yet)* | no |
 | `test_loaded_data_report` | What loaded data holds. | yes |
 | `test_materialization_cache` | Checks `core/materialization_cache.h` *(no description in the source yet)* | no |
+| `test_media_loader` | The Data Loader's settings on pictures, sounds and a table of recordings and texts (split_row_order.h in their batchers). | yes |
+| `test_media_row_filter` | A Row Filter over recordings or pictures: which files are in no part of the split, by the set's index. | yes |
 | `test_opencv_integration` | Tests all 4 phases of OpenCV integration. | no |
 | `test_paired_columns` | Scatter and correlation pairs come from the same row. | yes |
 | `test_pipeline_operator_metadata` | Checks `core/node_executors/pipeline_operator_factory.h` *(no description in the source yet)* | no |
@@ -521,10 +540,13 @@ its own program and exits with a non-zero code when a check fails.
 | `test_query_result_cache` | Saved query results: the key, saving and reading back (with the row-limit flag), the size limits, pruning, and one run for the same key asked twice at once. | yes |
 | `test_recurrent_af_profile_smoke` | Checks `cyxwiz/layers/recurrent.h` *(no description in the source yet)* | no |
 | `test_runtime_log_filter` | Checks `core/runtime_log_filter.h` *(no description in the source yet)* | no |
+| `test_sample_gallery_presentation` | Explore &gt; Samples, the page's own model (sample_gallery_presentation.h). | yes |
 | `test_sample_trace_presentation` | Checks `core/sample_trace_presentation.h` *(no description in the source yet)* | yes |
+| `test_samples_of_a_graph` | What Explore &gt; Samples says about the graph on the canvas. | yes |
 | `test_series_explore` | Data Studio's Explore tabs Series and Forecast. | yes |
 | `test_session_query_engine` | Session query engine: restricted DuckDB, read-only SQL, bound parameters, Arrow and Parquet attachment, row limit, cancellation. | yes |
 | `test_signal_explore` | Data Studio's Explore tab Signal. | yes |
+| `test_sound_profile` | Explore &gt; Profile of an audio dataset. | yes |
 | `test_sparse_feature_dataset` | Checks `core/sparse_feature_dataset.h` *(no description in the source yet)* | no |
 | `test_sparse_feature_dataset_cache` | Checks `core/sparse_feature_dataset.h` *(no description in the source yet)* | no |
 | `test_sparse_feature_registry` | Checks `core/data_registry.h` *(no description in the source yet)* | no |
@@ -534,6 +556,8 @@ its own program and exits with a non-zero code when a check fails.
 | `test_stats_explore` | Data Studio's Explore tabs Tests and Regression. | yes |
 | `test_storage_caches` | Preferences &gt; Storage's model. | yes |
 | `test_table_grid_rows` | The Table Viewer grid's work over a whole table. | yes |
+| `test_table_head` | The start of a table's file (core/table_head.h): the names and stored types the load gives, and a part of the rows that does not grow with the file. | yes |
+| `test_table_loader` | The Data Loader's settings on tables: in memory. | yes |
 | `test_tabular_loader_apply_context` | Checks `gui/loaders/tabular_loader.h` *(no description in the source yet)* | no |
 | `test_tabular_publication` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
 | `test_test_predictions_table` | BuildTestPredictionsTable. | yes |
@@ -552,13 +576,15 @@ its own program and exits with a non-zero code when a check fails.
 | `test_example_graphs_compile` | The shipped examples compile: the text classifiers and the image ResNet. | yes |
 | `test_graph_compiler_deferred_nodes` | Checks `core/graph_compiler.h` *(no description in the source yet)* | yes |
 | `test_graph_compiler_label_width` | The labels against the model's outputs when the graph compiles. | yes |
-| `test_graph_compiler_paired` | A paired speech set's parts bound at Compile. | yes |
+| `test_graph_compiler_matching_pairs` | Two encoders that learn matching pairs, at Compile. | yes |
+| `test_graph_compiler_paired` | A table of recordings and their texts on a Data Loader's pins, bound at Compile. | yes |
 | `test_graph_fingerprint` | The model fingerprint of a graph. | yes |
 | `test_graph_topology_utils` | Checks `core/graph_topology_utils.h` *(no description in the source yet)* | no |
 | `test_language_graph` | Checks `core/frozen_decoder.h` *(no description in the source yet)* | yes |
 | `test_layer_view_presentation` | The Studio Debugger's layer view model: views picked by the tensors' roles and shapes. | no |
 | `test_length_regulator_compile` | The Length Regulator at Compile. | yes |
 | `test_live_graph_compile` | LiveGraphCompile scheduling: a compile made while training ran skips the parameter count. | yes |
+| `test_loader_settings_compile` | The Data Loader's settings against the graph and its data, at Compile (loader_settings_compile.cpp). | yes |
 | `test_ml_primitive_coverage_matrix` | Checks `core/metric_learning_metrics.h` *(no description in the source yet)* | no |
 | `test_monotonic_alignment_compile` | Monotonic Alignment at Compile. | yes |
 | `test_new_node_graph_defaults` | A new Normalize's Statistics on the graph it joins. | yes |
@@ -612,6 +638,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_cross_validation_presentation` | Results &gt; Cross-validation and Learning curve wording. | yes |
 | `test_hub_source_presentation` | The Data Input dialog's Kaggle and Hugging Face sources in words. | yes |
 | `test_linear_algebra_presentation` | Tools &gt; Linear Algebra. | yes |
+| `test_loader_settings` | The Data Loader's settings beyond batch size, shuffle and balancing (core/loader_settings.h). | yes |
 | `test_menu_presentation` | Menu bar presentation model. | yes |
 | `test_missing_values_presentation` | The one-click fix for missing values: the card both screens show and the steps each action adds. | yes |
 | `test_monitor_presentation` | What the Monitor window shows of a reading. | yes |
@@ -619,8 +646,10 @@ its own program and exits with a non-zero code when a check fails.
 | `test_preference_presentation` | Checks `core/preference_presentation.h` *(no description in the source yet)* | yes |
 | `test_properties_presentation` | The Properties panel's view model on the nodes of the A7 test graph. | yes |
 | `test_quality_analyzer_presentation` | Quality Analyzer dialog view model. | yes |
+| `test_recipe_presentation` | Data Studio &gt; Prepare &gt; Recipe for any type of data: the steps are the graph's nodes. | yes |
 | `test_reservation_presentation` | Reservation card presentation. | no |
 | `test_resume_run_presentation` | Train &gt; Resume a run. | yes |
+| `test_row_errors_presentation` | Results &gt; Test &gt; Errors of a model whose answer is a row (core/row_errors_presentation.h). | yes |
 | `test_runtime_log_presentation` | Checks `core/runtime_log_presentation.h` *(no description in the source yet)* | yes |
 | `test_runtime_timeline_layout` | Where the Runtime Timeline draws its events: on a time axis when they carry their time, packed in order when they do not. | yes |
 | `test_separate_windows` | Windows of their own. | yes |
@@ -666,6 +695,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_https_download` | Downloads into a file, against a server on this computer. | yes |
 | `test_machine_capability` | Measured machine capability: verified routes joined with their training benchmarks, the compute score and the environment fingerprint. | no |
 | `test_project_session` | Reopening the last project: the recent project to open and the graph a project had open, kept relative to the project. | yes |
+| `test_row_errors_view` | Results &gt; Test &gt; Errors of a model whose answer is a row, drawn without a window. | yes |
 | `test_runtime_log_inspector` | Checks `core/runtime_log_inspector.h` *(no description in the source yet)* | no |
 | `test_runtime_log_store` | Checks `core/runtime_log_sink.h` *(no description in the source yet)* | no |
 | `test_sandbox_timeout` | The Python sandbox stops code that runs past its timeout. | yes |
@@ -696,27 +726,43 @@ its own program and exits with a non-zero code when a check fails.
 | `test_decision_boundary_source` | The decision boundary of the Engine's fitted classic models. | yes |
 | `test_dense_chains` | A supervised model's chains of Dense layers, fused on CUDA (the NVIDIA provider's small-network kernels) and on ArrayFire elsewhere. | yes |
 | `test_engine_instance` | Each running Engine gets its own log. | yes |
+| `test_even_level` | Even Out the Level: each recording brought to one level when the set is prepared, before a clip is cut from it. | yes |
 | `test_fitted_state_link` | Fitted state as a graph link. | yes |
 | `test_glfw_activation` | *No description in the source yet.* | yes |
 | `test_grpo` | Checks `core/grpo_step.h` *(no description in the source yet)* | yes |
 | `test_hub_download` | A dataset's files listed and downloaded into a project's folder, from providers that are a server on this computer. | yes |
 | `test_human_feedback` | Checks `core/human_feedback.h` *(no description in the source yet)* | yes |
+| `test_input_as_answer` | A model that learns to give its own input back (core/input_as_answer.h). | yes |
+| `test_matching_pairs_example` | The matching pairs examples do what their README says. | yes |
+| `test_matching_pairs_model` | What a graph of Paired Embeddings and Matching Pairs Loss does in one step, and what else reads such a model. | yes |
 | `test_named_inputs` | Inputs a user adds, names and removes: their names, pins and Properties rows, and the canvas's own edits, undo, refusals and link drag. | yes |
 | `test_neural_boundary_source` | The decision boundary of a network trained in the Engine, and the example graph examples/cyxgraph/decision_boundary/decision_boundary_mlp.cyxgraph (its seeded figures pinned, D6). | yes |
 | `test_noise_removal_example` | The noise removal example does what its README says. | yes |
 | `test_numeric_inference_input` | Checks `inference/numeric_inference_input.h` *(no description in the source yet)* | yes |
-| `test_paired_speech_source` | A paired speech source. | yes |
+| `test_odd_readings_example` | The example of odd readings does what its README says. | yes |
+| `test_paired_speech_source` | Recordings with their texts. | yes |
+| `test_part_reader` | The rows of a batch for one pin (core/part_reader.h). | yes |
+| `test_picture_pins` | Pictures a table names, in a graph (core/pins_compile.h, run_pins.h, training_recipe.h). | yes |
+| `test_picture_reader` | A column whose cells name picture files, read by a Picture pin (core/picture_reader.h). | yes |
+| `test_pictures_and_texts_example` | The example of pictures and texts does what its README says. | yes |
 | `test_preference_decoder` | Isolated decoder integration check for the Engine preference step. | no |
 | `test_preference_step` | The preference-tuning step (DPO): the pair step the training executor runs. | yes |
 | `test_role_transform` | The run's role transform. | yes |
+| `test_row_order` | Which rows make which batch (core/row_order.h). | yes |
+| `test_run_ends` | Where a training run ends before its epochs do, and one try of a batch size. | yes |
+| `test_run_limit` | Where a run ends before its epochs do (core/run_limit.h) and what a run says about itself (core/run_notes.h). | yes |
 | `test_run_measure` | A run's own measure (run_measure.h): one mechanism for the C-index of a time-to-event run and every other measure. | yes |
 | `test_run_resolver` | One run resolver for every host. | yes |
 | `test_sequence_ignore_index` | One ignore_index for token tagging, as causal LM targets already had. | yes |
+| `test_sound_index` | The index of an audio dataset (sound_index.h). | yes |
 | `test_sound_pieces` | A sound of any length through a model that takes a piece at a time. | yes |
+| `test_sound_reader` | A column whose cells name sound files, read by a Sound pin (core/sound_reader.h). | yes |
+| `test_sounds_beside_texts` | The batches of a table of recordings and what is said in them. | yes |
 | `test_speak_model` | A trained speech model speaks from its checkpoint folder alone. | yes |
 | `test_step_run_capture` | A run of a graph's data steps handed back: each step's query, files and table. | yes |
 | `test_studio_result_trace` | Checks saved result traversal, branch sums, ambiguity, failure evidence and compact rendering. | yes |
 | `test_studio_rolling_capture` | Exercise real directed calls without training a full model. | yes |
+| `test_tested_rows` | The rows of a finished test read again for Results &gt; Test &gt; Errors (core/tested_rows.h). | yes |
 | `test_time_to_event_target` | Time to event: the target a graph with a Cox Loss compiles to, its compile checks, the batchers' [B, 2] (time, event) targets, the end-of-pass row checks and the strata read by row. | yes |
 | `test_tiny_tts_example` | The text to speech examples on examples/datasets/tiny_speech do what their README says. | yes |
 | `test_tiny_tts_pitch_example` | The text to speech examples on examples/datasets/tiny_speech do what their README says. | yes |
@@ -776,7 +822,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_nvidia_provider_rnn_parity.cpp` | The provider's pilot op (rnn_forward) must match the CPU reference RNNLayer exactly — same weights, same input. |
 | `tests/unit/test_onnx_export.cpp` | Tests for ModelExporter::ExportONNX functionality Verifies model export to ONNX format and roundtrip verification. |
 | `tests/unit/test_opencl_provider_parity.cpp` | The OpenCL neural provider. |
-| `tests/unit/test_optimizer.cpp` | Cases "SGD optimizer creation", "Adam optimizer creation", "SGD optimizer updates parameters" and 18 more |
+| `tests/unit/test_optimizer.cpp` | Cases "SGD optimizer creation", "Adam optimizer creation", "SGD optimizer updates parameters" and 19 more |
 | `tests/unit/test_pipeline_runtime_capabilities.cpp` | Cases "Data Input runtime formats follow the production source catalog", "Training capability registry allows the CNN stack", "Training capability registry exposes tested causal LM building blocks" and 9 more |
 | `tests/unit/test_pixel_shuffle_execution.cpp` | Cases "PixelShuffle rejects empty and unrepresentable geometry before ", "PixelShuffle strict permutation and inverse stay device resident", "PixelShuffle composes with trainable modules and checkpoint state" and 1 more |
 | `tests/unit/test_pooling_layer.cpp` | Cases "MaxPool2D honors negative padding and overlapping gradients", "MaxPool2D uses row-major first-index tie behavior", "MaxPool2D preserves [H, W, C, N] batch/channel layout" and 4 more |

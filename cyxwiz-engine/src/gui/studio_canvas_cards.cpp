@@ -3,6 +3,7 @@
 #include "../core/arrow_dataset.h"
 #include "../core/data_registry.h"
 #include "../core/dense_optimizer_node.h"
+#include "../core/studio_canvas_layout.h"
 #include "../core/studio_inspector_presentation.h"
 #include "ui_tokens.h"
 
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace gui::studio_cards {
 namespace ui = cyxwiz::ui;
@@ -107,7 +109,7 @@ std::pair<std::string, std::string> Setting(const MLNode& n) {
 }
 
 void Art(ImDrawList& d, const MLNode& n, ImVec2 lo, ImVec2 hi, ImU32 ink, ImU32 grid, ImFont* icons, const char* glyph,
-         const Samples& samples) {
+         const Samples& samples, const std::vector<float>& name_rows) {
     const float w = hi.x - lo.x, h = hi.y - lo.y;
     auto at = [&](float x, float y) { return ImVec2(lo.x + x * w, lo.y + y * h); };
     if (n.type == NodeType::Dense) {
@@ -148,17 +150,17 @@ void Art(ImDrawList& d, const MLNode& n, ImVec2 lo, ImVec2 hi, ImU32 ink, ImU32 
     } else {
         // The declared ports describe this instance even before a dataset is loaded.
         // Keep the symbol clear of the pin columns, including for wide glyphs.
+        const auto pin = [&](ImVec2 p, float end) {
+            d.AddLine(p, at(end, .5f), grid, 1.2f);
+            d.AddCircleFilled(p, 1.8f, ink);
+        };
         const auto pins = [&](size_t count, float x, float end) {
             const size_t rows = std::min(count, static_cast<size_t>(h / 7.f));
-            for (size_t i = 0; i < rows; ++i) {
-                const auto p = at(x, (i + 1.f) / (rows + 1.f));
-                const auto q = at(end, .5f);
-                d.AddLine(p, q, grid, 1.2f);
-                d.AddCircleFilled(p, 1.8f, ink);
-            }
+            for (size_t i = 0; i < rows; ++i) pin(at(x, (i + 1.f) / (rows + 1.f)), end);
         };
         pins(n.inputs.size(), .08f, .27f);
-        pins(n.outputs.size(), .92f, .73f);
+        if (name_rows.empty()) pins(n.outputs.size(), .92f, .73f);
+        for (const float y : name_rows) pin(ImVec2(at(.92f, 0).x, y), .73f);
         const float sz = std::min(w * .32f, h * .65f);
         const auto size = icons->CalcTextSizeA(sz, FLT_MAX, 0, glyph);
         d.AddText(icons, sz, ImVec2(lo.x + (w - size.x) * .5f, lo.y + (h - size.y) * .5f), ink, glyph);
@@ -213,7 +215,8 @@ Samples CollectSamples(const std::vector<MLNode>& nodes, const std::vector<NodeL
 }
 
 void Draw(ImDrawList& d, const MLNode& n, const ImVec2& lo, const ImVec2& hi, float z, layout::Detail level,
-          ImU32 colour, ImFont* icons, const char* glyph, bool selected, bool show_name, int ordinal, const Samples& samples, float footer) {
+          ImU32 colour, ImFont* icons, const char* glyph, bool selected, bool show_name, int ordinal, const Samples& samples, float footer,
+          const PinNames& names) {
     const auto& t = ui::CurrentTokens();
     const float w = hi.x - lo.x, h = hi.y - lo.y, r = std::min({10 * z, w * .15f, 6.f});
     const ImVec4 tone = ImGui::ColorConvertU32ToFloat4(colour);
@@ -264,9 +267,21 @@ void Draw(ImDrawList& d, const MLNode& n, const ImVec2& lo, const ImVec2& hi, fl
         const float ix = hi.x - pad - width(font, 11, id);
         if (level == layout::Detail::Full && ix > x + width(font, fs, name) + 6 && name != id)
             d.AddText(font, 11, ImVec2(ix, lo.y + (head - 11) * .5f), ui::ToU32(t.text_dim), id.c_str());
-        const ImVec2 a(lo.x + pad, lo.y + h * .30f), b(hi.x - pad, lo.y + h * .78f);
+        const ImVec2 a(lo.x + pad, lo.y + h * layout::kSymbolTop), b(hi.x - pad, lo.y + h * layout::kSymbolBottom);
         d.AddRectFilled(a, b, ui::ToU32(t.bg_window), r * .5f);
-        Art(d, n, a, b, ink, ui::ToU32(t.border), icons, glyph, samples);
+        // The names stand against the right edge, each on its pin's row; the symbol has the rest
+        float widest = 0;
+        const float base = ImGui::GetFontSize(), gap = 4 * z;
+        for (const auto& label : names.labels) widest = std::max(widest, width(font, base, label));
+        const float ns = layout::PinNameSize(names.pitch, names.offset, base, widest, w, h);
+        std::vector<float> rows;
+        for (size_t i = 0; ns > 0 && i < names.labels.size(); ++i) {
+            const auto& label = names.labels[i];
+            rows.push_back(lo.y + names.offset + names.pitch * (static_cast<float>(i) + .5f));
+            d.AddText(font, ns, ImVec2(b.x - gap - width(font, ns, label), rows.back() - ns * .5f), ui::ToU32(t.text), label.c_str());
+        }
+        const float symbol = rows.empty() ? b.x : b.x - 2 * gap - widest * ns / base;
+        Art(d, n, a, ImVec2(symbol, b.y), ink, ui::ToU32(t.border), icons, glyph, samples, rows);
         auto [key, value] = Setting(n);
         const float vs = std::clamp(14 * z, 12.f, 18.f);
         if (value.empty()) {

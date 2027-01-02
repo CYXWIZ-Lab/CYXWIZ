@@ -20,16 +20,8 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
     // steps are done once with the images (TOFIX178 1.3c, 1.3f); the rest run
     // on each batch.
     const auto transforms = SplitFixedImageTransforms(run.image_augmentation, run.image_cv_steps);
-    size_t reported = 0;
-    const auto prepared = PrepareImageSet(
-        entry, PreparedImageSpecFrom(run.image_preprocessing), transforms.fixed, 0,
-        [&](size_t done, size_t total) {
-            if (done * 10 / total != reported * 10 / total || done == total) {
-                reported = done;
-                spdlog::info("Preparing images: {} of {} decoded", done, total);
-            }
-            return !(stop && stop());
-        });
+    const auto prepared = PrepareImageSet(entry, PreparedImageSpecFrom(run.image_preprocessing), transforms.fixed,
+                                          run.num_workers, LogImageProgress(std::move(stop)));
     if (!prepared.set)
         throw std::runtime_error("the images in '" + entry.folder_path + "' could not be prepared: " + prepared.error);
     if (prepared.from_cache)
@@ -37,7 +29,7 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
 
     auto batcher = std::make_unique<ImageDatasetBatcher>(prepared.set, batch_size, split, run.shuffle,
                                                          static_cast<uint32_t>(run.dataloader_seed));
-    batcher->SetDropLast(run.drop_last);
+    batcher->SetLoader(LoaderRowOrder(run, batch_size));
     batcher->SetImageTransforms(transforms.per_batch);
     batcher->ExcludeFiles(LeftOutImages(run));
     // The run's label policy (the Train part's classes) and role transform:
@@ -53,7 +45,7 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
 }
 
 std::vector<std::string> LeftOutImages(const TrainingConfiguration& run) {
-    std::vector<std::string> left_out = run.image_excluded_files;
+    std::vector<std::string> left_out = run.excluded_files;
     left_out.insert(left_out.end(), run.image_unreadable_files.begin(), run.image_unreadable_files.end());
     return left_out;
 }

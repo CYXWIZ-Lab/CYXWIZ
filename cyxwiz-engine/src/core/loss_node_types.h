@@ -7,6 +7,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace cyxwiz {
 
@@ -35,6 +36,7 @@ inline bool IsBuiltInLossNodeType(gui::NodeType type) {
         case gui::NodeType::SISDRLoss:
         case gui::NodeType::MultiResolutionStftLoss:
         case gui::NodeType::AngularMarginLoss:
+        case gui::NodeType::MatchingPairsLoss:
             return true;
         default:
             return false;
@@ -59,6 +61,19 @@ inline const gui::NodePin* LossPredictionsPin(const gui::MLNode& loss) {
     return loss.inputs.empty() ? nullptr : &loss.inputs.front();
 }
 
+// The node that feeds a loss node's Predictions; null when none does.
+inline const gui::MLNode* PredictionSourceOf(const gui::MLNode& loss, const std::vector<gui::MLNode>& nodes,
+                                             const std::vector<gui::NodeLink>& links) {
+    const gui::NodePin* predictions = LossPredictionsPin(loss);
+    if (!predictions) return nullptr;
+    for (const auto& link : links) {
+        if (link.to_node != loss.id || link.to_pin != predictions->id) continue;
+        for (const auto& node : nodes)
+            if (node.id == link.from_node) return &node;
+    }
+    return nullptr;
+}
+
 // The losses that compare a sound with the sound it should be (TOFIX251
 // 251.21d): their targets are the clean clips of a noise removal run, each
 // read over its own samples, and nothing else.
@@ -67,8 +82,8 @@ inline bool IsSoundLossType(gui::NodeType type) {
 }
 
 // The loss nodes that read each row's length (TOFIX251 251.14): MSE, L1,
-// Smooth L1 and Huber Loss take a padded target (a paired speech set's audio
-// or durations) and average over its real steps only. One list for Compile,
+// Smooth L1 and Huber Loss take a padded target (a Sound's or a Number list's
+// pin) and average over its real steps only. One list for Compile,
 // Properties and the code export; every other loss, extension losses too,
 // reads each position of its targets, the padding too. The sound losses
 // (251.21d) read each clip's own samples. The run finds them all by their SDK
@@ -83,13 +98,6 @@ inline bool LossReadsTargetLengths(gui::NodeType type) {
         default:
             return IsSoundLossType(type);
     }
-}
-
-// The words for a padded part's real steps: the audio's frames, a clean
-// clip's samples, the text's and the durations' tokens (the durations carry the
-// text's lengths).
-inline const char* PaddedPartStepsWord(const std::string& part) {
-    return part == "audio" ? "frames" : part == "clean" ? "samples" : "tokens";
 }
 
 // A regression loss node's `targets` parameter (TOFIX251 251.14, ruling Q4):
@@ -135,8 +143,15 @@ inline bool IsMetricLearningLossType(gui::NodeType type) {
 // trains alone.
 inline bool IsTimeToEventLossType(gui::NodeType type) { return type == gui::NodeType::CoxLoss; }
 
+// The losses that learn which rows of two sides belong together (TOFIX222):
+// each row of the batch is compared with every other, so such a loss trains
+// alone. Its targets say which rows are the same thing: a part of the batch it
+// compares with itself, row by row, and never with the prediction, so the part
+// may also be what the model reads, and may be padded token ids.
+inline bool LossComparesPairs(gui::NodeType type) { return type == gui::NodeType::MatchingPairsLoss; }
+
 // A comparison across batch rows needs peers even for a single selected
 // sample. Pairs packed inside one item do not have this requirement.
-inline bool LossComparesRows(gui::NodeType type) { return IsTimeToEventLossType(type); }
+inline bool LossComparesRows(gui::NodeType type) { return IsTimeToEventLossType(type) || LossComparesPairs(type); }
 
 }  // namespace cyxwiz

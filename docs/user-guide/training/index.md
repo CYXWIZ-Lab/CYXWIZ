@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 related:
   - train-and-watch.md
   - checkpoints-and-early-stopping.md
@@ -89,9 +89,11 @@ Search and special kinds of training:
 
 - [Hyperparameter search](hyperparameter-search.md)
 - [Neural architecture search](neural-architecture-search.md)
+- [Train a model to give its own input back](learn-the-input-itself.md): learn
+  from rows without a label, and find the odd ones by their error.
 - [Load recordings with their text](speech-data.md): a table of recordings
-  and the text spoken in each (paired speech), checked row by row, and
-  trained and tested through its Data Loader's named pins.
+  and the text spoken in each, checked row by row, and trained and tested
+  through its Data Loader's pins.
 - [Train a voice from real recordings](train-a-voice.md): a text to speech
   model of one person's voice, from recordings and their text alone.
 - [Train on audio](audio.md): recordings in class folders or with a labels
@@ -100,6 +102,8 @@ Search and special kinds of training:
   recordings, trained from clean clips and a folder of noises.
 - [Tell people apart by voice](tell-people-apart-by-voice.md): a voice
   embedding, whole people kept apart in the split, and the equal error rate.
+- [Read the recall of matching pairs](recall-of-matching-pairs.md): how two
+  encoders, such as of recordings and their texts, are judged.
 - [Train a time-to-event model](time-to-event.md): a time column and an event
   column, the Cox Loss and the C-index, or boosted trees on the same loss.
 - [Fit a classic Cox model](classic-cox-model.md): coefficients, hazard ratios

@@ -116,13 +116,24 @@ struct ResolvedTabularDatasets {
     std::shared_ptr<const SparseFeatureDataset> test_sparse;
 };
 
+// The Data Loader's order of a table's Train rows (LoaderRowOrder): targets read
+// as values have no classes to balance, and rows of one size are counted, not
+// measured (rows of padded tokens are not of one size).
+RowOrderSettings TableLoaderOrder(const TrainingConfiguration& config, int batch_size);
+
 // The shared split rule's options for an unmarked table of `config`, as the
 // Arrow training batchers mark it: the graph's shares, shuffle and seed,
 // stratified by the label (a continuous one by its quantile bins) or by a
 // time-to-event target's event column. Train on all rows marks a table by it
-// so its test rows are the ones training would read.
+// so its test rows are the ones training would read. A label no loss reads
+// (TargetOrigin::Input) is taken as `schema`, the table's, stores it.
 SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, const std::string& label_column,
-                                         const char* log_context);
+                                         const char* log_context, const std::shared_ptr<arrow::Schema>& schema = nullptr);
+
+// Stops a run on a table that came with its rows' marks when they part the rows
+// the split is to keep together (MarksKeepGroups). Rows of a Validation or Test
+// input of their own are the user's to choose.
+void RequireMarksKeepGroups(const TrainingConfiguration& config, const std::shared_ptr<arrow::Table>& table);
 
 // The model's inputs by name, in training order: the feature columns the
 // Arrow and Parquet training batchers of `config` read from `schema`
@@ -146,6 +157,7 @@ TrainingInputSizeResolution ResolveTabularTrainingInputSize(
 // class_weight=balanced on a Cross Entropy loss (the policy builders work
 // the weights out; the executor refuses a request no policy fills).
 bool IsBalancedClassWeightRequest(const TrainingConfiguration& config);
+bool AsksBalancedClassWeights(const CompiledLoss& loss);
 
 // The label mode of a run's label policy (label_policy.h): ClassIndex or
 // Binary when its objective reads a class label from a dataset column (the
@@ -164,6 +176,10 @@ LabelMode RunLabelMode(const TrainingConfiguration& config);
 // warnings. Throws std::runtime_error with the reason when balanced cannot be
 // worked out (a class without Train rows, pair / triplet class ids).
 std::shared_ptr<const LabelPolicy> RunLabelPolicy(const TrainingConfiguration& config, const LabelPass& pass);
+// Train rows of these classes leave the run after its policy was made: its
+// counts and balanced weights are of the rows that stay. Throws when such
+// weights are asked for and a class has no row left.
+void LeaveOutTrainRows(LabelPolicy& policy, const std::vector<int>& classes);
 
 // The run's label policy of an image or audio set: `train_classes` holds the
 // class of each Train item (its folder or CSV class, 0 to K-1), and

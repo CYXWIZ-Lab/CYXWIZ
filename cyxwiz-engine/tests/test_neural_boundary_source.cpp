@@ -122,6 +122,9 @@ void CheckRefusals() {
     TrainingConfiguration several = t;
     several.multi_input_layer_node_ids = {7};
     Check(Has(NeuralBoundaryRefusal(several, 2), "several inputs"), "several inputs are refused");
+    TrainingConfiguration pins = t;
+    pins.fields.resize(1);
+    Check(Has(NeuralBoundaryRefusal(pins, 2), "several inputs"), "and so are the pins of a Data Loader");
     TrainingConfiguration metric = t;
     metric.metric_learning_graph.detected = true;
     Check(Has(NeuralBoundaryRefusal(metric, 2), "metric learning") && Has(NeuralBoundaryRefusal(metric, 2), "Projector"),

@@ -11,6 +11,7 @@
 #include "dataset_contract.h"
 
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,8 @@ public:
     const DatasetUserSettings* Find(const std::string& source_key) const;
     void SetRole(const std::string& source_key, const std::string& column, ColumnRole role);
     void ClearRole(const std::string& source_key, const std::string& column);  // back to inferred
+    // The dataset's roles are these and no others. Whether that changed any.
+    bool TakeRoles(const std::string& source_key, std::map<std::string, ColumnRole> roles);
     void SetMissingText(const std::string& source_key, const std::string& column, std::vector<std::string> texts);
     void SetSchema(const std::string& source_key, const std::string& fingerprint);
     // The user roles for BuildContract.
@@ -53,6 +56,9 @@ private:
 // The open project's store (UI thread): loaded on first use and again when
 // another project opens; empty (and not saved) without a project.
 ColumnRoleStore& ProjectColumnRoles();
+// The roles a Data Input holds in its `column_roles`, those this Engine does
+// not know left out. Nothing when the text cannot be read.
+std::optional<std::map<std::string, ColumnRole>> RolesFromText(const std::string& column_roles);
 // The settings key of a dataset: the file it came from, else its name.
 std::string RoleSourceKey(const std::string& source_path, const std::string& dataset_name);
 

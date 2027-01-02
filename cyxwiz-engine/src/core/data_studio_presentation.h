@@ -25,6 +25,9 @@ bool JobOf(gui::NodeType type, Job& job);
 // An image step Prepare's image recipe shows (TOFIX178 1.6): Resize, the
 // crops, flips, colour and OpenCV steps and the augmentations.
 bool IsImageStepType(gui::NodeType type);
+// A step of recordings it shows: Voice Activity, Even Out the Level, the
+// features and Audio Augmentation.
+bool IsSoundStepType(gui::NodeType type);
 
 struct GraphNode {
     int id = -1;
@@ -67,8 +70,8 @@ struct Dataset {
     size_t rows = 0, columns = 0;
     bool tabular = true;
     bool images = false;       // an image dataset: rows are images
-    // What a row is in a set that is not a table: "clips" (an audio folder),
-    // "recordings with text" (paired speech); empty: a table or images.
+    // What a row is in a set that is not a table: "clips" (an audio folder);
+    // empty: a table or images.
     std::string unit{};
 };
 
@@ -76,7 +79,7 @@ struct Input {
     std::string graph_name;    // the graph file's stem
     std::vector<GraphNode> nodes;
     std::vector<Dataset> datasets;
-    // An image dataset whose index table is still being built: "12,480 of 25,000".
+    // Images or recordings whose index table is still being built: "12,480 of 25,000".
     std::map<std::string, std::string> image_index_progress;
     // What Results can show besides evaluation nodes: training runs that wrote
     // generation previews, and the latest test run's rows (test_predictions).

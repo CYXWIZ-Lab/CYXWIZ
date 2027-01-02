@@ -30,6 +30,7 @@
 namespace cyxwiz {
 
 class RunObjective;  // training_pass.h
+struct TrainingStepInput;  // training_pass.h
 struct MetricEvaluation;  // metric_learning_evaluation.h
 
 class ArrowDataset;
@@ -65,14 +66,18 @@ struct ConfusionMatrix {
     int64_t GetTotal() const;
 };
 
-// What Run Test says of a graph that reads several inputs (a paired speech
-// set's parts, TOFIX251 251.13): the pass's loss and accuracy are kept, the
+// What Run Test says of a graph that reads several inputs (the Data Loader's
+// pins, TOFIX251 251.13): the pass's loss and accuracy are kept, the
 // per-row results are not.
 inline constexpr const char* kTestRowsNotKept =
     "Per-row results are not kept for a graph that reads several inputs: the loss and accuracy cover every row.";
 // The same of a model that gives sound (TOFIX251 251.21d).
 inline constexpr const char* kTestSoundsNotKept =
     "The cleaned clips are not kept: the loss and the gain cover every clip.";
+
+// The same of a model that compares pairs (Matching Pairs Loss).
+inline constexpr const char* kTestPairsNotKept =
+    "Per-row results are not kept for a graph that reads several inputs: the loss and the recalls cover every pair.";
 
 // One loss of a graph with several (TOFIX251 251.15): its label, its weight
 // in the total and its test loss.
@@ -93,6 +98,11 @@ struct TestingMetrics {
     int batch_limit = 0;      // > 0: a quick test that stops after this many batches
     bool partial = false;     // true when the quick test stopped before the end
     int64_t correct_predictions = 0;
+
+    // Whose weights were tested ("the best validation checkpoint, epoch 26",
+    // ActiveModelWords) and the data's name, for the results' first line.
+    // Empty: not known, as for results read from a file.
+    std::string tested_model, tested_dataset;
 
     // Overall metrics
     float test_loss = 0.0f;  // with several losses, their total (each times its weight)
@@ -115,6 +125,11 @@ struct TestingMetrics {
     // A time-to-event model (Cox Loss, TOFIX269 269.1), scored by its C-index
     // (the measure). No accuracy or class results.
     bool time_to_event_mode = false;
+    // The test counted right and wrong answers: an accuracy, a confusion
+    // matrix and per-class results.
+    bool Classifies() const {
+        return !causal_lm_mode && !regression_mode && !MeasuredInsteadOfAccuracy(measure);
+    }
     // Each stratum's C-index (by name) and the events among the test rows
     // (cross-validation's per-fold results, TOFIX272 272.2).
     std::vector<StratumConcordance> test_c_index_strata;
@@ -162,6 +177,13 @@ struct TestingMetrics {
     std::vector<float> regression_predictions;
     int regression_width = 0;
     std::string regression_note;
+    static constexpr size_t kMaxRegressionValues = 20'000'000;  // a side, about 80 MB
+    // Each row's own error, where the model's answer is a row of numbers or a
+    // picture (TOFIX222): the root of its mean squared difference, so the mean
+    // of their squares is test_rmse's. Kept for every row, its values (above)
+    // only up to kMaxKeptRowValues of them; empty for any other answer.
+    std::vector<float> row_errors;
+    static constexpr size_t kMaxKeptRowValues = 128;
     // The dataset row of each sample (as Batch::row_ids), in the table named
     // source_dataset; empty when the test batcher does not report rows.
     std::vector<int64_t> row_ids;
@@ -186,7 +208,8 @@ struct TestingMetrics {
     // Run Test checks the next write before reading any optional row data.
     // A rejected table releases its buffers and stays disabled for the pass.
     bool CheckCurveBudget(size_t classes);
-    bool CheckRegressionBudget(size_t rows, size_t width);
+    bool CheckRegressionBudget(size_t rows, size_t width,
+                               const char* reason = "Per-row results skipped because the test set has too many values to keep");
     void DiscardRegressionRows(const char* reason);
 
     // Model inputs of some test samples, for the Model window's Explain
@@ -405,7 +428,9 @@ private:
 
     // The per-row results of one batch from its output (predictions, the
     // confusion matrix, curves, kept inputs; a regression's rows while kept).
-    void KeepRowResults(const Batch& batch, const Tensor& predictions);
+    void KeepRowResults(const TrainingStepInput& step, const Tensor& predictions);
+    // The same of an answer that is a row of numbers or a picture of the batch.
+    void KeepAnsweredRows(const TrainingStepInput& step, const Tensor& predictions);
     // Records the Projector's layer features during the batch's forward pass
     // (classifiers on a layer stack).
     void WatchLayerFeatures(bool on);

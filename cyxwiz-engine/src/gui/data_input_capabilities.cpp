@@ -41,9 +41,6 @@ FileCategory FileCategoryFromParam(const std::string& value, FileCategory fallba
     if (value == "tabular") return FileCategory::Tabular;
     if (value == "image") return FileCategory::Image;
     if (value == "audio") return FileCategory::Audio;
-    // A table file of recordings with their text: the audio loader reads it
-    // (the dialog keeps it apart by its paired speech settings).
-    if (value == "paired_speech") return FileCategory::Audio;
     if (value == "text") return FileCategory::Text;
     if (value == "timeseries") return FileCategory::TimeSeries;
     return fallback;
@@ -134,10 +131,6 @@ bool IsPreviewSupported(cyxwiz::loaders::FileCategory file_category) {
     return file_category == FileCategory::Tabular ||
            file_category == FileCategory::Text ||
            file_category == FileCategory::TimeSeries;
-}
-
-bool HasRowsAndColumns(cyxwiz::loaders::FileCategory file_category) {
-    return file_category != FileCategory::Image && file_category != FileCategory::Audio;
 }
 
 const char* PreviewUnavailableMessage(cyxwiz::loaders::FileCategory) {

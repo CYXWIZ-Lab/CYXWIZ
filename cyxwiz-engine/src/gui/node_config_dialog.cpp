@@ -1,5 +1,6 @@
 #include "../core/preference_presentation.h"
 #include "node_config_dialog.h"
+#include "data_loader_dialog.h"
 #include "quality_analyzer_dialog.h"
 #include "word_embeddings_dialog.h"
 #include "embedding_dialog.h"
@@ -646,7 +647,7 @@ const char* SplitDescription(int type) {
 void TokenizerDialog::RenderContent() {
     if (!columns_from_input_checked_) TakeColumnsFromInput();
     // Tabs named by what is decided (board 4): Words, Vocabulary, Length, Try it.
-    if (ImGui::BeginTabBar("TextPreprocessingTabs")) {
+    if (ImGui::BeginTabBar("TextPreprocessingTabs", ImGuiTabBarFlags_DrawSelectedOverline)) {
         if (IsTokenizerNode() && ImGui::BeginTabItem("Words")) {
             RenderWordsTab();
             ImGui::EndTabItem();

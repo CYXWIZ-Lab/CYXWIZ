@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.7
 owner: evaluation
-last_reviewed: 2026-12-31
+last_reviewed: 2027-01-01
 related:
   - test-a-trained-model.md
   - threshold-and-calibration.md
@@ -59,8 +59,9 @@ and reselect any custom mapping.
 
 The header shows the headline figure (accuracy for classification, 1-NN
 accuracy for metric learning, MAE for regression, token accuracy for
-sequence models), how many rows were tested and how long it took, and the
-other figures as chips (loss, macro and weighted F1, AUC; RMSE and R² for
+sequence models), whose weights were tested (after a run, the best validation
+checkpoint with its epoch, or the final state), how many rows of which
+dataset and how long it took, and the other figures as chips (loss, macro and weighted F1, AUC; RMSE and R² for
 numbers). A table read as a test has no loss or time, so they are not
 shown.
 
@@ -77,6 +78,11 @@ A model that [takes noise out of recordings](../training/remove-noise.md)
 shows its **SI-SDR gain** in dB, with **Before the model** and **After the
 model** beside it. No predictions are kept: they are whole sounds.
 
+A model that learned [matching pairs](../training/recall-of-matching-pairs.md)
+shows its **Mean recall**, then a table of recall@1, @5 and @10 from each side to the
+other with what luck gives, the rows they are over, and the **Scale** (and **Bias**)
+the model learned.
+
 ## Sections
 
 | Section | What it shows |
@@ -84,14 +90,14 @@ model** beside it. No predictions are kept: they are whole sounds.
 | Overview | Macro precision, recall and F1, weighted F1; the best and worst class and classes never predicted. A regression adds its **Bias**: the mean of predicted minus true (positive: predicts high). |
 | Confusion matrix | Counts, or the share of each true class; the largest confusion. A cell's tooltip says *x of y (z%)*. |
 | Classes | Precision, recall, F1, found, false alarms and support per class; filter and sort. |
-| Errors | How many rows are wrong and the commonest mistake, the mistakes by pair (true -> predicted, with counts), the most confident ones first, with their images for an image model. |
+| Errors | How many rows are wrong and the commonest mistake, the mistakes by pair (true -> predicted, with counts), the most confident ones first, with their images for an image model. A model that learns rows of numbers or pictures has its own [Errors](#errors-of-rows-and-pictures): every row by its error, beside what the model gave back. |
 | Curves | ROC and precision-recall (one line per class against the rest for three or more classes), AUC and AP. The precision-recall curve is drawn as steps, so its area is AP; a ring marks the threshold. |
 | Threshold | The decision rule; see [Choose a threshold and calibrate](threshold-and-calibration.md). |
 | Calibration | Whether the model's confidence can be taken at its word; see the same page. |
 | Plots | Regression only: predicted vs actual, residuals vs predicted, residual histogram. |
-| Predictions | Every row with its dataset row (an image test: its file, the full path on hover), or the mistakes, most confident first (regression: the largest errors first). |
+| Predictions | Every row with its dataset row (an image test: its file, the full path on hover), or the mistakes, most confident first (regression: the largest errors first). A model that learns rows of numbers or pictures has a **Row error** for each: the root of the row's mean squared difference. |
 | By column value | The error by the values (or ranges) of a column of the tested table. |
-| Comparison | The latest test beside the one before (**Train > Test > Compare Test Results...**). Shown for the latest test only. |
+| Comparison | The latest test beside the one before (**Train > Test > Compare Test Results...**), with the change of a percentage in points: 90 % to 92 % is 2 points. Shown for the latest test only. |
 
 Metric-learning tests have no Errors, Curves or Calibration sections.
 Class names come from the data, for every kind of data Run Test reads: a
@@ -116,11 +122,50 @@ The summary reads, for example, "20 of the 1,007 test rows are wrong (98.01
   [The Model window](../../main-window/model-window.md#explain)).
 - **Save the wrong rows as a table** keeps them as a dataset.
 
+### Errors of rows and pictures
+
+A model that [learns to give its own input back](../training/learn-the-input-itself.md)
+has an error for each test row: the root of the row's mean squared difference, in the
+scale the loss saw. **Errors**, between Plots and Predictions, shows the rows by it.
+
+- **How many rows have which error** counts the rows in bars, from 0 to the largest
+  error. The bars above the limit have the accent colour; hover one for its range and
+  its rows.
+- **Error above** is the limit. It starts at the error that 5 % of the rows are above.
+  Type another one: the count beside it and the bars follow.
+- **Save the *n* rows as a table** keeps the rows above the limit as the session table
+  `test_largest_errors`, the largest error first.
+- **Largest errors first** and **Smallest first** order the rows, a page at a time. Rows
+  are counted from 1, as in Predictions. The arrow keys move from row to row, Page Up
+  and Page Down from page to page. A row whose error is *not a number* comes last in
+  both orders.
+
+Select a row to see it on the right, with how many rows are further off:
+
+| The model learns | You see |
+| --- | --- |
+| Pictures | The row, what the model gave back and where they differ. The pictures have the size and the values the model saw, with Normalize taken back. The difference is the mean over the channels, from 0 (none) to 1 (all of a picture's range), with the same colours for every picture, so you can compare two of them. |
+| Numbers | Every column with the row's value and the model's, in the table's own units, and a bar for how far off it is, the furthest first. After a Normalize of each column a bar is in usual spreads of the column: half of the field is 1.5 of them. Otherwise the longest bar is the row's largest difference. Of a row with more than 128 numbers, the 128 furthest off are listed. |
+
+**Show in the table** opens Predictions at the row. **Save the pictures...** writes the
+three pictures side by side as one PNG file.
+
+The test does not keep pictures, rows of more than 128 numbers, or more than 20 million
+values in all. When you open a page of them, the Engine reads its rows again and runs them through the model that was tested. So:
+
+- the model of the test must still be the one in use. After another training run, or
+  after you load a checkpoint, the tab asks you to run the test again;
+- while Train, a test or Explain uses the model, the page waits for it;
+- a row that no longer gives the error of the test is named, and its picture is not
+  shown: its data changed since.
+
+A kept test, or a table read as a test, has the errors without the pictures.
+
 ## The buttons under the view
 
 | Button | Does |
 | --- | --- |
-| **Export CSV...**, **Export JSON...** | Save what is shown: the metrics, every class with its name, the confusion matrix, each prediction with its dataset row, a regression's rows, a time-to-event model's C-index and each row's risk, a model's equal error rate, threshold and detection cost, the tested table's name. JSON adds the curves and the quick-test flag. The save dialog starts in the project's `exports` folder. |
+| **Export CSV...**, **Export JSON...** | Save what is shown: the metrics, every class with its name, the confusion matrix, each prediction with its dataset row, a regression's rows, a time-to-event model's C-index and each row's risk, a model's equal error rate, threshold and detection cost, a model's recalls and their chance, the tested table's name. JSON adds the curves and the quick-test flag. The save dialog starts in the project's `exports` folder. |
 | **Keep as node...** | Keeps the latest test for later (next section). |
 | **Clear** | Asks first, then forgets the latest test and the one before. Kept tests stay. |
 | **Decision boundary** | Opens the Model window on Decision boundary: the trained network's classes over two of its input columns, this test's rows on top (classifiers; see [The Model window](../../main-window/model-window.md#decision-boundary)). |
@@ -154,8 +199,8 @@ is. An ID column with empty values is counted under the preview and the
 export is refused (a line with no ID cannot be matched to its row): fill the
 column, or pick another ID column or **(dataset row)**. Integer IDs are
 written exactly, however long. The tab says why it cannot export when the test
-kept no per-row results (a graph that reads several inputs, a regression too
-large to keep) or did not record each row's table row, and when a
+kept no per-row results (a graph that learns classes from several inputs, a
+regression too large to keep) or did not record each row's table row, and when a
 classifier's probabilities were not kept. A time-to-event model's risks come
 from its C-index pass, so they export from a graph that reads several inputs
 too.
@@ -173,6 +218,11 @@ Reading a saved table preserves signed 64-bit row IDs, including values
 above 2⁵³. For regression, Results calculates errors in double precision
 before rounding the displayed values. A missing target or prediction
 excludes that pair from MAE and RMSE.
+
+A model that learns rows of numbers or pictures, such as [its own
+input](../training/learn-the-input-itself.md), adds a `row_error` column: the
+root of each row's mean squared difference. Rows of more than 128 values, and
+pictures, keep that column alone, without their true and predicted values.
 
 ## Keep a test as a node
 

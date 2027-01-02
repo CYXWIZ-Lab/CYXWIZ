@@ -9,6 +9,7 @@
 #include "label_policy.h"
 #include "normalize_from_training.h"
 #include "prepared_data_cache.h"
+#include "run_notes.h"
 #include "run_resolver.h"
 #include "scratch_folder.h"
 #include "split_partitioning.h"
@@ -131,6 +132,14 @@ std::string WholeClassesFoldsRefusal(const char* otherwise) {
     return std::string("this Data Split keeps whole classes apart, and cross-validation draws its folds from the rows, so "
                        "every class would be in every fold: set the Data Split's Parts are made of to Rows") +
            otherwise;
+}
+
+// A split that keeps the rows of one value together: the folds are drawn from
+// the rows, so a fold would be scored on people it learned.
+std::string GroupFoldsRefusal(const std::string& column, const char* otherwise) {
+    return "the split keeps the rows of one '" + column + "' together, and cross-validation draws its folds from the rows, so one '" + column +
+           "' would be in several folds: clear the Data Split's Keep together, and set the column's use on the Data Input to Not used if it is "
+           "Group" + otherwise;
 }
 
 // The graph's split with the fold block of `plan`: a separate Test input
@@ -386,22 +395,27 @@ CrossValidationOutcome RunFolds(const TrainingConfiguration& config, const std::
     result.target = label_column;
     result.folds = settings.folds;
     result.repeats = settings.repeats;
+    result.try_note = TryRunNote(config.loader);
     const auto fail = [&result](std::string why) {
         result.error = std::move(why);
         result.ok = false;
         return result;
     };
-    // A set with named parts (paired speech, TOFIX251 251.13; the noisy and the
-    // clean sound of a noise removal graph, 251.21d) has no table to fold.
+    // Pins with names are not folded, and the noisy and the clean sound of a
+    // noise removal graph (TOFIX251 251.21d) have no table to fold.
+    if (!config.loader_pins.Empty())
+        return fail("the Data Loader gives '" + config.dataset_name + "' by pins of its own, and cross-validation folds a "
+                    "table's Data and Labels: train it with Train and its Data Split");
     if (config.HasFields())
-        return fail("'" + config.dataset_name + "' is " +
-                    (UsesSoundTargets(config) ? "sound the graph learns to take noise out of"
-                                              : "paired speech, given on its Data Loader's named pins") +
-                    ", and cross-validation folds the rows of a prepared table: train it with Train and its Data Split");
+        return fail("'" + config.dataset_name + "' is sound the graph learns to take noise out of, and cross-validation folds the rows of a prepared table: train it with Train and its Data Split");
+    if (config.target.origin == TargetOrigin::Input)
+        return fail("the model learns the rows it reads, and cross-validation scores each fold by a column to predict: "
+                    "train it with Train and its Data Split");
     if (!dataset || !dataset->GetArrowTable()) return fail("the prepared table is not in memory");
     if (config.sequence_batch.enabled)
         return fail("cross-validation trains tables of rows; token and sequence graphs are not supported yet");
     if (config.dataset_roles.policy.whole_classes) return fail(WholeClassesFoldsRefusal(", or train the graph once"));
+    if (const std::string& group = config.dataset_roles.policy.group_column; !group.empty()) return fail(GroupFoldsRefusal(group, ", or train the graph once"));
     if (const std::string refusal = FoldSettingsRefusal(settings); !refusal.empty()) return fail(refusal);
     for (const double share : settings.train_shares)
         if (!(share > 0.0 && share <= 1.0)) return fail("each share of the training rows must be above 0 and at most 1");
@@ -1162,6 +1176,7 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
     auto own = TrainingSplitPolicyOf(graph.nodes, graph.links, /*in_order_too=*/true);
     if (!own) return fail("the Data Split's rows cannot be marked for the folds (a supplied input with several Data Inputs)");
     if (own->whole_classes) return fail(WholeClassesFoldsRefusal(""));
+    if (!own->group_column.empty()) return fail(GroupFoldsRefusal(own->group_column, ""));
     if (own->validation_input >= 0)
         return fail("cross-validation carves each fold's rows from the training rows, and this Data Split takes a "
                     "separate Validation input: remove that input to cross-validate the graph (a separate Test input "
@@ -1363,7 +1378,7 @@ AllRowsTable MarkAllRows(const TrainingConfiguration& config, const std::shared_
         auto marked = config.dataset_roles.test.IsSupplied()
                           ? split_partition_detail::AppendPartitionColumn(
                                 table, std::vector<int8_t>(static_cast<size_t>(table->num_rows()), kFoldTrain))
-                          : AddSplitPartitionColumn(table, SharedSplitOptions(config, label_column, "Train on all rows"));
+                          : AddSplitPartitionColumn(table, SharedSplitOptions(config, label_column, "Train on all rows", table->schema()));
         if (!marked.ok()) {
             out.error = "the training, validation and test split could not be prepared: " + marked.status().message();
             return out;

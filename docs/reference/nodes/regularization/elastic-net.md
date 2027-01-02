@@ -17,7 +17,7 @@ related:
 
 Adds a mix of the L1 and L2 penalties to the loss.
 
-loss = loss + lambda x (l1_ratio x sum(|w|) + (1 - l1_ratio) x sum(w^2)) over every trainable parameter (weights and biases). l1_ratio 1 is L1 Regularization, 0 is L2 Regularization. The gradient joins every optimizer step before gradient clipping. The reported training loss is the data loss without the penalty.
+loss = loss + lambda x (l1_ratio x sum(|w|) + (1 - l1_ratio) x sum(w^2)) over every trainable parameter (weights and biases; a Paired Embeddings' learned scale and bias are left out). l1_ratio 1 is L1 Regularization, 0 is L2 Regularization. The gradient joins every optimizer step before gradient clipping. The reported training loss is the data loss without the penalty.
 
 | | |
 | --- | --- |
@@ -69,7 +69,7 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 ## Usage
 
 ```text
-loss = loss + lambda * (l1_ratio * sum(|w|) + (1 - l1_ratio) * sum(w^2)) over every trainable parameter. l1_ratio 1 is L1 Regularization, 0 is L2 Regularization.
+loss = loss + lambda * (l1_ratio * sum(|w|) + (1 - l1_ratio) * sum(w^2)) over every trainable parameter but a Paired Embeddings' learned scale and bias. l1_ratio 1 is L1 Regularization, 0 is L2 Regularization.
 ```
 
 ## Tips

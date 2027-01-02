@@ -193,6 +193,9 @@ std::string CvImageStepText(const CvImageStep& step);
 // Every setting the result depends on, for the prepared set's key; the
 // header keeps it, with "text" for Profile's cached sets.
 nlohmann::json CvImageStepIdentity(const CvImageStep& step);
+// The steps of a picture in the order they are done, as text: equal only for
+// steps that change it alike.
+std::string ImageChangesKey(const image::ImageAugmentation& changes, const std::vector<CvImageStep>& cv_steps);
 // One image through the step: `in` is uint8 [H, W, C] of `input`, `out` gets
 // CvImageShapeAfter(step, input).Size() bytes. False, with the reason, when
 // OpenCV fails. Thread-safe.

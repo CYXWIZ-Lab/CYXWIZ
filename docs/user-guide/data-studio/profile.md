@@ -1,13 +1,13 @@
 ---
 title: Profile a dataset
-description: Read a dataset's profile in Explore > Profile, set column roles, mark texts as missing, and measure an image dataset's channels and quality.
+description: Read a dataset's profile in Explore > Profile, set column roles, mark texts as missing, and measure an image or audio dataset.
 type: how-to
 area: data-studio
 audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-12-30
+last_reviewed: 2027-01-02
 related:
   - explore.md
   - missing-values-and-outliers.md
@@ -73,11 +73,19 @@ Text or Numeric: set its role here.
 When the table is a Data Input of the graph, the roles you set are also
 written into that node (`column_roles`; Ctrl+Z on the canvas undoes it), and
 training keeps every ID, Group, Weight and Ignore column out of the
-features. The line under the table names them. Group is not used to split,
-and Weight is not used to weigh rows: every row counts the same, and Compile
-warns about each Weight column (*CW-C-0208*, "The Weight column ... is not
-used in training yet"). A table that is not a Data Input says
-its roles guide dashboards and plots only.
+features. The line under the table names them.
+
+- The Data Split keeps the rows of one **Group** value in one part, unless its
+  **Keep together** names another column: see
+  [Keep rows together](../../main-window/data-split-and-loader-dialogs.md#keep-rows-together).
+  A table with two Group columns does not compile until you choose one there.
+- **Weight** is not used to weigh rows: every row counts the same, and Compile
+  warns about each Weight column (*CW-C-0208*, "The Weight column ... is not
+  used in training yet"), unless it is the **Weight column** of the Data
+  Loader, which says how often a row is drawn.
+
+A table that is not a Data Input says its roles guide dashboards and plots
+only.
 
 Setting a different role on the graph's target shows a warning: training
 keeps the Data Input's label.
@@ -176,16 +184,55 @@ The section then shows how many images fail, a bar per reason and the count
 per class. For the 25,000 cats vs dogs images it takes under a minute.
 
 Nothing is left out of training: only a Quality node on the canvas does
-that. Once measured, the index gets the quality columns and Images its
+that. Once measured, the index gets the quality columns and Samples its
 quality filters.
 
-Changed in 1.0.8: the image dataset's profile, channel statistics and
-quality measurement.
+## An audio dataset's profile
+
+Picking a set of recordings shows its own profile, built from its
+[index table](bring-in-data.md#the-index-of-recordings): no file is read for
+it. The Data Input dialog's Profile tab shows the same.
+
+A table with a [Sound column in use](explore-recordings.md#the-recordings-of-a-table)
+has both profiles: **Columns** and **Recordings of** *column*, at the top of the
+page. In the second, **Fix in Prepare** is there for quiet recordings and long
+silence, and **Measure** needs a graph without steps before the Data Split:
+those say which recordings train, and they run when training starts.
+
+| Section | What it shows |
+| --- | --- |
+| Tiles | Recordings and classes, total length (with the shortest, longest and mean), size on disk, format (and the rate they are read at when it is another), files that cannot be read, and how many recordings a check found |
+| **Length**, **Level**, **Silence at the ends** | Histograms over the recordings, with the limit of the check marked |
+| **By** *column* | For each class, speaker or value of another column that groups the recordings: how many, their mean level and mean length, and whether the numbers are balanced |
+| **What was found** | A sentence for each [check](explore-recordings.md#what-is-checked) that found something, and whether most of them belong to one speaker or class. **Listen** opens those recordings in Samples, and **Fix in Prepare** opens the [recipe](sound-recipe.md#from-a-finding-to-a-step) with the steps that help. |
+| **Band statistics** | The mean and spread of each Mel band (see the next section) |
+| **Prepared sets** | The features kept on disk in `cache/audio` for a set of this many recordings: their settings, size and the device that computed them, with the one this graph trains from marked *used by this graph* |
+
+### Measure the Mel bands
+
+**Band statistics** are the mean and the spread (standard deviation) of each
+value of a frame, over the training recordings of this graph's Data Split
+only. They need a graph on the canvas whose feature node (a Mel Spectrogram,
+MFCC, ...) reads this set.
+
+1. Click **Measure**. When the features have not been prepared yet, they are
+   prepared first; training then reuses them.
+2. Click **Use in Normalize** to scale each band by its own mean and spread.
+   It sets the graph's Normalize to **Per bin** (Undo takes it back). No
+   number is copied: each run measures the same statistics on its training
+   recordings when it starts.
+
+The figures clear when the graph's features, a step before them or its Data
+Split change: a level evened out or a silence taken out gives other bands.
+
+Changed in 1.0.8: the profile of images and of recordings, channel and band
+statistics, and quality measurement.
 
 ## Related
 
 - [Explore a dataset](explore.md)
 - [Find missing values and outliers](missing-values-and-outliers.md)
 - [Look at an image dataset](explore-images.md)
+- [Look at and listen to a set of recordings](explore-recordings.md)
 - [Quality Analyzer](quality-analyzer.md)
 - [Table Viewer](../../main-window/table-viewer.md)

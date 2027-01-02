@@ -4,6 +4,8 @@
 #include "classification_decision.h"
 #include "label_policy.h"
 #include "loss_node_types.h"
+#include "matching_pairs.h"
+#include "run_measure.h"
 #include "model_builder.h"
 #include "noise_removal.h"
 #include "paired_speech_text.h"
@@ -17,6 +19,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 
@@ -39,11 +42,20 @@ TrainingPassBatches::TrainingPassBatches(IBatcher& batcher, const TrainingConfig
 TrainingPassBatches::TrainingPassBatches(const TrainingConfiguration& config) {
     const std::vector<CompiledLoss> losses = RunLosses(config);
     reads_.assign(losses.size(), TargetRead{});
-    if (!config.HasFields()) return;
+    if (!config.HasFields()) {
+        for (size_t i = 0; i < losses.size(); ++i) {
+            reads_[i].data = AnswerShapeOf(config, i);
+            if (reads_[i].data == AnswerShape::Pictures) picture_shape_ = config.input_shape;
+        }
+        return;
+    }
     for (size_t i = 0; i < losses.size(); ++i) {
         reads_[i].part = losses[i].target_part;
+        reads_[i].data = AnswerShapeOf(config, i);
+        reads_[i].whole = AnswersWithRows(config, losses[i]);
         reads_[i].float_targets = losses[i].continuous;
         reads_[i].log1p_targets = losses[i].continuous && LossTargetsLog1p(losses[i].params);
+        reads_[i].items = LossComparesPairs(losses[i].type);
         reads_[i].made = losses[i].target_made_by;
     }
 }
@@ -77,16 +89,33 @@ const Tensor* TrainingPassBatches::AsLossReads(const Tensor& values, TargetRead&
     return &values;
 }
 
-const Tensor* TrainingPassBatches::ReadTargets(const Batch& batch, TargetRead& read, std::shared_ptr<const SequenceLengths>& lengths) {
+void TrainingPassBatches::LayOutPictures(const Batch& batch, TrainingStepInput& step) {
+    if (picture_shape_.empty()) return;
+    pictures_ = SpatialBatchFromRows(batch.data, picture_shape_);
+    step.pictures = &pictures_;
+}
+
+const Tensor* TrainingPassBatches::ReadTargets(const Batch& batch, TargetRead& read,
+                                               std::shared_ptr<const SequenceLengths>& lengths) const {
     lengths = nullptr;
+    // The batch's own rows; pictures as one row of numbers where the model
+    // gives them so.
+    const auto as_the_model_gives = [&read](const Tensor& rows) {
+        const std::vector<size_t>& shape = rows.Shape();
+        if (read.data != AnswerShape::Flat || shape.size() < 3) return &rows;
+        read.cast = rows.Reshape({shape.front(), rows.NumElements() / shape.front()});
+        return static_cast<const Tensor*>(&read.cast);
+    };
+    if (!read.part && read.data != AnswerShape::None)
+        return read.data == AnswerShape::Pictures ? &pictures_ : as_the_model_gives(batch.data);
     // A target made inside the model (251.16a): one count per character, 0
     // on the padded ones, so its lengths are the text's. Its values come
     // after the forward (ReadMadeTargets).
     if (read.made) {
-        const BatchField* text = batch.FindField(kSpeechTextField);
+        const BatchField* text = batch.FindField(read.made.lengths_part);
         if (!text || !text->HasLengths()) {
             throw std::runtime_error("the loss's targets are made by the model, one per character, and the batch has "
-                                     "no text part with its lengths (the batch has " +
+                                     "no " + read.made.lengths_part + " part with its lengths (the batch has " +
                                      BatchShapesText(batch) + ")");
         }
         lengths = std::make_shared<const SequenceLengths>(text->lengths, text->values.Shape().at(1));
@@ -102,11 +131,12 @@ const Tensor* TrainingPassBatches::ReadTargets(const Batch& batch, TargetRead& r
                 : "the batch has no '" + *read.part + "' part, which the loss's targets read (the batch has " +
                       BatchShapesText(batch) + ")");
     }
+    if (read.items && part->HasItems()) return &part->items;
     // A padded part's lengths, one object for the step's loss forward and
     // backward and its metrics (the mask made once, on the device).
-    lengths = part->HasLengths() ? std::make_shared<const SequenceLengths>(part->lengths, part->values.Shape().at(1))
+    lengths = part->HasLengths() && !read.whole ? std::make_shared<const SequenceLengths>(part->lengths, part->values.Shape().at(1))
                                  : nullptr;
-    return AsLossReads(part->values, read);
+    return as_the_model_gives(*AsLossReads(part->values, read));
 }
 
 void TrainingPassBatches::ReadMadeTargets(const IExecutableModel& model, TrainingStepInput& step) {
@@ -133,7 +163,13 @@ TrainingStepInput TrainingPassBatches::SampleStep(const Batch& batch, const Trai
     step.size = batch.size;
     step.last = true;
     auto& read = binding.reads_.at(0);
-    step.targets = ReadTargets(batch, read, step.target_lengths);
+    if (read.data == AnswerShape::Pictures) {
+        binding.LayOutPictures(batch, step);
+        storage = std::move(binding.pictures_);
+        step.pictures = step.targets = &storage;
+        return step;
+    }
+    step.targets = binding.ReadTargets(batch, read, step.target_lengths);
     if (step.targets == &read.cast) {
         storage = std::move(read.cast);
         step.targets = &storage;
@@ -162,6 +198,7 @@ bool TrainingPassBatches::Next(TrainingStepInput& step) {
     }
     step.batch = &batch_;
     step.kind = kind_;
+    LayOutPictures(batch_, step);
     step.targets = ReadTargets(batch_, reads_.front(), step.target_lengths);
     for (size_t i = 1; i < reads_.size(); ++i) {
         TrainingStepInput::LossTarget target;
@@ -275,6 +312,7 @@ Tensor ForwardStep(IExecutableModel& model, const TrainingConfiguration& config,
                                          : nullptr);
         }
     }
+    if (step.pictures) return model.Forward(*step.pictures);
     if (step.Rows()) return ForwardRows(model, config, *step.batch);
     return model.Forward(step.batch->data);
 }
@@ -289,6 +327,18 @@ Tensor ForwardEmbeddings(IExecutableModel& model, const TrainingConfiguration& c
     } whole_again{model};
     if (config.embedding_node_id >= 0) model.StopAfterNode(config.embedding_node_id);
     return ForwardStep(model, config, step);
+}
+
+Tensor RowErrors(const TrainingStepInput& step, const Tensor& given) {
+    const size_t rows = step.batch->size, width = rows > 0 ? given.NumElements() / rows : 0;
+    const auto count = static_cast<dim_t>(rows), size = static_cast<dim_t>(width);
+    const af::array difference = given.GetSemanticArray().as(f32) - step.targets->GetSemanticArray().as(f32);
+    // Pictures as the model runs on them have their rows last.
+    const af::array errors =
+        step.pictures && step.targets == step.pictures
+            ? af::flat(af::sqrt(af::mean(af::moddims(difference * difference, size, count), 0)))
+            : af::flat(af::sqrt(af::mean(af::moddims(difference * difference, count, size), 1)));
+    return Tensor::FromRowMajorFlatArray(errors, {rows});
 }
 
 void GiveLossTargetLengths(Loss& loss, const TrainingStepInput& step) {
@@ -392,11 +442,12 @@ PassMetrics::PassMetrics(const TrainingConfiguration& config, const std::vector<
       regression_(!sequences && UsesContinuousTargetMetrics(config)),
       time_to_event_(!sequences && UsesTimeToEventTargets(config)),
       sound_(!sequences && UsesSoundTargets(config)),
+      pairs_(!sequences && UsesPairTargets(config)),
       language_model_(sequences && config.sequence_batch.create_causal_lm_targets),
       ignore_index_(ClassificationMetricIgnoreIndex(config)) {}
 
 std::optional<size_t> PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, bool counts) {
-    if (sound_) return std::nullopt;
+    if (sound_ || pairs_) return std::nullopt;
     if (step.Rows()) {
         if (time_to_event_) {
             concordance.Add(predictions, *step.targets, step.batch ? step.batch->row_ids : std::vector<int64_t>{});
@@ -404,7 +455,8 @@ std::optional<size_t> PassMetrics::Add(const TrainingStepInput& step, const Tens
             // A padded target: only each row's real steps count (251.14).
             sums.AddMaskedRegression(predictions, *step.targets, *step.target_lengths);
         } else if (regression_) {
-            sums.AddRegression(predictions, *step.targets, step.size, config_.output_size,
+            Tensor values;
+            sums.AddRegression(InTargetUnits(config_.loss_type, predictions, values), *step.targets, step.size, config_.output_size,
                                config_.regression_target_transform);
         } else {
             return sums.AddClassification(predictions, *step.targets, step.size, config_.output_size,
@@ -472,6 +524,26 @@ RunMeasureValue MeasureValueOf(const PassConcordance& concordance) {
     return out;
 }
 
+namespace {
+
+// Which of the kept rows are the same item is the loss's Same item part, read by
+// the rows' numbers in the data, as the strata of a C-index are.
+RunMeasureValue ReadPairRecall(PairRecallCollector& pairs, const TrainingConfiguration& config,
+                               const IBatcher* batcher) {
+    const std::vector<int64_t>& rows = pairs.RowIds();
+    std::vector<int32_t> items;
+    std::string error = "the rows have no numbers in their data", note;
+    if (!batcher || rows.size() != pairs.KeptRows() ||
+        !batcher->ItemNumbersAtRows(RunLosses(config).front().target_part, rows, items, error)) {
+        items.resize(pairs.KeptRows());
+        std::iota(items.begin(), items.end(), 0);
+        note = "Each row counts as an item of its own (" + error + ").";
+    }
+    return pairs.Value(items, PairSideNames(config.graph_plan), std::move(note));
+}
+
+}  // namespace
+
 std::optional<RunMeasureValue> ReadPassMeasure(const ObjectivePass& pass, const TrainingConfiguration& config,
                                                const IBatcher* batcher, std::string_view operation,
                                                const std::string& where) {
@@ -483,10 +555,15 @@ std::optional<RunMeasureValue> ReadPassMeasure(const ObjectivePass& pass, const 
     // Not of the pass's predictions: a pass of its own up to the compared
     // layer (EvaluateMetricLearning).
     if (measure->key == kEqualErrorRateKey) return std::nullopt;
+    if (measure->key == kMeanRecallKey && pass.Pairs()) {
+        if (pass.Pairs()->Rows() == 0) return std::nullopt;  // a training pass keeps none
+        return ReadPairRecall(*pass.Pairs(), config, batcher);
+    }
     throw std::runtime_error("the run's measure '" + measure->key + "' is not read from its passes");
 }
 
 float PassMetrics::Accuracy() {
+    if (time_to_event_ || sound_ || pairs_) return kNoAccuracy;
     if (!sequences_) return static_cast<float>(totals.Accuracy());
     FinalizeSequenceTagMetricRates(tags);
     return static_cast<float>(tags.token_accuracy);
@@ -523,6 +600,7 @@ TrainingConfiguration LossView(const TrainingConfiguration& config, const Compil
     view.loss_extension_name = loss.extension_name;
     if (loss.output_size > 0) view.output_size = loss.output_size;
     view.target.value_kind = loss.target_part == kCleanPart ? TargetValueKind::Sound
+                             : LossComparesPairs(loss.type) ? TargetValueKind::Pairs
                              : loss.continuous              ? TargetValueKind::Continuous
                                                             : TargetValueKind::Categorical;
     // The labels' inverse transform is the labels' own: a part's target has
@@ -584,6 +662,7 @@ ObjectivePass::ObjectivePass(const RunObjective& objective, const std::vector<st
     for (size_t i = 0; i < objective.Count(); ++i)
         parts_.push_back(std::make_unique<PassMetrics>(objective.ViewOf(i), tag_labels, sequences));
     if (UsesSoundTargets(objective.ViewOf(0))) gain_ = std::make_unique<SoundGain>(objective.ViewOf(0));
+    if (UsesPairTargets(objective.ViewOf(0))) pairs_ = std::make_unique<PairRecallCollector>();
 }
 
 std::vector<Tensor> ObjectivePass::Forward(const std::vector<Tensor>& predictions,
@@ -704,6 +783,8 @@ std::vector<Tensor> EvaluateHeads(IExecutableModel& model, const TrainingConfigu
     // The other heads of a graph with several losses (RunObjective::Predictions).
     for (size_t i = 1; i < pass.Count(); ++i) heads.push_back(model.Prediction(i));
     pass.AddStep(heads, step, true);
+    // What an evaluation alone keeps: the rows the search over the whole part reads.
+    if (PairRecallCollector* pairs = pass.Pairs()) pairs->Add(heads.front(), step.batch->row_ids);
     return heads;
 }
 

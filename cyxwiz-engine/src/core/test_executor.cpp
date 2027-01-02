@@ -8,6 +8,8 @@
 #include "metric_learning_sampling.h"
 #include "spatial_sequential_head.h"
 #include "classification_decision.h"
+#include "input_as_answer.h"
+#include "part_reader.h"
 #include "label_policy.h"
 #include "model_builder.h"
 #include "training_pass.h"
@@ -350,9 +352,13 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         if (complete_cb) complete_cb(GetMetrics());
         return;
     }
-    if (role.rows) {
+    // The model knows a table's columns by their place. A run that kept no
+    // names, and rows that give none (sparse features), are tested as before;
+    // pins with names keep their own (part_reader.h).
+    if (role.rows && !config_.HasFields()) {
         const auto& names = TrainedFeatureNames(trained_ ? trained_->config : config_);
-        if (!names.empty()) CheckTableFeatureOrder(names, role.rows->FeatureColumnNames(), "Test");
+        const auto given = names.empty() ? std::vector<std::string>{} : role.rows->FeatureColumnNames();
+        if (!given.empty()) CheckTableFeatureOrder(names, given, role.source_dataset.empty() ? "Test" : "Test table '" + role.source_dataset + "'");
     }
     row_file_ = role.row_file;
     labels_ = TestLabels(role);
@@ -384,8 +390,9 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
 
     // Setup metrics
     // A time-to-event model is scored by its C-index, a noise removal model by
-    // its SI-SDR gain and a model tested on classes it has no output for by its
-    // equal error rate, never by its class outputs.
+    // its SI-SDR gain, a model tested on classes it has no output for by its
+    // equal error rate and a model that compares pairs by its mean recall, never
+    // by its class outputs.
     const std::shared_ptr<const RunMeasure> measure = RunMeasureOf(config_);
     const bool time_to_event = UsesTimeToEventTargets(config_);
     const bool regression_mode = UsesContinuousTargetMetrics(config_);
@@ -422,6 +429,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         m.regression_predictions.clear();
         m.regression_width = 0;
         m.regression_note.clear();
+        m.row_errors.clear();
         m.rows_note.clear();
         m.row_ids.clear();
         m.row_files.clear();
@@ -526,7 +534,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                 ~StopWatching() { executor->WatchLayerFeatures(false); }
             } stop_watching{this};
             const Tensor predictions = EvaluateStep(*model_, config_, batches, step, pass);
-            KeepRowResults(*step.batch, predictions);
+            KeepRowResults(step, predictions);
 
             const bool report = ReportsTestBatch(config_, batch_num, total, step.last);
             read_last = report;
@@ -559,7 +567,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                     parts.push_back({objective_->At(i).label, objective_->At(i).weight, pass.Loss(i)});
                 parts_note = "The loss is the total of the graph's " + std::to_string(pass.Count()) +
                              " losses, each times its weight" +
-                             (metrics.Sound() ? "."
+                             (metrics.Sound() || metrics.Pairs() ? "."
                                               : "; accuracy, MAE, RMSE and the per-row results are the first loss's ('" +
                                                     objective_->At(0).label + "').");
             }
@@ -577,6 +585,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
             } else {
                 measured = ReadPassMeasure(pass, config_, batches.Batcher(), "TestExecutor::ReadTestMeasure",
                                            "the test rows");
+                if (measured) AddLearnedFigures(*model_, config_, *measured);
             }
             UpdateMetrics([&](TestingMetrics& m) {
                 m.test_loss = loss;
@@ -595,7 +604,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                     m.test_mae = mae;
                     m.test_rmse = rmse;
                     m.total_target_values = static_cast<size_t>(values);
-                } else {
+                } else if (IsAccuracy(accuracy)) {
                     m.test_accuracy = accuracy;
                 }
             });
@@ -762,30 +771,73 @@ bool TestingMetrics::CheckCurveBudget(size_t classes) {
 void TestingMetrics::DiscardRegressionRows(const char* reason) {
     std::vector<float>().swap(regression_truth);
     std::vector<float>().swap(regression_predictions);
-    std::vector<int64_t>().swap(row_ids);
-    std::vector<std::string>().swap(row_files);
+    // Rows that have an error of their own stay known by their numbers.
+    if (row_errors.empty()) {
+        std::vector<int64_t>().swap(row_ids);
+        std::vector<std::string>().swap(row_files);
+    }
     regression_width = 0;
     regression_note = reason;
 }
 
-bool TestingMetrics::CheckRegressionBudget(size_t rows, size_t width) {
-    constexpr size_t kMaxRegressionValues = 20'000'000;
+bool TestingMetrics::CheckRegressionBudget(size_t rows, size_t width, const char* reason) {
     if (width == 0) throw std::invalid_argument("Run Test needs a positive regression output width");
     if (!regression_note.empty()) return false;
     if (regression_truth.size() <= kMaxRegressionValues &&
         rows <= (kMaxRegressionValues - regression_truth.size()) / width) return true;
-    DiscardRegressionRows("Per-row results skipped because the test set has too many values to keep");
+    DiscardRegressionRows(reason);
     return false;
 }
 
-void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions) {
+void TestExecutor::KeepAnsweredRows(const TrainingStepInput& step, const Tensor& predictions) {
+    const Batch& batch = *step.batch;
+    Tensor values;
+    const Tensor& given = InTargetUnits(config_.loss_type, predictions, values);
+    const size_t rows = batch.size, width = rows > 0 ? given.NumElements() / rows : 0;
+    const Tensor of_rows = RowErrors(step, given);
+    const float* error = of_rows.ReadData<float>();
+
+    const bool whole = width <= TestingMetrics::kMaxKeptRowValues && given.Shape().size() == 2;
+    bool keep = false;
+    if (whole)
+        UpdateMetrics([&](TestingMetrics& m) {
+            keep = m.CheckRegressionBudget(rows, width, "The test set has too many values to keep: each row's error is kept, not its values.");
+        });
+    const float* truth = keep ? step.targets->ReadData<float>() : nullptr;
+    const float* predicted = keep ? given.ReadData<float>() : nullptr;
+    std::vector<std::string> files;
+    const bool known = batch.row_ids.size() == rows;
+    if (row_file_ && known)
+        for (const int64_t row : batch.row_ids) files.push_back(row_file_(row));
+    UpdateMetrics([&](TestingMetrics& m) {
+        m.total_samples += static_cast<int64_t>(rows);
+        if (known) m.row_ids.insert(m.row_ids.end(), batch.row_ids.begin(), batch.row_ids.end());
+        m.row_files.insert(m.row_files.end(), std::make_move_iterator(files.begin()), std::make_move_iterator(files.end()));
+        m.row_errors.insert(m.row_errors.end(), error, error + rows);
+        if (!whole) m.regression_note = "The model gives " + std::to_string(width) + " values a row: each row's error is kept, not its values.";
+        if (!keep) return;
+        m.regression_width = static_cast<int>(width);
+        m.regression_truth.insert(m.regression_truth.end(), truth, truth + rows * width);
+        m.regression_predictions.insert(m.regression_predictions.end(), predicted, predicted + rows * width);
+    });
+}
+
+void TestExecutor::KeepRowResults(const TrainingStepInput& step, const Tensor& predictions) {
+    const Batch& batch = *step.batch;
+    if (UsesContinuousTargetMetrics(config_) && batch.size > 0 && predictions.Shape() == step.targets->Shape() &&
+        AnswersWithRows(config_, RunLosses(config_).front())) {
+        KeepAnsweredRows(step, predictions);
+        return;
+    }
     // A graph that reads several inputs (TOFIX251 251.13, ruling Q6): the
     // pass's loss and accuracy only; its rows are counted, not kept.
     if (batch.HasFields()) {
-        const bool sound = UsesSoundTargets(config_);
-        UpdateMetrics([&batch, sound](TestingMetrics& m) {
+        const char* note = UsesSoundTargets(config_)  ? kTestSoundsNotKept
+                           : UsesPairTargets(config_) ? kTestPairsNotKept
+                                                      : kTestRowsNotKept;
+        UpdateMetrics([&batch, note](TestingMetrics& m) {
             m.total_samples += static_cast<int64_t>(batch.size);
-            m.rows_note = sound ? kTestSoundsNotKept : kTestRowsNotKept;
+            m.rows_note = note;
         });
         return;
     }

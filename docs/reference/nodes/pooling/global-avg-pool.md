@@ -87,6 +87,8 @@ MFCC -> Normalize -> Global Avg Pool (Mean + std) -> Dense
 
 Committed graphs in the Engine repository that use this node:
 
+- `examples/cyxgraph/matching_pairs/matching_pairs_softmax.cyxgraph`: audio_matching_pairs_softmax
+- `examples/cyxgraph/matching_pairs/matching_pairs_sigmoid.cyxgraph`: audio_matching_pairs_sigmoid
 - `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`: Audio: Dense on MFCC statistics (whole clips)
 - `examples/cyxgraph/audio/test_08_mel_conv1d_cnn.cyxgraph`: Audio: Conv1D CNN on mel (whole clips)
 - `examples/cyxgraph/audio/test_09_mfcc_tdnn.cyxgraph`: Audio: TDNN on MFCC (whole clips)
@@ -95,3 +97,4 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/audio/test_12_pcen_frame_values.cyxgraph`: Audio: Mel with pre-emphasis, PCEN and extra values per frame
 - `examples/cyxgraph/audio/test_13_voice_activity.cyxgraph`: Audio: Voice Activity, the recordings without their silence
 - `examples/cyxgraph/audio/test_14_noise_and_rooms.cyxgraph`: Audio: training clips in rooms and among recorded noises
+- `examples/cyxgraph/audio/test_15_sound_recipe.cyxgraph`: Audio: a recipe for recordings, filtered, evened out and trimmed

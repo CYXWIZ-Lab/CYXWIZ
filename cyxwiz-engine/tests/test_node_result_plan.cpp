@@ -193,8 +193,12 @@ int main() {
     }
     nodes[0].parameters["file_category"] = "audio";
     p = PlanNodeResult(9, nodes, direct, none_loaded);
-    Check(p.reason == "Data Input is a folder of sounds: plots read tables, and a folder has none to plot.",
+    Check(p.reason == "Data Input is a folder of recordings: open it and Apply, and the plot reads its list of recordings "
+                      "(file, class, length, level).",
           "audio folder: " + p.reason);
+    nodes[0].parameters["dataset_name"] = "digits_spoken";
+    p = PlanNodeResult(9, nodes, direct, [](const std::string& name) { return name == "digits_spoken"; });
+    Check(p.state == NodeResultPlan::State::Loaded && p.dataset_name == "digits_spoken", "a loaded folder of recordings is read as it is");
     nodes[0].parameters.erase("folder_path");
     nodes[0].parameters.erase("file_category");
     nodes[0].parameters["dataset_name"] = "mnist_784";

@@ -2,6 +2,7 @@
 
 #include "../arrayfire_matmul.h"
 #include "layer_arrayfire_utils.h"
+#include "unit_rows.h"
 
 #include <arrayfire.h>
 
@@ -17,34 +18,6 @@ namespace {
 [[noreturn]] void ThrowCosineDenseDeviceError(const char* operation, const af::exception& error) {
     throw std::runtime_error(std::string(operation) + " failed on the ArrayFire device: " + error.what());
 }
-
-// The rows of a matrix divided by their lengths (or by the floor).
-struct UnitRows {
-    af::array rows;    // [M,D]
-    af::array length;  // [M,1], not floored
-
-    explicit UnitRows(const af::array& matrix) {
-        length = af::sqrt(af::sum(matrix * matrix, 1));
-        rows = matrix / Wide((af::max)(length, static_cast<double>(CosineDenseLayer::kNormFloor)), matrix.dims(1));
-        rows.eval();
-    }
-
-    // The gradient of the matrix from the gradient of `rows`: across the row
-    // only (a longer row gives the same unit row), divided by the length; below
-    // the floor the division is by a constant.
-    af::array Through(const af::array& to_rows) const {
-        const dim_t width = rows.dims(1);
-        const af::array along = Wide(af::sum(rows * to_rows, 1), width);
-        const double floor = static_cast<double>(CosineDenseLayer::kNormFloor);
-        return af::select(Wide(length >= floor, width), to_rows - rows * along, to_rows) /
-               Wide((af::max)(length, floor), width);
-    }
-
-private:
-    static af::array Wide(const af::array& column, dim_t width) {
-        return af::tile(column, 1, static_cast<unsigned>(width));
-    }
-};
 
 // [batch, width] or [batch, steps, width] as rows [batch * steps, width].
 af::array AsRows(const Tensor& tensor, size_t width) {

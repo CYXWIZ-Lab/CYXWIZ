@@ -5,6 +5,7 @@
 #include "model_graph_compile.h"
 #include "model_parameter_count.h"
 #include "path_text.h"
+#include "sequence_pool_layers.h"
 #include "spatial_sequential_head.h"
 #include "model_builder.h"
 #include "weight_file.h"
@@ -172,6 +173,20 @@ static std::vector<std::string> ExtensionWarnings(const TrainingConfiguration& c
     return out;
 }
 
+// Why a sound model's weights may not fit the model its graph gives: a layer
+// whose size follows from how long a sample is (a Flatten), with the data set
+// that says it not loaded. Empty for any other model.
+static std::string WhatItsDataSetSays(const TrainingConfiguration& config) {
+    if (config.preprocessing_domain != PreprocessingDomain::Audio && config.loader_pins.sounds.empty()) return {};
+    for (const CompiledLayer& layer : config.layers)
+        if (layer.input_shape.empty() && !ReadsAnyStepCount(config, layer.type, layer.parameters) &&
+            layer.type != gui::NodeType::Reshape && layer.type != gui::NodeType::View)  // its own settings say it
+            return ". '" + layer.name + "' needs the full length of a sample, which is known only with " +
+                   (config.dataset_name.empty() ? "its data set" : "the data set '" + config.dataset_name + "'") +
+                   " loaded: load it, then open the model again";
+    return {};
+}
+
 // Helper: Build model architecture from graph JSON
 static bool BuildModelFromGraph(
     const std::string& graph_json,
@@ -179,10 +194,15 @@ static bool BuildModelFromGraph(
     SequentialModel& model,
     std::string& error_message,
     std::vector<std::string>& warnings,
+    std::string& data_set_says,
     std::vector<size_t>& picture_shape
 ) {
     TrainingConfiguration config;
-    if (!CompileModelGraph(graph_json, config, error_message, trained_shape)) return false;
+    if (!CompileModelGraph(graph_json, config, error_message, trained_shape)) {
+        error_message += WhatItsDataSetSays(config);
+        return false;
+    }
+    data_set_says = WhatItsDataSetSays(config);
     warnings = ExtensionWarnings(config);
     if (UsesSpatialSequentialInput(config)) picture_shape = config.input_shape;
     if (config.RunsOnGraphRuntime()) {
@@ -658,11 +678,13 @@ ImportResult ModelImporter::ImportCyxModel(
 
         // Build model architecture from graph (if available)
         bool model_built = false;
+        std::string data_set_says;
         if (!graph_json.empty()) {
             std::string build_error;
             std::vector<std::string> extension_warnings;
             std::vector<size_t> picture_shape;
-            if (!BuildModelFromGraph(graph_json, config.input_shape, model, build_error, extension_warnings, picture_shape)) {
+            if (!BuildModelFromGraph(graph_json, config.input_shape, model, build_error, extension_warnings, data_set_says,
+                                     picture_shape)) {
                 // A saved architecture is authoritative. Shape guessing can replace
                 // a transformer with unrelated Dense layers and obscure the cause.
                 result.success = false;
@@ -752,6 +774,7 @@ ImportResult ModelImporter::ImportCyxModel(
 
         // Populate model with weights
         if (!PopulateModelWeights(model, weights, weight_shapes, options, result.warnings, &weight_dtypes)) {
+            last_error_ += data_set_says;
             result.success = false;
             result.error_message = last_error_;
             return result;
@@ -832,7 +855,7 @@ ImportResult ModelImporter::ImportExecutableModel(
         TrainingConfiguration config;
         std::string build_error;
         if (!CompileModelGraph(graph_json, config, build_error, trained.input_shape))
-            return fail("Could not build model from graph: " + build_error);
+            return fail("Could not build model from graph: " + build_error + WhatItsDataSetSays(config));
         for (auto& warning : ExtensionWarnings(config)) result.warnings.push_back(std::move(warning));
         auto built = BuildExecutableFromConfig(config);
         if (!built.ok() || !built.model)
@@ -844,6 +867,7 @@ ImportResult ModelImporter::ImportExecutableModel(
             if (!ValidateModelArchitecture(*built.model, weight_shapes, validation_error)) return fail(validation_error);
         }
         if (!PopulateModelWeights(*built.model, weights, weight_shapes, options, result.warnings, &weight_dtypes)) {
+            last_error_ += WhatItsDataSetSays(config);
             result.success = false;
             result.error_message = last_error_;
             return result;

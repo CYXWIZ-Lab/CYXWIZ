@@ -668,7 +668,7 @@ GLuint OutputRenderer::CreateTextureFromBase64PNG(const std::string& base64_data
 GLuint OutputRenderer::CreateTextureFromRGBA(const unsigned char* data, int width, int height) {
     if (!data || width <= 0 || height <= 0) return 0;
 
-    GLuint texture;
+    GLuint texture = 0;
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_2D, texture);
 

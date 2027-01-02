@@ -399,6 +399,15 @@ std::set<std::string> SequentialModel::GetFrozenParameterNames() const {
     return names;
 }
 
+std::set<std::string> SequentialModel::GetNoDecayParameterNames() const {
+    std::set<std::string> names;
+    for (size_t i = 0; i < modules_.size(); ++i) {
+        if (!modules_[i]->HasParameters()) continue;
+        for (const auto& name : modules_[i]->GetNoDecayNames()) names.insert("layer" + std::to_string(i) + "." + name);
+    }
+    return names;
+}
+
 void SequentialModel::UpdateParameters(Optimizer* optimizer) {
     if (!optimizer) {
         spdlog::error("SequentialModel::UpdateParameters: No optimizer provided");
@@ -409,6 +418,7 @@ void SequentialModel::UpdateParameters(Optimizer* optimizer) {
     auto params = GetTrainableParameters();
     auto grads = GetGradients();
 
+    optimizer->AddNoDecayParameters(GetNoDecayParameterNames());
     optimizer->Step(params, grads);
 
     SetParameters(params);
@@ -795,7 +805,6 @@ struct AttentionSizes {
         scores = Product({sums, seq});
         key_sums = Product({kv_heads, seq});
         dropout = layer.GetDropout() > 0.0f;
-        bias = layer.UsesBias();
         qk_norm = layer.UsesQKNorm();
         grouped = kv_heads != heads;
     }
@@ -1021,12 +1030,12 @@ size_t TransformerEncoderModule::BackwardWorkingElementsPerSample(const std::vec
     const size_t seq = SequenceLength(sample_input_shape), row = Product({seq, d_model_});
     const AttentionSizes attention(layer_->GetSelfAttention(), seq, d_model_);
     const FeedForwardSizes ffn(false, false, layer_->GetFeedForwardDropout() > 0.0f);
-    // The attention's forward pass, or its backward pass beside the gradients
-    // on the way to it: the feed-forward's and the residual sum; post-norm also
-    // each norm's and the attention output's; pre-norm the block's own in its
-    // second layout (a Flatten or Dense hands it back row-major) and the
-    // dropped one. Or the feed-forward part, whose few seq x d_model values are
-    // left out: it is the larger only when they are small beside it.
+    // The attention's backward pass beside the gradients on the way to it: the
+    // feed-forward's and the residual sum; post-norm also each norm's and the
+    // attention output's; pre-norm the block's own in its second layout (a
+    // Flatten or Dense hands it back row-major) and the dropped one. Or the
+    // feed-forward part, whose few seq x d_model values are left out: it is the
+    // larger only when they are small beside it.
     const size_t residuals = norm_first_ ? (dropout_ > 0.0f ? 4 : 3) : 5;
     return (std::max)({attention.Forward(), Sum({attention.Backward(), Product({residuals, row})}),
                        Product({(std::max)(ffn.forward, ffn.backward), seq, dim_feedforward_})});
@@ -1089,8 +1098,7 @@ size_t MultiHeadAttentionModule::CachedElementsPerSample(const std::vector<size_
 }
 
 size_t MultiHeadAttentionModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
-    const AttentionSizes sizes(*layer_, SequenceLength(sample_input_shape), embed_dim_);
-    return (std::max)(sizes.Forward(), sizes.Backward());
+    return AttentionSizes(*layer_, SequenceLength(sample_input_shape), embed_dim_).Backward();
 }
 
 CrossAttentionModule::TrainingMemory CrossAttentionModule::MemoryPerSample(size_t queries, size_t keys,

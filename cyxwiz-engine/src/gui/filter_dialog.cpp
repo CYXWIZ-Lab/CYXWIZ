@@ -6,10 +6,12 @@
 #include "ui_buttons.h"
 #include "ui_tokens.h"
 #include "../core/data_input_presentation.h"
+#include "../core/data_registry.h"
 #include "../core/sql_transform.h"
 
 #include <arrow/api.h>
 #include <imgui.h>
+#include <imgui_stdlib.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -48,8 +50,32 @@ const char* KindWords(cyxwiz::FilterValueKind kind) {
 constexpr cyxwiz::FilterOp kOps[] = {
     cyxwiz::FilterOp::Is,       cyxwiz::FilterOp::IsNot,   cyxwiz::FilterOp::MoreThan,
     cyxwiz::FilterOp::LessThan, cyxwiz::FilterOp::AtLeast, cyxwiz::FilterOp::AtMost,
-    cyxwiz::FilterOp::IsEmpty,  cyxwiz::FilterOp::IsNotEmpty,
+    cyxwiz::FilterOp::IsEmpty,  cyxwiz::FilterOp::IsNotEmpty, cyxwiz::FilterOp::OneOf, cyxwiz::FilterOp::NoneOf,
 };
+
+// The values of is one of / is none of: a button saying how many, and one on
+// each line of the box it opens.
+bool ListOfValues(std::vector<std::string>& values, float width) {
+    const std::string label = values.empty() ? std::string("Enter the values")
+                                             : std::to_string(values.size()) + (values.size() == 1 ? " value" : " values");
+    if (cyxwiz::ui::SecondaryButton(label.c_str(), true, nullptr, cyxwiz::ui::ButtonSize::Small, width)) ImGui::OpenPopup("##values");
+    if (!ImGui::BeginPopup("##values")) return false;
+    ImGui::TextUnformatted("One value on each line");
+    std::string text;
+    for (const std::string& value : values) text += value + "\n";
+    const bool changed = ImGui::InputTextMultiline(
+        "##list", &text, ImVec2(ImGui::GetFontSize() * 28.0f, ImGui::GetTextLineHeightWithSpacing() * 12.0f));
+    if (changed) {
+        values.clear();
+        for (size_t from = 0; from < text.size();) {
+            const size_t end = std::min(text.find('\n', from), text.size());
+            if (end > from) values.push_back(text.substr(from, end - from));
+            from = end + 1;
+        }
+    }
+    ImGui::EndPopup();
+    return changed;
+}
 
 }  // namespace
 
@@ -83,13 +109,19 @@ void FilterDialog::RefreshColumns() {
     last_run_.clear();
     other_columns_ = 0;
     if (!node_editor_ || !node_) return;
-    const auto context = node_editor_->GetDataStepContext(node_->id);
+    auto context = node_editor_->GetDataStepContext(node_->id);
+    // Steps that leave recordings or pictures out give no table of their own:
+    // the columns are the Data Input's.
+    const auto& facts = node_editor_->GetNodeRunFacts();
+    for (int steps = 0; steps < 32 && !context.inputs.empty() && !facts.count(context.inputs.front().id) &&
+                        (context.inputs.front().type == "FilterRows" || context.inputs.front().type == "QualityAnalyzer");
+         ++steps)
+        context = node_editor_->GetDataStepContext(context.inputs.front().id);
     if (context.inputs.empty()) return;
     const auto& input = context.inputs.front();
     input_name_ = input.name;
     // The input's table from its last run, else the dataset a Data Input
     // loaded (a run needs a valid condition first).
-    const auto& facts = node_editor_->GetNodeRunFacts();
     const auto fact = facts.find(input.id);
     std::string dataset;
     if (fact != facts.end() && !fact->second.output_dataset.empty()) {
@@ -103,6 +135,10 @@ void FilterDialog::RefreshColumns() {
         if (name != input.parameters.end()) dataset = name->second;
     }
     if (dataset.empty()) return;
+    // Recordings and pictures are filtered by their index, a row for each file.
+    const auto& registry = cyxwiz::DataRegistry::Instance();
+    if (registry.IsAudioDataset(dataset) || registry.IsImageDataset(dataset))
+        dataset = cyxwiz::DataRegistry::ImageIndexName(dataset);
     const auto source = cyxwiz::SqlInputForDataset("input", dataset);
     const auto schema = source.table ? source.table->schema() : source.schema;
     if (!schema) return;
@@ -269,7 +305,7 @@ void FilterDialog::RenderRows() {
         }
         ImGui::SameLine();
 
-        // Operator, in words; text and true/false offer only is / is not.
+        // Operator, in words: those the column's kind has.
         ImGui::SetNextItemWidth(op_w);
         if (ImGui::BeginCombo("##op", cyxwiz::FilterOpWords(row.op))) {
             for (const auto op : kOps) {
@@ -288,6 +324,14 @@ void FilterDialog::RenderRows() {
         const bool known = FindColumn(row.column) != nullptr;
         if (!cyxwiz::FilterOpTakesValue(row.op)) {
             ImGui::Dummy(ImVec2(value_w, ImGui::GetFrameHeight()));
+        } else if (cyxwiz::FilterOpTakesList(row.op)) {
+            if (ListOfValues(row.values, value_w)) {
+                if (!known)
+                    row.kind = std::all_of(row.values.begin(), row.values.end(), [](const std::string& value) {
+                                   return GuessKind(value) == cyxwiz::FilterValueKind::Number;
+                               }) ? cyxwiz::FilterValueKind::Number : cyxwiz::FilterValueKind::Text;
+                has_changes_ = true;
+            }
         } else if (row.kind == cyxwiz::FilterValueKind::TrueFalse && known) {
             const char* values[] = {"true", "false"};
             int value = row.value == "false" ? 1 : 0;
@@ -347,15 +391,10 @@ void FilterDialog::RenderWrittenCondition() {
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextColored(t.text_dim,
                        "This condition uses brackets, so it does not fit rows. Edit it as text: "
-                       "column names, = != < > <= >=, 'text', numbers, true / false, and, or, ( ).");
+                       "column names, = != < > <= >=, in ('a', 'b'), not in, 'text', numbers, true / false, and, or, ( ).");
     ImGui::PopTextWrapPos();
-    char buf[2048];
-    std::snprintf(buf, sizeof(buf), "%s", written_text_.c_str());
-    if (ImGui::InputTextMultiline("##condition", buf, sizeof(buf),
-                                  ImVec2(-1.0f, ImGui::GetTextLineHeightWithSpacing() * 5.0f))) {
-        written_text_ = buf;
+    if (ImGui::InputTextMultiline("##condition", &written_text_, ImVec2(-1.0f, ImGui::GetTextLineHeightWithSpacing() * 5.0f)))
         has_changes_ = true;
-    }
     if (cyxwiz::ui::LinkButton("Start over with rows")) {
         written_ = false;
         written_text_.clear();

@@ -52,9 +52,6 @@ struct FolderUse {
 std::optional<FolderUse> UseOfFolder(FolderKind kind, bool flat, bool unlabeled = false);
 
 bool IsPreviewSupported(cyxwiz::loaders::FileCategory file_category);
-// Rows and columns (header rows, row limit, column list) is for files read as rows;
-// an image or audio folder has none.
-bool HasRowsAndColumns(cyxwiz::loaders::FileCategory file_category);
 const char* PreviewUnavailableMessage(cyxwiz::loaders::FileCategory file_category);
 const char* FileTypeParam(int detected_type);
 const char* FileTypeName(int detected_type);

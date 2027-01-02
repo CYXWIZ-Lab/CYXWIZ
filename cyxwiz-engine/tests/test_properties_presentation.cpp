@@ -86,6 +86,37 @@ int main() {
         Check(broken.header.state == "Needs a fix" && !broken.header.state_ok, "Mel to Audio: a compile error needs a fix");
     }
 
+    // ---- Data Split: Stratified goes where the Data Input keeps rows together
+    {
+        NodeMetadata metadata(gui::NodeType::DataSplit, gui::NodeCategory::DataSources, "Data Split", "D");
+        metadata.parameters = {Param("stratified", "bool", "true", "Stratified", "Split", true, false, ""),
+                               Param("group_column", "column", "", "Keep together", "Split")};
+        const std::vector<gui::MLNode> nodes{MakeNode(3, gui::NodeType::DataSplit, "Data Split")};
+        TrainingConfiguration config;
+        config.data_split_node_id = 3;
+        CompiledNodeInputs compiled;
+        compiled.config = &config;
+        Inputs in;
+        in.node = &nodes[0];
+        in.metadata = &metadata;
+        in.nodes = &nodes;
+        in.compiled = &compiled;
+        const auto note = [](const View& view) {
+            for (const auto& group : view.groups)
+                if (!group.notes.empty()) return group.notes.front().text;
+            return std::string();
+        };
+        const View rows = Build(in);
+        Check(FindRow(rows, "stratified") && note(rows).empty(), "Data Split: Stratified shows while each row is divided on its own");
+        config.dataset_roles.policy.group_column = "speaker";
+        const View together = Build(in);
+        Check(!FindRow(together, "stratified") && FindRow(together, "group_column") &&
+                  note(together) == "The Data Input keeps the rows of each 'speaker' together, so Stratified does not apply.",
+              "Data Split: with a column of use Group it goes, and the page says why: " + note(together));
+        config.data_split_node_id = 9;
+        Check(FindRow(Build(in), "stratified"), "Data Split: another split's groups change nothing here");
+    }
+
     // ---- Dense (128): one row, its truth attached, nothing written ---------
     {
         NodeMetadata dense_meta(gui::NodeType::Dense, gui::NodeCategory::Layers, "Dense", "L");
@@ -198,18 +229,19 @@ int main() {
               "the dialog-owned truth sits on its row as a dialog chip");
         Check(v.loose_truths.size() == 1 && v.loose_truths[0]->label == "Label column",
               "a truth without a row is listed loose");
-        Check(v.settings_note.empty(), "a Data Loader of no paired speech set has no note: " + v.settings_note);
+        Check(v.settings_note.empty(), "a Data Loader that keeps pins of its own has no note: " + v.settings_note);
     }
 
-    // ---- Data Loader that gives a paired speech set's parts ----------------
+    // ---- Data Loader: what its pins say without data ------------------------
     {
         NodeMetadata meta(gui::NodeType::DataLoader, gui::NodeCategory::DataPipeline, "Data Loader", "D");
         meta.parameters = {Param("batch_size", "int", "32", "Batch Size", "Training")};
-        auto speech = MakeNode(1, gui::NodeType::DataInput, "Speech");
-        speech.parameters["file_category"] = "paired_speech";
-        std::vector<gui::MLNode> nodes{speech, MakeNode(2, gui::NodeType::DataSplit, "Split"),
+        std::vector<gui::MLNode> nodes{MakeNode(1, gui::NodeType::DataInput, "Table"), MakeNode(2, gui::NodeType::DataSplit, "Split"),
                                        MakeNode(3, gui::NodeType::DataLoader, "Loader")};
-        nodes[2].parameters[gui::kBatchPartsParameter] = gui::kPairedSpeechBatchParts;
+        nodes[2].parameters[cyxwiz::kPinsParameter] = "text: text(text); speaker: category(speaker); audio: sound(file); durations: number_list(durations) as=int32";
+        nodes[2].inputs.push_back({});
+        nodes[2].inputs.back().id = 30;
+        nodes[2].inputs.back().type = gui::PinType::Dataset;
         std::vector<gui::NodeLink> links{{1, 1, 10, 2, 20}, {2, 2, 25, 3, 30}};
         Inputs in;
         in.node = &nodes[2];
@@ -217,42 +249,81 @@ int main() {
         in.nodes = &nodes;
         in.links = &links;
         in.has_dialog = true;
-        Check(Build(in).settings_note ==
-                  "A paired speech set leaves this Data Loader by its text, speaker, audio and durations pins; the "
-                  "batch size, epochs, shuffle and drop-last are set here.",
-              "a Data Loader that gives a paired set's parts says the set leaves by its pins: " +
-                  Build(in).settings_note);
-        Check(!Build(in).settings_note_warns, "that note in the dim text colour");
-        // Pins that do not fit the source: Compile's words (C1-C3).
-        nodes[2].parameters.erase(gui::kBatchPartsParameter);
-        Check(Build(in).settings_note ==
-                  "'Loader' gives Data and Labels, and 'Speech' is paired speech: its parts leave the Data Loader by "
-                  "the text, speaker, audio and durations pins. Unwire Data and Labels, and the Data Loader gives the "
-                  "four pins",
-              "a Data Loader that gives Data and Labels under paired speech: Compile's words: " +
-                  Build(in).settings_note);
-        nodes[2].parameters[gui::kBatchPartsParameter] = gui::kPairedSpeechBatchParts;
-        nodes[0].parameters["file_category"] = "table";
-        Check(Build(in).settings_note ==
-                  "'Loader' gives the paired speech parts (text, speaker, audio and durations), and 'Speech' is not "
-                  "paired speech. Unwire the four pins, and the Data Loader gives Data and Labels again",
-              "the same Data Loader under a table: Compile's words: " + Build(in).settings_note);
-        Check(Build(in).settings_note_warns, "Compile's words in the warning colour");
-        nodes[0].parameters["file_category"] = "paired_speech";
+        Check(Build(in).settings_note == cyxwiz::loader_view::kPinsNote && !Build(in).settings_note_warns, "with a list: what pins are");
         links.clear();
-        Check(Build(in).settings_note.empty(), "a Data Loader with no source upstream, its pins unwired: no note");
-        int next_pin = 100;
-        gui::BuildDataLoaderOutputs(nodes[2], next_pin);
-        links.push_back({3, 3, nodes[2].outputs.front().id, 4, 40});
-        Check(Build(in).settings_note ==
-                  "'Loader' gives the paired speech parts, and no Data Input reaches it: link a paired speech Data "
-                  "Input to it, through a Data Split or straight",
-              "the same with its text pin wired: Compile's words: " + Build(in).settings_note);
-        // A Data Loader under a table that gives Data and Labels: no note.
-        nodes[2].parameters.erase(gui::kBatchPartsParameter);
-        nodes[0].parameters["file_category"] = "table";
+        Check(!Build(in).settings_note_warns && Build(in).loader_pins && Build(in).loader_pins->node.pins.size() == 4 &&
+                  Build(in).loader_pins->view.note.find("Link a Data Input") != std::string::npos,
+              "a Data Loader with no source upstream: the pins say what to link");
+        // A Data Loader that gives Data and Labels, and one that nothing reaches.
+        nodes[2].parameters.erase(cyxwiz::kPinsParameter);
         links = {{1, 1, 10, 2, 20}, {2, 2, 25, 3, 30}};
-        Check(Build(in).settings_note.empty(), "Data and Labels under a table: no note: " + Build(in).settings_note);
+        Check(Build(in).settings_note == cyxwiz::loader_view::kPinsNote && !Build(in).settings_note_warns,
+              "Data and Labels under a table: what pins are: " + Build(in).settings_note);
+        const View plain = Build(in);
+        Check(plain.loader_pins && plain.loader_pins->view.rows.size() == 2 && plain.loader_pins->view.rows[0].name == "Data",
+              "and a row for each of the two");
+        links.clear();
+        Check(Build(in).loader_pins->view.note.find("Link a Data Input") != std::string::npos,
+              "a new Data Loader, not linked: the pins say what to link: " + Build(in).loader_pins->view.note);
+    }
+
+    // ---- Data Loader: its pins, and what its settings come to ---------------
+    {
+        namespace keys = cyxwiz::loader_keys;
+        const auto advanced = [](const char* key, const char* type, const char* value, const char* label, const char* group) {
+            auto param = Param(key, type, value, label, group);
+            param.advanced = true;
+            return param;
+        };
+        NodeMetadata meta(gui::NodeType::DataLoader, gui::NodeCategory::DataPipeline, "Data Loader", "D");
+        meta.parameters = {Param("batch_size", "int", "32", "Batch Size", "Training"),
+                           advanced(keys::kStopAfterSteps, "int", "0", "Stop after steps", "Training"),
+                           advanced(keys::kStopAfterMinutes, "int", "0", "Stop after minutes", "Training"),
+                           advanced(keys::kViewsPerRow, "int", "1", "Views of a row", "Training"),
+                           advanced(keys::kSimilarLengths, "bool", "false", "Similar lengths together", "Training"),
+                           advanced(keys::kWeightColumn, "column", "", "Weight column", "Balancing")};
+        std::vector<gui::MLNode> nodes{MakeNode(1, gui::NodeType::DataLoader, "Loader"), MakeNode(2, gui::NodeType::Dense, "Dense")};
+        nodes[0].parameters[cyxwiz::kPinsParameter] = "text: text(words); Labels: category(*label)";
+        int next_pin = 100;
+        nodes[0].inputs.push_back({10, gui::PinType::Dataset, "Partitions", true});
+        gui::BuildDataLoaderOutputs(nodes[0], next_pin);
+        nodes[1].inputs.push_back({});
+        nodes[1].inputs.back().id = 20;
+        std::vector<gui::NodeLink> links{{1, 1, nodes[0].outputs[0].id, 2, 20}};
+        cyxwiz::loader_view::Facts data;
+        data.linked = data.loaded = data.table = true;
+        data.random = false;
+        data.number_columns = {"weight"};
+        data.set = {{"words", cyxwiz::kTextType, cyxwiz::SetColumn::Known::Stored, true, false},
+                    {"weight", cyxwiz::kNumbersType, cyxwiz::SetColumn::Known::Stored, true, false},
+                    {"kind", cyxwiz::kCategoryType, cyxwiz::SetColumn::Known::Stored, true, true}};
+        Inputs in;
+        in.node = &nodes[0];
+        in.metadata = &meta;
+        in.nodes = &nodes;
+        in.links = &links;
+        in.loader_data = &data;
+        const auto before = nodes[0].parameters;
+        const View v = Build(in);
+        Check(v.loader_pins && v.loader_pins->node.saved && v.loader_pins->view.rows.size() == 2 &&
+                  v.loader_pins->view.rows[0].wired_to == "the model" && v.loader_pins->view.rows[1].wired_to == "nothing yet",
+              "a saved list: a row a pin, with where it goes");
+        Check(v.loader_pins->view.unused_line == "1 more column in the file, not used", v.loader_pins->view.unused_line);
+        const auto facts = cyxwiz::loader_view::PinFacts(v.loader_pins->view);
+        Check(facts.size() == 2 && facts[0].first == "text" && facts[0].second == "Text, wired to the model", "what it does, a line a pin: " + facts[0].second);
+        const auto* views = FindRow(v, keys::kViewsPerRow);
+        Check(views && views->locked && views->meaningless.find("random") != std::string::npos,
+              "a setting with no meaning here stays, dimmed with the reason: " + views->meaningless);
+        const auto* similar = FindRow(v, keys::kSimilarLengths);
+        Check(similar && !similar->locked && similar->part == "Training" && FindRow(v, keys::kWeightColumn)->part == "Balancing",
+              "texts have lengths, and the long list has its parts");
+        Check(FindRow(v, keys::kWeightColumn)->columns == std::vector<std::string>{"weight"}, "a weight is picked from the number columns");
+        Check(FindRow(v, keys::kStopAfterSteps)->label == "Stop after" && !FindRow(v, keys::kStopAfterMinutes), "how a run ends is one row");
+        Check(nodes[0].parameters == before, "showing a node writes nothing into it");
+        nodes[0].parameters[keys::kBatchBy] = "length";
+        Check(Build(in).settings_note_warns && !Build(in).settings_note.empty(), "two settings that do not fit are said: " + Build(in).settings_note);
+        in.loader_data = nullptr;
+        Check(!FindRow(Build(in), keys::kViewsPerRow)->locked, "nothing is dimmed when nothing is known of the data");
     }
 
     // ---- Data Input: dialog-only, data fact ---------------------------------

@@ -3,6 +3,7 @@
 #include "parquet_backed_dataset.h"
 #include "dataset_batcher.h"
 #include "label_policy.h"
+#include "row_order.h"
 
 #include <cyxwiz/tensor.h>
 #include <array>
@@ -35,14 +36,32 @@ struct ParquetRowSplit {
 // `quantile_bins`: a continuous target, stratified by its quantile bins
 // (split_partitioning.h QuantileBins; one more pass reads the bin edges), as
 // in memory. `whole_classes`: each class of `stratify_column` whole in one
-// split (AssignGroupParts), as in memory. Null with `error` set when the
-// column cannot be read, or the classes are fewer than the splits asked for.
+// split (AssignGroupParts), as in memory. `missing_is_group`: rows with no
+// value, or NaN, are a bin of their own (SplitPartitionOptions). Null with
+// `error` set when the column cannot be read, or the classes are fewer than the
+// splits asked for.
 std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedDataset& dataset,
                                                             const std::string& stratify_column,
                                                             const std::array<double, 3>& ratios,
                                                             bool shuffle, uint32_t seed,
                                                             std::string& error, bool quantile_bins = false,
-                                                            bool whole_classes = false);
+                                                            bool whole_classes = false, bool missing_is_group = false);
+
+// The split that keeps the rows of one value of `group_column` in one part, as
+// in memory (split_partitioning.h GroupedSplitOfColumn): two passes over the
+// column, a row group at a time. `classes` holds the groups in each part. Null
+// with `error` set when the column cannot be read, has an empty cell, or has
+// fewer values than the parts asked for.
+std::shared_ptr<const ParquetRowSplit> BuildParquetGroupSplit(const ParquetBackedDataset& dataset, const std::string& group_column,
+                                                              const std::array<double, 3>& ratios, bool shuffle, uint32_t seed,
+                                                              std::string& error);
+
+// Why parts of whole classes of `label_column` would part the rows of one value
+// of `group_column`; empty when each value has rows of one class.
+std::string GroupsAcrossClasses(const ParquetBackedDataset& dataset, const std::string& label_column, const std::string& group_column);
+// Why the marks of a file (ParquetRowSplitFromPartition) part the rows of one
+// value of `group_column`; empty when they do not, or the file has no such column.
+std::string MarksPartGroups(const ParquetBackedDataset& dataset, const std::string& group_column, const ParquetRowSplit& marks);
 
 // The split of a file the pipeline run marked: each row's partition as its
 // "__partition__" column holds it (split_partitioning.h; the steps before the
@@ -115,9 +134,20 @@ public:
         Reset();
         return true;
     }
+    // What the Data Loader says of this part, after the split and the role
+    // transform, as ArrowDatasetBatcher::SetLoader takes it. What each setting
+    // does without the whole file in memory:
+    //   Rows to use: the rows of the same table in memory (RowOrder); their row
+    //     groups alone are read, once when the rows fit a quarter of the data budget.
+    //   Class balancing, the Weight column: how often a row comes is drawn as
+    //     its row group is read (SetClassBalancing, WeighGroupRows).
+    //   Views of a row, batches an epoch, the batch size to validate: as there.
+    //   Rows per class (rows of the whole table in each batch) and Count by
+    //     Length (its rows are read without one) are refused.
+    void SetLoader(const RowOrderSettings& settings);
     bool IsEpochComplete() const override;
     size_t GetNumBatches() const override;
-    size_t GetNumSamples() const override { return num_samples_; }
+    size_t GetNumSamples() const override { return num_samples_; }  // of one round of the rows
     // Rows of the file by number, as validation sees them (TOFIX178 6.0b):
     // each read from its row group.
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
@@ -145,7 +175,7 @@ public:
     // The classes in label order, as ArrowDatasetBatcher names them.
     std::vector<std::string> ClassNames() const override;
     void SetFlatten(bool flatten) override { flatten_ = flatten; }
-    void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
+    void SetDropLast(bool drop_last) override { drop_last_ = drop_last && !one_batch_; }
     // Serve only this batcher's split of `split` (its phase); recounts and
     // restarts the epoch.
     void SetRowSplit(std::shared_ptr<const ParquetRowSplit> split);
@@ -203,9 +233,11 @@ private:
     struct ResidentGroup {
         std::shared_ptr<arrow::Table> table;
         int64_t first_row = 0;     // the file row of the table's row 0
+        std::shared_ptr<const std::vector<int64_t>> file_rows;  // or each row's, of rows kept (KeptRows)
         std::vector<size_t> rows;  // local rows, in serving order
         size_t cursor = 0;
         size_t Left() const { return rows.size() - cursor; }
+        int64_t FileRow(size_t local) const { return file_rows ? (*file_rows)[local] : first_row + static_cast<int64_t>(local); }
     };
     std::vector<ResidentGroup> window_;
     size_t window_rows_left_ = 0;
@@ -213,8 +245,30 @@ private:
     bool window_logged_ = false;
 
     // Stats
-    size_t num_samples_ = 0;    // total samples in this split
-    size_t samples_served_ = 0; // samples served so far this epoch
+    size_t part_rows_ = 0;      // rows of this split
+    size_t num_samples_ = 0;    // rows a round serves: those used, balanced
+    size_t samples_served_ = 0; // rows served so far this round
+    size_t rows_before_ = 0;    // rows served by this epoch's rounds before
+
+    // What SetLoader set.
+    bool one_batch_ = false;  // Rows to use: One batch, which Drop last does not leave out
+    size_t views_ = 1;
+    size_t batches_per_epoch_ = 0;  // 0: one round
+    size_t batches_served_ = 0;     // this epoch
+    std::vector<bool> used_;        // Rows to use: by file row; empty: all
+    std::vector<int> read_groups_;  // the assigned groups that hold a row used
+    // The rows used of a group read before, kept when all of them fit.
+    struct KeptRows {
+        std::shared_ptr<arrow::Table> table;
+        std::shared_ptr<const std::vector<int64_t>> file_rows;
+    };
+    bool keeps_rows_ = false;
+    std::unordered_map<int, KeptRows> kept_;
+    // The Weight column: over the rows used, their sum and how many are above
+    // 0, and what is left of both, and of the draws, in this round.
+    std::string weight_column_;
+    double weight_sum_ = 0.0, weight_left_ = 0.0;
+    uint64_t weighed_rows_ = 0, weighed_rows_left_ = 0, draws_left_ = 0;
 
     // Preprocessing state (same semantics as ArrowDatasetBatcher)
     TableNormalize normalize_;
@@ -263,6 +317,16 @@ private:
     void SetTargetColumns(size_t width, const std::string& event_column);
     void ExcludeColumns(const std::vector<std::string>& names);
     void AssignRowGroups();
+    void ChooseRows(const RowOrderSettings& settings);
+    void SumWeights();
+    void WeighGroupRows(ResidentGroup& group);  // repeats the group's rows by the draw
+    void StartRound();
+    bool RoundComplete() const;
+    size_t RoundBatches() const;
+    // PartRowsOfGroup, those not used (Rows to use) left out.
+    std::vector<size_t> UsedRowsOfGroup(int group, int64_t rows_in_group, const arrow::ChunkedArray* partition,
+                                        std::string& problem) const;
+    ResidentGroup ReadKeptGroup(int group);
     void ShuffleEpochGroupOrder();
     bool LoadNextRowGroup();  // adds the next group with rows to the window; false if none is left
     void FillWindow();

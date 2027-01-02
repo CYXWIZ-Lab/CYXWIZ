@@ -7,30 +7,35 @@ audience: user
 status: experimental
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-31
 related:
   - losses-and-optimizers.md
   - class-imbalance.md
   - ../../main-window/data-input-dialog.md
   - ../../concepts/padded-token-rows.md
+  - learn-the-input-itself.md
 redirect_from: []
 ---
 
 The label is the column a graph with a loss learns to predict. You pick it on
-the **Data Input** (its **Label column**), and training reads it the same way
-for a table in memory or on disk, a sparse set, images and audio.
+the **Data Input** (on its **Columns** tab: select the column's type, then
+**Label**), and training reads it the same way for a table in memory or on
+disk, a sparse set, images and audio.
 
 ## The label column is the one you pick
 
-**(none)** means the table has no label: every numeric column is an input. A
-column named label, labels, class, target or y is offered beside the picker
-(*'class' looks like the label*, **Use it**), but nothing takes a column by
-its name for you:
+A table has no label until you pick one: every numeric column is then an
+input. A column named label, labels, class, target or y is offered above the
+list (*'class' looks like the label*, **Use it**), but nothing takes a column
+by its name for you:
 
-- A graph with a loss needs a label. With **(none)** it does not compile,
-  and the error names the fix: pick a Label column on the Data Input, or on
-  the Data Split (its Label column wins, for a label a step before it makes
-  or renames).
+- A graph with a loss that reads the label needs one. Without it the graph does
+  not compile, and the error names the fix: pick a Label column on the Data
+  Input, or on the Data Split (its Label column wins, for a label a step before
+  it makes or renames).
+- A graph whose losses all read the model's own input needs no label: see
+  [Train a model to give its own input back](learn-the-input-itself.md). A
+  column you pick as the label still stays out of the rows.
 - A graph with no loss (clustering, statistics, a preview) needs no label.
 - When the picked column is not in the table training reads (a step renamed
   or removed it, or another file was loaded under the same name), the run
@@ -39,7 +44,7 @@ its name for you:
 - A step that takes the label as its own **Label column** and builds a new
   table (Text Tokenizer, Count / TF-IDF Vectorizer, the projection steps)
   writes it out as `y`; training reads it there.
-- A Validation or Test input with **(none)** is read by the training
+- A Validation or Test input without a label is read by the training
   input's label column.
 
 ## How a class label is read

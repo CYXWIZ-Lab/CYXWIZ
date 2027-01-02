@@ -11,6 +11,7 @@
 #include "dashboard/dashboard_links.h"
 #include "dashboard/dashboard_window.h"
 #include "../core/dashboard/dashboard_model.h"
+#include "../core/dashboard/dashboard_samples.h"
 #include "../core/explore_presentation.h"
 #include "subgraph_document.h"
 #include "ui_buttons.h"
@@ -378,11 +379,14 @@ void NodeEditor::OpenDashboardNode(int node_id) {
 
 int NodeEditor::DataInputOf(const std::string& dataset) const {
     if (dataset.empty()) return -1;
+    // A Dashboard reads a loaded set of files through its index.
+    const std::string set = cyxwiz::dashboard::SetOfIndex(dataset);
+    const std::string& name = set.empty() ? dataset : set;
     for (const auto& n : nodes_) {
         if (n.type != NodeType::DataInput) continue;
-        if (dataset == "ds_datainput_" + std::to_string(n.id)) return n.id;
+        if (name == "ds_datainput_" + std::to_string(n.id)) return n.id;
         auto it = n.parameters.find("dataset_name");
-        if (it != n.parameters.end() && it->second == dataset) return n.id;
+        if (it != n.parameters.end() && it->second == name) return n.id;
     }
     return -1;
 }
@@ -519,6 +523,10 @@ void NodeEditor::RenderDashboardWindows() {
         window->Render();
         ++it;
     }
+}
+
+void NodeEditor::LeaveDashboards() {
+    for (auto& [id, window] : dashboard_windows_) window->Leave();
 }
 
 void NodeEditor::RenderPlotNodes() {

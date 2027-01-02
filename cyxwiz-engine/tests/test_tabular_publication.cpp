@@ -407,8 +407,8 @@ void TestLegacySourceLookupOwnership() {
               legacy_token, MakeCandidate("legacy", 395), source, error),
           "legacy source association reassignment invalidates its prior owner's token");
     Check(registry.FindTabularDatasetBySourcePath(source) == "new_owner" &&
-              !registry.GetTabularSourcePath("legacy"),
-          "legacy reverse reassignment retains the new owner's association");
+              registry.GetTabularSourcePath("legacy") == registry.GetTabularSourcePath("new_owner"),
+          "the file is found by its newest dataset, and the older one still knows its file");
 }
 
 void TestSourcePathUpdatesAndClear() {
@@ -620,6 +620,32 @@ void TestSourceChanged() {
     load();
     fs::remove(csv);
     Check(registry.DatasetSourceChanged("source_table"), "a file that is gone is a change (the load then says so)");
+    write(csv, "a,b\n1,2\n");
+    registry.RegisterArrowTable(MakeTable(5), "source_table", csv.string());
+    Check(!registry.DatasetSourceChanged("source_table") && registry.GetTabularSourcePath("source_table"), "a table registered with its file knows it");
+    later(csv);
+    Check(registry.DatasetSourceChanged("source_table"), "and that it changed");
+    {
+        // Two Data Inputs on one file, and the other table files.
+        write(csv, "a,b\n1,2\n");
+        registry.LoadTabularCSV(csv.string(), "source_first");
+        registry.LoadTabularCSV(csv.string(), "source_second");
+        later(csv);
+        Check(registry.DatasetSourceChanged("source_first") && registry.DatasetSourceChanged("source_second"),
+              "both datasets of one file see that it changed");
+        const fs::path lines = fixture.TempPath("source_changed.jsonl");
+        write(lines, "{\"a\": 1, \"b\": 2}\n{\"a\": 3, \"b\": 4}\n");
+        Check(registry.LoadJSONToArrow(lines.string(), "source_lines", true) && !registry.DatasetSourceChanged("source_lines"), "JSON Lines just read");
+        later(lines);
+        Check(registry.DatasetSourceChanged("source_lines"), "JSON Lines read whole see a change");
+        const fs::path parquet = fixture.TempPath("source_changed.parquet");
+        Check(cyxwiz::ParquetBackedDataset::ConvertCsvToParquet(csv.string(), parquet.string()), "a Parquet file");
+        registry.LoadTabularParquet(parquet.string(), "source_parquet", false, {"a"});
+        Check(registry.GetArrowDataset("source_parquet") && registry.GetArrowDataset("source_parquet")->GetNumColumns() == 1 &&
+                  !registry.DatasetSourceChanged("source_parquet"), "chosen columns of a Parquet file just read");
+        later(parquet);
+        Check(registry.DatasetSourceChanged("source_parquet"), "chosen columns of a Parquet file see a change");
+    }
     Check(registry.RegisterArrowTable(MakeTable(5), "source_none") && !registry.DatasetSourceChanged("source_none"),
           "a table made in memory has no file");
 

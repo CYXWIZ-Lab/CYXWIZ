@@ -402,6 +402,11 @@ int main(int argc, char** argv) {
             Check(cyxwiz::PrepareSequenceEvaluationVocabulary(compiled,dataset,error),"vocabulary prepared");
             Check(compiled.sequence_batch.expected_token_vocabulary==config.sequence_batch.expected_token_vocabulary,
                   "prepared vocabulary equals the training vocabulary");
+            // It reads the vocabulary alone: what the Data Loader says of a run's rows does not matter.
+            compiled.sequence_batch.expected_token_vocabulary.clear(); compiled.loader.rows_per_class=2; error.clear();
+            const bool prepared=cyxwiz::PrepareSequenceEvaluationVocabulary(compiled,dataset,error);
+            Check(prepared && compiled.loader.rows_per_class==2,
+                  ("the vocabulary is prepared whatever the Data Loader asks of the rows: "+error).c_str());
             auto missing=config; missing.sequence_batch.expected_token_vocabulary.clear(); missing.dataset_name="absent";
             Check(!cyxwiz::PrepareSequenceEvaluationVocabulary(missing,nullptr,error) &&
                   error.find("Apply its Data Input")!=std::string::npos,"missing dataset explains the fix");

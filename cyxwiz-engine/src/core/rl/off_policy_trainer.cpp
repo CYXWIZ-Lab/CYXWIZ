@@ -3,6 +3,7 @@
 
 #include "../optimizer_step.h"
 #include "algorithms/arrayfire_backend_utils.h"
+#include "algorithms/arrayfire_host_materialization.h"
 
 #include <cyxwiz/fused_mlp.h>
 #include <cyxwiz/optimizers/adam.h>

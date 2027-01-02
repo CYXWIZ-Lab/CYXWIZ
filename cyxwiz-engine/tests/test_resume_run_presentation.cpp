@@ -14,6 +14,7 @@
 #include "../src/core/graph_run_identity.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/resume_run_presentation.h"
+#include "../src/core/validated_epochs.h"
 #include "../src/core/sound_gain.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/gui/panels/resume_run_dialog.h"
@@ -75,7 +76,7 @@ std::vector<gui::NodeLink> Links() {
 // planned, batch 8, SGD, seeded and order-exact.
 void Save(const fs::path& folder, cyxwiz::CheckpointKind kind, int completed_epoch, int next_batch,
           const std::string& fingerprint, std::vector<cyxwiz::TrainingRunPlan::Loss> losses = {},
-          const std::string& graph_json = {}, const std::string& measure = {}) {
+          const std::string& graph_json = {}, const std::string& measure = {}, int optimizer_steps = 0) {
     auto layers = std::make_shared<cyxwiz::SequentialModel>();
     layers->Add<cyxwiz::LinearModule>(4, 3);
     cyxwiz::SequentialExecutableModel model(layers);
@@ -92,6 +93,7 @@ void Save(const fs::path& folder, cyxwiz::CheckpointKind kind, int completed_epo
     runtime.plan.execution_device = "arrayfire_cpu:0";
     runtime.plan.losses = std::move(losses);
     runtime.completed_epoch = completed_epoch;
+    runtime.optimizer_step_count = optimizer_steps;
     runtime.model_seed = 7;
     runtime.dataloader_seed = 42;
     runtime.data_order_exact = true;
@@ -366,6 +368,11 @@ int main() {
         differs("another sequence length is another graph",
                 [](auto& g) { g[3].parameters["max_sequence_length"] = "2048"; });
         differs("a label column is another graph", [](auto& g) { g[0].parameters["label_column"] = "split"; });
+        differs("a type chosen for a column is another graph",
+                [](auto& g) { g[0].parameters["column_types"] = "{\"split\":\"category\"}"; });
+        auto no_types = JsonLinesGraph();
+        no_types[0].parameters["column_types"] = "";
+        Check(cyxwiz::TrainingGraphFingerprint(no_types, sft_links) == sft, "no type chosen is the graph of before");
         differs("rows skipped in a CSV file are another graph", [](auto& g) {
             g[0].parameters["file_type"] = "csv";
             g[0].parameters["file_path"] = "/data/sft/mix_v2.csv";
@@ -383,6 +390,27 @@ int main() {
         Check(identity.graph_fingerprint == graph_a && Contains(identity.dataset_manifest_json, "missing.csv") &&
                   Contains(identity.dataset_manifest_json, "\"rows\""),
               "the run's identity names the graph and each Data Input's file under the project");
+    }
+
+    // The Data Loader's own settings: at rest, and those that only say how
+    // long a run trains or how it is judged, leave the graph what it was.
+    {
+        const auto with = [&](std::map<std::string, std::string> settings) {
+            auto nodes = Graph("3", "4", "8");
+            nodes[1].parameters.merge(settings);
+            return cyxwiz::TrainingGraphFingerprint(nodes, links);
+        };
+        Check(with({{"rows_to_use", "all"}, {"rows_share", "0.3"}, {"similar_lengths", "false"}, {"views_per_row", "1"}, {"batches_per_epoch", "0"},
+                    {"stop_after_steps", "0"}, {"weight_column", ""}}) == graph_a,
+              "settings at rest leave a graph saved without them the same");
+        Check(with({{"stop_after_steps", "500"}, {"stop_after_minutes", "30"}, {"validation_batch_size", "64"}}) == graph_a,
+              "limits and the validation batch size are not the graph's");
+        for (const auto& [key, value] : std::map<std::string, std::string>{{"views_per_row", "2"},
+                                                                           {"weight_column", "w"},
+                                                                           {"rows_per_class", "4"},
+                                                                           {"similar_lengths", "true"},
+                                                                           {"batches_per_epoch", "10"}})
+            Check(with({{key, value}}) != graph_a, key + " changes what the run learns");
     }
 
     const fs::path folder = work / "checkpoints";
@@ -581,6 +609,30 @@ int main() {
         Check(finished.rows.size() == 1 && Contains(finished.rows.front().refusal, "raise Epochs"),
               "a Data Loader that does not train past the checkpoint refuses it");
     }
+    // The Data Loader's Stop after: a run past the limit is complete, a
+    // larger limit goes on.
+    {
+        cyxwiz::ResumeRunRequest limited = now;
+        limited.loader.stop_after_steps = 20;
+        const fs::path stopped = work / "stopped_by_steps";
+        Save(stopped / "train-1" / cyxwiz::TrainingResumeCheckpointName(4, 0), cyxwiz::CheckpointKind::Resume, 3, 0,
+             graph_a, {}, {}, {}, 20);
+        const auto same = cyxwiz::BuildResumeRunList(stopped, limited);
+        Check(same.rows.size() == 1 && !same.rows.front().can_resume &&
+                  Contains(same.rows.front().refusal, "the run is complete") &&
+                  Contains(same.rows.front().refusal, "raise it to continue the run"),
+              "the same Stop after steps says the run is complete (" +
+                  (same.rows.empty() ? std::string("no row") : same.rows.front().refusal) + ")");
+        limited.loader.stop_after_steps = 21;
+        const auto more = cyxwiz::BuildResumeRunList(stopped, limited);
+        Check(more.rows.size() == 1 && more.rows.front().can_resume,
+              "one step more goes on (" + (more.rows.empty() ? std::string("no row") : more.rows.front().refusal) + ")");
+        limited.loader.stop_after_steps = 0;
+        limited.loader.stop_after_minutes = 1;
+        const auto minutes = cyxwiz::BuildResumeRunList(stopped, limited);
+        Check(minutes.rows.size() == 1 && minutes.rows.front().can_resume,
+              "a checkpoint that holds no minutes counts them from the resume");
+    }
     // A second run stopped inside epoch 3: listed first (newest).
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -638,11 +690,29 @@ int main() {
         Check(cyxwiz::ResumeRunBlockedReason(list, &refused, "") == "the batch size is 16",
               "a row this graph cannot continue gives its own reason");
     }
+    // The epochs of a validation series, and what an older checkpoint's were:
+    // every third one and the last.
+    {
+        using Epochs = std::vector<int>;
+        const Epochs kept{3, 6, 10, 12};
+        Check(cyxwiz::ValidatedEpochOf(kept, 4, 0) == 3 && cyxwiz::ValidatedEpochOf(kept, 4, 3) == 12, "a value per validation");
+        Check(cyxwiz::ValidatedEpochOf(kept, 2, 0) == 10 && cyxwiz::ValidatedEpochOf(kept, 2, 1) == 12,
+              "a shorter series holds the latest");
+        Check(cyxwiz::ValidatedEpochOf(kept, 5, 4) == 0 && cyxwiz::ValidatedEpochOf(kept, 4, 4) == 0 &&
+                  cyxwiz::ValidatedEpochOf({}, 1, 0) == 0,
+              "not known");
+        Check(cyxwiz::GuessValidatedEpochs(4, 3, 10) == Epochs{3, 6, 9, 10}, "a run of 10 epochs");
+        Check(cyxwiz::GuessValidatedEpochs(3, 3, 10) == Epochs{3, 6, 9}, "one that was stopped at 10 of more");
+        Check(cyxwiz::GuessValidatedEpochs(4, 3, 4) == Epochs{1, 2, 3, 4}, "a value for every epoch, whatever the setting");
+        Check(cyxwiz::GuessValidatedEpochs(2, 1, 4) == Epochs{3, 4}, "validated only later");
+        Check(cyxwiz::GuessValidatedEpochs(2, 0, 2) == Epochs{1, 2} && cyxwiz::GuessValidatedEpochs(0, 1, 0).empty(),
+              "every epoch, and none");
+    }
     // The Dashboard's restored epochs: validation every 2nd epoch.
     {
         cyxwiz::TrainingResumeRuntime restored;
         restored.completed_epoch = 4;
-        restored.plan.validation_freq = 2;
+        restored.validated_epochs = {2, 4};
         restored.loss_history = {1.0f, 0.8f, 0.6f, 0.5f};
         restored.accuracy_history = {0.5f, 0.6f, 0.7f, 0.8f};
         restored.val_loss_history = {0.9f, 0.55f};
@@ -653,7 +723,17 @@ int main() {
                   std::abs(*epochs[3].val_loss - 0.55) < 1e-6 &&
                   std::abs(epochs[3].train_accuracy - 0.8) < 1e-6,
               "the restored epochs draw validation on the epochs that validated");
-        restored.plan.validation_freq = 1;
+        cyxwiz::TrainingResumeRuntime ended = restored;
+        ended.validated_epochs = {3, 4};
+        const auto last = cyxwiz::ResumedEpochs(ended);
+        Check(last.size() == 4 && last[2].val_loss && last[3].val_loss && std::abs(*last[3].val_loss - 0.55) < 1e-6 &&
+                  !last[1].val_loss,
+              "and on the last one of a run that ended between two of them");
+        // Resumed with another Validate every, twice: no setting gives these.
+        ended.validated_epochs = {1, 4};
+        const auto uneven = cyxwiz::ResumedEpochs(ended);
+        Check(uneven[0].val_loss && !uneven[1].val_loss && !uneven[2].val_loss && uneven[3].val_loss, "and on any other");
+        restored.validated_epochs = {1, 2, 3, 4};
         restored.val_loss_history = {0.9f, 0.7f, 0.6f, 0.55f};
         const auto every = cyxwiz::ResumedEpochs(restored);
         Check(every.size() == 4 && every[0].val_loss && std::abs(*every[0].val_loss - 0.9) < 1e-6,
@@ -664,7 +744,7 @@ int main() {
             // values of the epochs that had one, a loss below 0 included.
             cyxwiz::TrainingResumeRuntime measured = restored;
             const float none = std::numeric_limits<float>::quiet_NaN();
-            measured.plan.validation_freq = 2;
+            measured.validated_epochs = {2, 4};
             measured.val_loss_history = {-4.0f, -8.0f};
             measured.measure = "si_sdr_gain";
             measured.measure_history = {-1.5f, none, 3.0f, 4.5f};
@@ -678,7 +758,7 @@ int main() {
         Check(every[0].train_losses.empty() && every[0].val_losses.empty(), "one loss: no values per loss");
         // A graph with two losses (TOFIX251 251.15): each loss's earlier
         // epochs go back onto the Dashboard, validation where it ran.
-        restored.plan.validation_freq = 2;
+        restored.validated_epochs = {2, 4};
         restored.val_loss_history = {0.9f, 0.55f};
         restored.loss_histories = {{{0.7f, 0.6f, 0.5f, 0.4f}, {0.65f, 0.45f}}, {{3.0f, 2.0f, 1.0f, 1.0f}, {2.5f, 1.0f}}};
         const auto parts = cyxwiz::ResumedEpochs(restored);
@@ -687,8 +767,6 @@ int main() {
               "two losses: each loss's training per epoch, its validation on the epochs that validated");
         Check(!every[0].has_margin && !every[0].has_val_margin, "no margin for a run without the preference loss");
         // A preference (DPO) run's margin and reward accuracy, a margin below 0 included
-        restored.plan.validation_freq = 2;
-        restored.val_loss_history = {0.9f, 0.55f};
         restored.margin_history = {0.0f, -0.5f, 0.25f, 1.0f};
         restored.reward_accuracy_history = {0.0f, 0.25f, 0.5f, 0.75f};
         restored.val_margin_history = {-0.25f, 1.5f};

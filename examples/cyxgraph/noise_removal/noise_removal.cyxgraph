@@ -5,7 +5,7 @@
  "evaluation_table_contract_version": 2,
  "classical_tree_table_contract_version": 2,
  "framework": 0,
- "execution_mode": 1,
+ "execution_mode": 2,
  "workflow_description": "Takes noise out of recordings (examples/datasets/spoken_digits, under the noises of examples/datasets/noises_and_rooms). The Audio Augmentation puts a noise under every clip; the model hears that sound and makes a mask, how much of each frequency to keep at each moment; Apply Mask uses it on the same sound; and both losses compare the result with the clip as it was. The voices of Validation and Test are not heard in training. Train, then Tools > Clean a Recording with a file of examples/datasets/noisy_digits. See README.md beside this graph.",
  "groups": [],
  "annotations": [],

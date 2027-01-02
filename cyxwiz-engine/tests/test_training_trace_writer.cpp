@@ -9,6 +9,7 @@
 #include "core/child_process.h"
 #include "core/debug_run_paths.h"
 #include "core/execution_device_context.h"
+#include "core/run_measure.h"
 #include "core/studio_replay_scope.h"
 #include "core/training_trace_collector.h"
 
@@ -134,7 +135,9 @@ void CheckSplitMetrics(TrainingTraceCollector& collector) {
     collector.RecordStage(TrainingTraceStage::BatchCallback, 1, 1, 2, .25f);
     Check(collector.Scores().batch_pending && !collector.Scores().train.value, "batch has no provisional concordance");
     const auto score = [](int epoch, float loss, float value) {
-        return ReportScore(RunMetric::Concordance, epoch, loss, 0, 0, 0, value, "");
+        RunMeasureValue measured;
+        if (value >= 0.f) measured.value = value;
+        return ReportScore(RunMetric::Concordance, epoch, loss, 0, 0, 0, &measured);
     };
     collector.RecordEpochMetrics(score(1, .2f, 0), score(1, .3f, .81239f), 3.f);
     collector.RecordCheckpointSaved(1, "winner", .3f, 0, true);

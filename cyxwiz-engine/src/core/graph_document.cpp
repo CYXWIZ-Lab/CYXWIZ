@@ -3,6 +3,7 @@
 #include <unordered_map>
 
 #include "data_input_parameters.h"
+#include "data_parts.h"
 #include "extension_node_document.h"
 #include "fitted_state_link.h"
 #include "graph_node_factory.h"
@@ -387,6 +388,20 @@ bool ReadLoadableNodeType(const nlohmann::json& node_json, gui::NodeType& node_t
                         "add a new Audio Augmentation node (gain, noise at an SNR, frequency and time masks)";
                 return false;
             }
+        }
+    }
+    // The four fixed pins of recordings with their texts, before the Data Loader
+    // saved a list of pins: opened without one, its links would start at others.
+    if (node_type == NodeType::DataLoader) {
+        for (const char* key : {"parameters", "params"}) {
+            const auto held = node_json.find(key);
+            if (held == node_json.end() || !held->is_object() || !held->contains("batch_parts") || held->contains(cyxwiz::kPinsParameter)) continue;
+            error = "node '" + node_json.value("name", std::string("<unnamed>")) +
+                    "' is a Data Loader from an earlier Engine (it holds batch_parts), whose four pins its own list of pins replaced: in the file, "
+                    "put \"pins\" in the place of \"batch_parts\", with the names of your file's columns in the brackets: \"text: text(text); "
+                    "speaker: category(speaker); audio: sound(audio); durations: number_list(durations) as=int32\". In this order every link "
+                    "stays where it was";
+            return false;
         }
     }
     if (node_type == NodeType::SelfAttention) {

@@ -42,7 +42,9 @@ Data -> Dense ... -> MSE / Cross Entropy ... --Loss--> L2 Regularization --Loss-
 ```
 
 The penalty covers every trainable parameter, weights and biases, as
-`model.parameters()` does in PyTorch:
+`model.parameters()` does in PyTorch. Only the learned scale and bias of a
+[Paired Embeddings](../ml-layers/paired-embeddings.md) are left out: a
+penalty would pull the scale towards 1.
 
 | Node | Loss term | PyTorch |
 | --- | --- | --- |
@@ -79,7 +81,9 @@ The [SGD](../training/sgd.md) node has its own **Weight Decay**
 (`weight_decay`, 0 = off): it adds `weight_decay x weight` to each gradient
 before the momentum, as `torch.optim.SGD` does. **Weight Decay Exclude**
 `norms_and_biases` leaves every 1-D tensor (biases, normalization scales)
-out, the usual choice for CNNs with BatchNorm. **Nesterov** steps along
+out, the usual choice for CNNs with BatchNorm. The learned scale and bias of a
+[Paired Embeddings](../ml-layers/paired-embeddings.md) never decay, whatever
+the setting says. **Nesterov** steps along
 `gradient + momentum x velocity` instead of the velocity; it needs momentum
 above 0. A common CNN recipe: learning_rate 0.1, momentum 0.9, Nesterov on,
 weight_decay 0.0005.

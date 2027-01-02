@@ -149,10 +149,12 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/sparse_training_batcher_setup.cpp
     ${_cyxwiz_engine_src}/core/sparse_feature_dataset.cpp
     ${_cyxwiz_engine_src}/core/sparse_feature_dataset_batcher.cpp
-    ${_cyxwiz_engine_src}/core/sparse_feature_dataset_batcher_balancing.cpp
     ${_cyxwiz_engine_src}/core/classification_decision.cpp
     ${_cyxwiz_engine_src}/core/arrow_dataset.cpp
     ${_cyxwiz_engine_src}/core/arrow_dataset_batcher.cpp
+    ${_cyxwiz_engine_src}/core/row_order.cpp
+    ${_cyxwiz_engine_src}/core/split_row_order.cpp
+    ${_cyxwiz_engine_src}/core/table_row_facts.cpp
     ${_cyxwiz_engine_src}/core/batch_uploads.cpp
     ${_cyxwiz_engine_src}/core/token_lengths.cpp
     ${_cyxwiz_engine_src}/core/label_vocabulary.cpp
@@ -177,12 +179,16 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/cox_loss.cpp
     ${_cyxwiz_engine_src}/core/concordance_index.cpp
     ${_cyxwiz_engine_src}/core/run_measure.cpp
+    ${_cyxwiz_engine_src}/core/learned_numbers.cpp
+    ${_cyxwiz_engine_src}/core/training_run_scores.cpp
     ${_cyxwiz_engine_src}/core/sound_gain.cpp
     ${_cyxwiz_engine_src}/core/cox_model.cpp
     ${_cyxwiz_engine_src}/core/concordance_collector.cpp
+    ${_cyxwiz_engine_src}/core/pair_recall_collector.cpp
     ${_cyxwiz_engine_src}/core/time_to_event_target.cpp
     ${_cyxwiz_engine_src}/core/metric_learning_mining.cpp
     ${_cyxwiz_engine_src}/core/spatial_batch_layout.cpp
+    ${_cyxwiz_engine_src}/core/spatial_sequential_head.cpp
     ${_cyxwiz_engine_src}/core/executable_model.cpp
     ${_cyxwiz_engine_src}/core/model_cut_contract.cpp
     ${_cyxwiz_engine_src}/core/model_state_layout.cpp
@@ -207,17 +213,26 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/runtime_log_run_context.cpp
     ${_cyxwiz_engine_src}/core/runtime_log_category.cpp
     ${_cyxwiz_engine_src}/core/graph_compiler.cpp
+    ${_cyxwiz_engine_src}/core/loader_settings.cpp
+    ${_cyxwiz_engine_src}/core/loader_settings_compile.cpp
+    ${_cyxwiz_engine_src}/core/run_limit.cpp
+    ${_cyxwiz_engine_src}/core/largest_batch.cpp
+    ${_cyxwiz_engine_src}/core/batch_size_try.cpp
+    ${_cyxwiz_engine_src}/core/run_notes.cpp
     ${_cyxwiz_engine_src}/core/language_graph.cpp
     ${_cyxwiz_engine_src}/core/image_cv_steps.cpp
     ${_cyxwiz_engine_src}/core/sequence_fusion_presentation.cpp
     ${_cyxwiz_engine_src}/core/graph_compiler_dataset_hooks.cpp
     ${_cyxwiz_engine_src}/core/audio_augmentation.cpp
     ${_cyxwiz_engine_src}/core/audio_clip_policy.cpp
+    ${_cyxwiz_engine_src}/core/media_row_filter.cpp
     ${_cyxwiz_engine_src}/core/paired_speech_text.cpp
     ${_cyxwiz_engine_src}/core/audio_shortest_clip.cpp
     ${_cyxwiz_engine_src}/core/sequence_paths.cpp
     ${_cyxwiz_engine_src}/core/audio_features.cpp
     ${_cyxwiz_engine_src}/core/audio_normalize.cpp
+    ${_cyxwiz_engine_src}/core/matching_pairs.cpp
+    ${_cyxwiz_engine_src}/core/matching_pairs_compile.cpp
     ${_cyxwiz_engine_src}/core/noise_removal.cpp
     ${_cyxwiz_engine_src}/core/noise_removal_compile.cpp
     ${_cyxwiz_engine_src}/core/audio_preparation.cpp
@@ -231,9 +246,23 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/speak_model.cpp
     ${_cyxwiz_engine_src}/core/pitch_statistics.cpp
     ${_cyxwiz_engine_src}/core/sound_pieces.cpp
+    ${_cyxwiz_engine_src}/core/recording_steps.cpp  # done once to every whole recording: its silence out, its level evened
     ${_cyxwiz_engine_src}/core/clean_model.cpp
     ${_cyxwiz_engine_src}/core/fitted_step.cpp
     ${_cyxwiz_engine_src}/core/graph_node_factory.cpp
+    # The pins of a Data Loader, which a graph loads with, and the readers of their types.
+    ${_cyxwiz_engine_src}/core/data_types.cpp
+    ${_cyxwiz_engine_src}/core/dataset_contract.cpp
+    ${_cyxwiz_engine_src}/core/data_parts.cpp
+    ${_cyxwiz_engine_src}/core/part_reader.cpp
+    ${_cyxwiz_engine_src}/core/counted_list_reader.cpp
+    # The run that reads a table by them.
+    ${_cyxwiz_engine_src}/core/pins_batcher.cpp
+    ${_cyxwiz_engine_src}/core/pins_compile.cpp
+    ${_cyxwiz_engine_src}/core/sound_steps_compile.cpp
+    ${_cyxwiz_engine_src}/core/input_as_answer.cpp
+    ${_cyxwiz_engine_src}/core/run_pins.cpp
+    ${_cyxwiz_engine_src}/core/paired_columns.cpp
     ${_cyxwiz_engine_src}/core/fitted_state_link.cpp
     ${_cyxwiz_engine_src}/core/fitted_state_presentation.cpp
     ${_cyxwiz_engine_src}/core/graph_document.cpp

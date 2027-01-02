@@ -9,7 +9,7 @@
 //       [--part test|val]      test unless given
 //       [--rows N]             the first N recordings of the part
 //
-// The dataset file named in the run's graph is read again (a relative path from
+// The table named in the run's graph is read again (a relative path from
 // the working directory). In the output folder: row<N>_made.npy and
 // row<N>_recorded.npy (float32 [frames, bins], Normalize undone), and
 // recordings.csv (row, recording, frames, the row's Mel loss, text). Printed: the Mel
@@ -19,10 +19,9 @@
 
 #include "held_out_mels.h"
 #include "oracle/training_oracle_test.h"
+#include "table_file_test_util.h"
 
-#include "../src/core/audio_input_presentation.h"
-#include "../src/core/audio_manifest.h"
-#include "../src/core/data_registry.h"
+#include "../src/core/data_types.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/model_builder.h"
@@ -36,6 +35,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -72,39 +72,6 @@ std::optional<Request> Read(int argc, char** argv) {
     request.run = folders[0];
     request.output = folders[1];
     return request;
-}
-
-// The recordings the graph's Data Input names, loaded and registered as Apply
-// does (AudioLoader).
-cyxwiz::DataRegistry::AudioDatasetEntry LoadRecordings(gui::MLNode& node) {
-    auto& p = node.parameters;
-    p["data_loaded"] = p["configured"] = "true";
-    const auto text = [&p](const char* key) {
-        const auto it = p.find(key);
-        return it == p.end() ? std::string() : it->second;
-    };
-    const auto settings = cyxwiz::audio_input_view::ReadPairedSpeechSettings(p);
-    cyxwiz::DataRegistry::AudioDatasetEntry entry;
-    entry.paired = true;
-    entry.labeled_subdirs = false;
-    entry.csv_path = cyxwiz::PathFromText(text("file_path"));
-    entry.folder_path = entry.csv_path.parent_path();
-    entry.filename_col = settings.audio_column;
-    entry.text_col = settings.text_column;
-    entry.speaker_col = settings.speaker_column;
-    entry.group_col = settings.group_column;
-    entry.durations_col = settings.durations_column;
-    entry.durations_mode = settings.durations;
-    entry.durations_count = settings.durations_count;
-    entry.lowercase = settings.lowercase;
-    entry.delimiter = settings.delimiter;
-    entry.has_header = settings.has_header;
-    entry.quote = settings.quote;
-    entry.clip_mode = cyxwiz::AudioClipMode::Whole;
-    if (!text("sample_rate").empty()) entry.target_sr = std::stoi(text("sample_rate"));
-    cyxwiz::LoadAudioManifest(entry);
-    cyxwiz::DataRegistry::Instance().RegisterAudioDataset(text("dataset_name"), entry);
-    return entry;
 }
 
 // Which of the graph's losses reads the Mel it makes: the one on the audio that
@@ -147,11 +114,10 @@ void Run(const Request& request) {
     cyxwiz::GraphDocument graph;
     if (!cyxwiz::ParseGraphDocument(checkpoint->Identity().graph_json, graph, error))
         throw std::runtime_error(error);
-    std::optional<cyxwiz::DataRegistry::AudioDatasetEntry> entry;
+    std::shared_ptr<arrow::Table> table;
     for (auto& node : graph.nodes)
-        if (node.type == gui::NodeType::DataInput && cyxwiz::audio_input_view::IsPairedSpeech(node.parameters))
-            entry = LoadRecordings(node);
-    if (!entry) throw std::runtime_error("the run's graph has no paired speech Data Input");
+        if (node.type == gui::NodeType::DataInput) table = cyxwiz::test::LoadTableOf(node);
+    if (!table) throw std::runtime_error("the run's graph has no Data Input");
 
     auto config = cyxwiz::GraphCompiler{}.Compile(graph.nodes, graph.links, false);
     for (const auto& issue : config.issues)
@@ -162,11 +128,14 @@ void Run(const Request& request) {
     auto built = cyxwiz::BuildExecutableFromConfig(config, kept.label_policy.get());
     if (!built.ok()) throw std::runtime_error(built.error_message);
     if (!checkpoint->LoadModel(*built.model, error)) throw std::runtime_error(error);
-    const auto batcher =
-        cyxwiz::MakeSpeechTrainingBatcher(*entry, config, config.batch_size, cyxwiz::AudioTrainingSplit(config));
+    const auto batcher = cyxwiz::test::BatcherOf(config, config.batch_size);
     (void)batcher->PrepareFittedSteps(kept.fitted_steps, false);
     auto mels = held_out::MelsOf(*built.model, config, *batcher, request.part, mel, request.rows);
     if (mels.empty()) throw std::runtime_error("that part has no recordings");
+
+    std::shared_ptr<arrow::ChunkedArray> texts;
+    for (const cyxwiz::DataPin& pin : config.loader_pins.pins)
+        if (pin.type == cyxwiz::kTextType && !pin.columns.empty()) texts = table->GetColumnByName(pin.columns.front());
 
     std::vector<double> losses;
     for (const auto& one : mels) losses.push_back(held_out::MeanError({one}));
@@ -181,7 +150,7 @@ void Run(const Request& request) {
         const std::string name = "row" + std::to_string(one.row);
         WriteNpy(request.output / (name + "_made.npy"), one.made, one.frames, one.bins);
         WriteNpy(request.output / (name + "_recorded.npy"), one.recorded, one.frames, one.bins);
-        std::string text = entry->manifest->rows.at(one.row).text;
+        std::string text = texts ? (*texts->GetScalar(static_cast<int64_t>(one.row)))->ToString() : std::string();
         for (size_t at = 0; (at = text.find('"', at)) != std::string::npos; at += 2) text.insert(at, 1, '"');
         list << one.row << ',' << batcher->SourceSampleName(one.row) << ',' << one.frames << ',' << losses[i] << ",\""
              << text << "\"\n";

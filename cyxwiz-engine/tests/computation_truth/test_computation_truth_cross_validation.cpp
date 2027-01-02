@@ -222,7 +222,7 @@ Prepared PrepareTimeToEvent(const fs::path& parquet, const nlohmann::json& fixtu
     };
     add(1, NodeType::DataInput, "Rows",
         {{"dataset_name", "tte_rows"}, {"file_category", "tabular"}, {"file_type", "parquet"}, {"label_column", "duration"},
-         {"event_column", "event"}, {"column_roles", R"({"id":"id","group":"group","variant":"group"})"}});
+         {"event_column", "event"}, {"column_roles", R"({"id":"id","group":"ignore","variant":"ignore"})"}});
     add(2, NodeType::DataSplit, "Split",
         {{"seed", "42"}, {"train_ratio", Num(graph.at("train_ratio").get<double>())},
          {"val_ratio", Num(graph.at("val_ratio").get<double>())}, {"test_ratio", Num(graph.at("test_ratio").get<double>())}});
@@ -413,19 +413,19 @@ int main() {
             bad = settings;
             bad.train_shares = {0.0};
             Check(!cyxwiz::RunCrossValidation(p.job.config, p.table, "species", 2, batch, bad).ok, "a share of 0 is refused");
-            // A graph on a paired speech Data Loader's named pins: refused by
-            // name, not as a table that is not in memory.
-            cyxwiz::TrainingConfiguration paired = p.job.config;
-            paired.dataset_name = "speech";
-            cyxwiz::CompiledFieldPin text;
+            // A graph on a Data Loader's named pins: refused by name, not as a
+            // table that is not in memory.
+            cyxwiz::TrainingConfiguration named = p.job.config;
+            named.dataset_name = "speech";
+            cyxwiz::DataPin text;
             text.name = "text";
-            text.role = cyxwiz::FieldRole::Input;
-            paired.fields = {text};
-            const auto speech = cyxwiz::RunCrossValidation(paired, nullptr, "species", 2, batch, settings);
-            Check(!speech.ok && speech.error == "'speech' is paired speech, given on its Data Loader's named pins, and "
-                                                "cross-validation folds the rows of a prepared table: train it with "
-                                                "Train and its Data Split",
-                  "a paired speech graph is refused by name: " + speech.error);
+            text.type = cyxwiz::kTextType;
+            text.columns = {"text"};
+            named.loader_pins.pins = {text};
+            const auto speech = cyxwiz::RunCrossValidation(named, nullptr, "species", 2, batch, settings);
+            Check(!speech.ok && speech.error == "the Data Loader gives 'speech' by pins of its own, and cross-validation folds a "
+                                                "table's Data and Labels: train it with Train and its Data Split",
+                  "a graph on named pins is refused by name: " + speech.error);
             int calls = 0;
             cyxwiz::CrossValidationCallbacks stop;
             stop.should_cancel = [&calls] { return ++calls > 3; };

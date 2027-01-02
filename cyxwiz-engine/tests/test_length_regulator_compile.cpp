@@ -61,12 +61,12 @@ void CheckGraphCompiles() {
           "the regulator is a layer with several inputs (the graph runtime runs it)");
     const auto* regulator = LayerOf(config, s.regulator);
     Check(regulator && regulator->frames_part == "audio", "its frames are the audio's (the L1 loss after it)");
-    Check(config.input_shape.size() == 2 && config.input_shape[1] == 12, "the Mel gives [frames, 12]");
-    Check(regulator && config.input_shape.size() == 2 &&
-              regulator->output_shape == std::vector<size_t>{config.input_shape[0], 8},
+    const auto* sound = config.SoundField();
+    Check(sound && sound->sample_shape.size() == 2 && sound->sample_shape[1] == 12, "the Mel gives [frames, 12]");
+    Check(regulator && sound && regulator->output_shape == std::vector<size_t>{sound->sample_shape.at(0), 8},
           "its output is [the Mel's frames, the Encodings' 8] (" +
               (regulator ? ShapeText(regulator->output_shape) : std::string("no regulator")) + " against " +
-              ShapeText(config.input_shape) + ")");
+              (sound ? ShapeText(sound->sample_shape) : std::string("no sound")) + ")");
     Check(regulator && regulator->input_shape.size() == 2 && regulator->input_shape[1] == 8,
           "it reads [characters, 8]");
     Check(IssueNode(config, cyxwiz::IssueLevel::Warning, "has no Predicted durations").empty(),
@@ -85,9 +85,8 @@ void CheckRefusals() {
         links.erase(std::remove_if(links.begin(), links.end(),
                                    [&](const ::gui::NodeLink& l) { return l.to_pin == durations_pin; }),
                     links.end());
-        Check(ErrorNode(Compile(s.g), "Length Regulator 'Regulator' has nothing on its Durations pin: wire the Data "
-                                      "Loader's durations pin (durations From a column), or a Monotonic Alignment "
-                                      "node's Durations output.") == "Regulator",
+        Check(ErrorNode(Compile(s.g), "Length Regulator 'Regulator' has nothing on its Durations pin: wire a pin of number lists of the Data "
+                                      "Loader, one number a character, or a Monotonic Alignment node's Durations output.") == "Regulator",
               "R1: Durations unwired");
     }
     {
@@ -206,7 +205,7 @@ void CheckRefusals() {
             }
             const std::string change = "but 'Text conv' changes the number of steps (11 to 9). Use padding 'same' and "
                                        "stride 1";
-            Check(on_head ? ErrorNode(config, "'Duration head' needs one prediction per character, " + change) ==
+            Check(on_head ? ErrorNode(config, "'Duration head' needs one prediction per step, " + change) ==
                                 "Duration loss"
                           : ErrorNode(config, "'Regulator' needs every character and frame of its inputs, " + change) ==
                                 "Regulator",

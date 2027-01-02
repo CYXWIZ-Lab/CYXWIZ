@@ -19,6 +19,7 @@
 namespace cyxwiz {
 
 class ImageProfileView;
+class SoundProfileView;
 class LiveGraphCompile;
 
 class ProfileView {
@@ -32,13 +33,14 @@ public:
     // missing-value texts are set in Data Studio's Profile only.
     void SetRolesEditable(bool editable) { roles_editable_ = editable; }
     // The canvas graph's compile: an image dataset's profile shows how its Resize
-    // treats the images and which prepared set it trains from.
+    // treats the images, a recording set's what its features are, and both
+    // which prepared set it trains from.
     void SetLiveCompile(const LiveGraphCompile* live_compile) { live_compile_ = live_compile; }
-    // Passed to the image profile: writes a node's settings with an undo point
+    // Passed to the image and the sound profile: writes a node's settings with an undo point
     // (Use in Normalize). Unset where the view is embedded.
     using NodeWriter = std::function<bool(int node_id, const std::map<std::string, std::string>& values)>;
     void SetNodeWriter(NodeWriter writer) { node_writer_ = std::move(writer); }
-    // Passed to the image profile: selects a node on the canvas.
+    // Passed to them too: selects a node on the canvas.
     void SetShowNode(std::function<void(int node_id)> show) { show_node_ = std::move(show); }
     void Reprofile();
     bool IsRunning() const { return task_id_ != 0; }
@@ -61,12 +63,17 @@ public:
     std::function<void(const std::string& column)> on_outliers;
     std::function<void(const std::string& column)> on_distribution;
     std::function<void()> on_correlation;
+    // The recordings a check of the sound profile found, in Explore > Samples.
+    std::function<void(const std::string& check)> on_samples;
+    // Prepare > Recipe with a step for the recordings a check found, how many.
+    std::function<void(const std::string& check, size_t count)> on_fix;
 
     // The graph's Data Input node this table is (TOFIX129 D7a G1), -1 for a
     // table that is not one: the roles set here are written into it
     // (`column_roles`, through the node writer) so training follows them.
-    // `node_roles` is what the node holds now; roles saved with the project
-    // before the node had them are written as soon as they differ.
+    // `node_roles` is what the node holds now, and what Profile shows: training
+    // reads the node. A node seen for the first time without any gets the roles
+    // saved with the project.
     void SetDataInputNode(int node_id, const std::string& node_roles);
     // "Make them empty in Prepare" under Treat as missing: adds a step that
     // turns the column's missing texts into empty cells; returns what happened.
@@ -104,9 +111,12 @@ private:
     char missing_buf_[256] = {};
     std::string missing_for_;
     std::string save_error_;
-    // An image dataset has its own profile (no columns to profile).
+    // Images and recordings have their own profiles (no columns to profile).
     std::unique_ptr<ImageProfileView> image_;
-    bool images_ = false;
+    std::unique_ptr<SoundProfileView> sound_;
+    enum class Own { None, Images, Recordings } own_ = Own::None;
+    bool show_sounds_ = false;  // of a table, the recordings that a column names instead of its columns
+    std::string node_known_as_;  // the data whose roles the node and the project agreed on
     const LiveGraphCompile* live_compile_ = nullptr;
     NodeWriter node_writer_;
     std::function<void(int)> show_node_;

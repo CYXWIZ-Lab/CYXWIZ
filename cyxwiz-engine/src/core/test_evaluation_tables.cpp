@@ -111,22 +111,41 @@ bool BuildTestEvaluationTables(const TestingMetrics& m, size_t worst_rows, TestE
     // Worst rows, in the panel's order.
     arrow::Int64Builder dataset_rows;
     if (m.regression_mode) {
-        arrow::DoubleBuilder truth, predicted, errors;
+        // A model whose answer is a row of numbers has an error a row, and may not
+        // have kept the values.
+        const bool own = !m.row_errors.empty();
+        const size_t samples = own ? m.row_errors.size() : regression.count;
+        const bool values = regression.count == samples;
+        arrow::DoubleBuilder row_errors, truth, predicted, errors;
+        const auto add_number = [](arrow::DoubleBuilder& to, double number) {
+            return (std::isfinite(number) ? to.Append(number) : to.AppendNull()).ok();
+        };
         for (int row : worst) {
             const size_t i = static_cast<size_t>(row);
-            const size_t offset = i * regression.width;
-            const double y = m.regression_truth[offset], p = m.regression_predictions[offset];
-            if (!AppendDatasetRow(dataset_rows, m, i, regression.count, error)) return false;
-            if (!(std::isfinite(y) ? truth.Append(y) : truth.AppendNull()).ok() ||
-                !(std::isfinite(p) ? predicted.Append(p) : predicted.AppendNull()).ok() ||
-                !(std::isfinite(y) && std::isfinite(p) ? errors.Append(p - y) : errors.AppendNull()).ok()) {
+            if (!AppendDatasetRow(dataset_rows, m, i, samples, error)) return false;
+            bool built = !own || add_number(row_errors, m.row_errors[i]);
+            if (values) {
+                const double y = m.regression_truth[i * regression.width], p = m.regression_predictions[i * regression.width];
+                built = built && add_number(truth, y) && add_number(predicted, p) && add_number(errors, p - y);
+            }
+            if (!built) {
                 error = "A regression result column could not be built.";
                 return false;
             }
         }
-        out.worst_rows = Make({arrow::field("dataset_row", arrow::int64()), arrow::field("true", arrow::float64()),
-                               arrow::field("predicted", arrow::float64()), arrow::field("error", arrow::float64())},
-                              {Finish(dataset_rows), Finish(truth), Finish(predicted), Finish(errors)}, error);
+        std::vector<std::shared_ptr<arrow::Field>> fields{arrow::field("dataset_row", arrow::int64())};
+        std::vector<std::shared_ptr<arrow::Array>> columns{Finish(dataset_rows)};
+        const auto column = [&](const char* name, arrow::DoubleBuilder& of) {
+            fields.push_back(arrow::field(name, arrow::float64()));
+            columns.push_back(Finish(of));
+        };
+        if (own) column("row_error", row_errors);
+        if (values) {
+            column("true", truth);
+            column("predicted", predicted);
+            column("error", errors);
+        }
+        out.worst_rows = Make(std::move(fields), std::move(columns), error);
     } else {
         const auto view = test_report::BuildView(m, nullptr);
         arrow::StringBuilder truth, predicted;

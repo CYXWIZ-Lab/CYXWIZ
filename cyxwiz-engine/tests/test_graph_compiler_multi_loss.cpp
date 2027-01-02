@@ -24,13 +24,12 @@
 // padded target into a loss that reads every position, on the second loss;
 // a second Data Input behind the second loss.
 //
-// No dataset files: the table graphs compile with unloaded data, the paired
-// speech graphs read a manifest of 16 rows made here through the dataset
-// catalog. Links only cyxwiz-training-core, as the Server Node does.
+// No dataset files: the graphs on a table's labels compile with unloaded data,
+// those on recordings and their texts read a table of 16 rows made here through
+// the dataset catalog. Links only cyxwiz-training-core, as the Server Node does.
 
 #include "paired_speech_graph_test_util.h"
 
-#include "../src/core/audio_manifest.h"
 #include "../src/core/extension_node_contract.h"
 #include "../src/core/extension_node_registry.h"
 #include "../src/core/graph_compiler.h"
@@ -183,46 +182,17 @@ bool PlanHas(const cyxwiz::TrainingConfiguration& config, int node_id) {
     return std::any_of(nodes.begin(), nodes.end(), [node_id](const auto& n) { return n.node_id == node_id; });
 }
 
-// --- paired speech graphs (a manifest of 16 rows) ---
+// --- graphs on recordings and their texts (a table of 16 rows) ---
 
 const char* const kTexts[16] = {"the cat sat", "a dog ran", "we sing",    "hello there", "red sky",   "blue sea",
                                 "old tree",    "my hat",    "the dog sat", "a cat ran",  "we ran",    "hello sky",
                                 "red sea",     "blue tree", "old hat",     "my cat"};
 
 void Install() {
-    auto manifest = std::make_shared<cyxwiz::AudioManifest>();
-    manifest->paired = true;
-    manifest->fingerprint = "multi loss";
-    for (size_t i = 0; i < 16; ++i) {
-        cyxwiz::AudioManifestRow row;
-        row.path = "clip" + std::to_string(i) + ".wav";
-        row.sample_rate = 8000;
-        row.channels = 1;
-        row.frames = 1500 + 30 * static_cast<int64_t>(i);
-        row.rms = 0.1;
-        row.text = kTexts[i];
-        row.speaker = std::string(1, static_cast<char>('A' + i % 3));
-        row.line = i + 2;
-        manifest->rows.push_back(row);
-    }
-    cyxwiz::GraphCompilerDatasetHooks hooks;
-    hooks.is_dataset_registered = [](const std::string&) { return true; };
-    hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
-        return category == "audio" || category == "paired_speech";
-    };
-    hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
-        if (category == "audio" || category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
-        return std::nullopt;
-    };
-    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
-    cyxwiz::GraphDatasetCatalog catalog;
-    catalog.is_kind = [](const std::string&, cyxwiz::GraphDatasetKind kind) {
-        return kind == cyxwiz::GraphDatasetKind::Audio;
-    };
-    catalog.audio_clips = [manifest](const std::string&) -> std::optional<cyxwiz::GraphAudioClips> {
-        return cyxwiz::GraphAudioClips{8000, 1950, cyxwiz::AudioClipMode::Whole, 1500, manifest};
-    };
-    cyxwiz::SetGraphDatasetCatalog(catalog);
+    std::vector<cyxwiz::test::paired_graph::MadeUpRow> rows;
+    for (size_t i = 0; i < 16; ++i)
+        rows.push_back({kTexts[i], std::string(1, static_cast<char>('A' + i % 3)), 1500 + 30 * static_cast<int64_t>(i), {}});
+    cyxwiz::test::paired_graph::InstallRows(rows);
 }
 
 struct Speech {
@@ -235,7 +205,7 @@ struct Speech {
 // with a speaker head on the same Embedding: -> Global Avg Pool -> Dense 3
 // -> 'Speaker loss' (Cross Entropy on the speaker), into the same Adam.
 Speech SpeechTwoHeads(const Params& loader_params = {}) {
-    Graph base = PairedBase({{"audio_durations", "column"}}, "speech", {}, loader_params, T::MSELoss);
+    Graph base = PairedBase({}, "speech", {}, loader_params, T::MSELoss);
     base.Node(base.loss).parameters[cyxwiz::kLossTargetsParameter] = cyxwiz::kLossTargetsLog1p;
     base.Node(base.loss).parameters[cyxwiz::kLossWeightParameter] = "0.1";
     Speech s{DurationsGraph({{T::MelSpectrogram, "Mel"}}, std::move(base))};
@@ -591,10 +561,10 @@ void CheckSecondDataInput() {
           "refused for 'Loss B': " + ErrorsOf(config));
 }
 
-// (14) Two heads on a paired speech set: the durations (MSE on log(1 +
+// (14) Two heads on recordings and their texts: the durations (MSE on log(1 +
 // durations), weight 0.1) and the speaker (Cross Entropy).
 void CheckSpeechTwoHeads() {
-    std::cout << "two heads on a paired speech set\n";
+    std::cout << "two heads on recordings and their texts\n";
     Install();
     Speech s = SpeechTwoHeads();
     const auto config = Compile(s.g);
@@ -694,8 +664,8 @@ void CheckPaddedTargetSecondLoss() {
     Speech s = SpeechTwoHeads();
     TargetFromPart(s.g, s.speaker_loss, "durations");
     const auto config = Compile(s.g);
-    Check(ErrorNode(config, "'Speaker loss' reads every position of its targets, and the durations target is padded "
-                            "after each row's text") == "Speaker loss",
+    Check(ErrorNode(config, "'Speaker loss' does not learn number lists, whatever their lengths, and the pin 'durations' gives one a row: "
+                            "choose an MSE, L1, Smooth L1 or Huber Loss") == "Speaker loss",
           "refused on that loss: " + ErrorsOf(config));
 }
 
@@ -735,11 +705,12 @@ int main() {
     CheckMetricLearningLoss();
     CheckOptimizerAndDataInput();
     CheckOneOptimizer();
-    CheckGradientAccumulation();
     CheckTokenBatches();
     CheckLabelsOneWay();
     CheckLeftOutActivation();
     CheckSecondDataInput();
+    // From here on a table is loaded under every name.
+    CheckGradientAccumulation();
     CheckSpeechTwoHeads();
     CheckCopyRule();
     CheckTargetFromTheModel();

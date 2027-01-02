@@ -91,6 +91,8 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
 - `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice
 - `examples/cyxgraph/speaker_verification/speaker_verification.cyxgraph`: audio_speaker_verification
+- `examples/cyxgraph/matching_pairs/matching_pairs_softmax.cyxgraph`: audio_matching_pairs_softmax
+- `examples/cyxgraph/matching_pairs/matching_pairs_sigmoid.cyxgraph`: audio_matching_pairs_sigmoid
 - `examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph`: Audio features: Mel Spectrogram
 - `examples/cyxgraph/audio/test_06_high_resolution_mel.cyxgraph`: Audio features: fine Mel Spectrogram
 - `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`: Audio: Dense on MFCC statistics (whole clips)
@@ -101,6 +103,7 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/audio/test_12_pcen_frame_values.cyxgraph`: Audio: Mel with pre-emphasis, PCEN and extra values per frame
 - `examples/cyxgraph/audio/test_13_voice_activity.cyxgraph`: Audio: Voice Activity, the recordings without their silence
 - `examples/cyxgraph/audio/test_14_noise_and_rooms.cyxgraph`: Audio: training clips in rooms and among recorded noises
+- `examples/cyxgraph/audio/test_15_sound_recipe.cyxgraph`: Audio: a recipe for recordings, filtered, evened out and trimmed
 - `examples/cyxgraph/drone_sound_detector.cyxgraph`: Drone Sound Detector
 - `examples/cyxgraph/call_center_sentiment.cyxgraph`: Call Center Audio Sentiment Classifier
 - `examples/cyxgraph/timeseries/airline_passengers_dense_v3.cyxgraph`: Airline Passengers — Dense v3 (Log + Diff + Features + Multivariate Window)

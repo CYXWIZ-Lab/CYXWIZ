@@ -4,6 +4,7 @@
 #include "../core/audio_manifest.h"
 #include "../core/cloud_dataset_file_format.h"
 #include "../core/data_registry.h"
+#include "data_input_columns_page.h"
 #include "node_config_dialog.h"
 #include "ui_tokens.h"
 #include "ui_widgets.h"
@@ -36,7 +37,9 @@ void DataInputDialog::RenderDataStrip() {
     in.cols = loaded_cols_;
     in.classes = loaded_classes_;
     in.backend = static_cast<view::Backend>(loaded_backend_);
-    in.paired_speech = paired_speech_;
+    in.usable = columns_page_->View().usable;
+    in.all_usable = columns_page_->View().all_usable;
+    in.checking = columns_page_->Checking();
     if (in.loaded && in.backend == view::Backend::AudioFolder) {
         // A copy: a load on another thread may replace the entry.
         const auto entry = cyxwiz::DataRegistry::Instance().CopyAudioDatasetEntry(loaded_dataset_name_);
@@ -49,7 +52,6 @@ void DataInputDialog::RenderDataStrip() {
     }
     in.bytes = loaded_memory_bytes_;
     in.bytes_estimate = loaded_memory_is_estimate_;
-    in.removed_links = removed_links_;
     in.load_seconds = last_load_elapsed_ms_ >= 0.0f ? last_load_elapsed_ms_ / 1000.0 : -1.0;
     if (node_) {
         const auto count = [this](const char* key) {
@@ -107,10 +109,14 @@ void DataInputDialog::RenderDataStrip() {
             ImGui::SameLine(0.0f, 4.0f);
             ImGui::TextColored(t.text_dim, "%s", fact.label.c_str());
         }
+        if (!strip.usable.empty()) {
+            row.Next(ImGui::CalcTextSize(strip.usable.c_str()).x);
+            ImGui::TextColored(strip.all_usable ? t.success : t.warning, "%s", strip.usable.c_str());
+            cyxwiz::ui::Tooltip(strip.all_usable ? "Every row can be trained on." : "The Columns tab says which cells cannot be read, and why.");
+        }
     }
     if (!strip.note.empty())
         ImGui::TextColored(strip.note_warns ? t.warning : t.text_faint, "%s", strip.note.c_str());
-    for (const auto& removed : strip.removed_links) ImGui::TextColored(t.warning, "%s", removed.c_str());
     ImGui::PopTextWrapPos();
 }
 

@@ -8,6 +8,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <set>
 #include <string>
@@ -18,7 +19,7 @@ namespace cyxwiz {
 namespace {
 
 test_predictions_detail::SourceView Borrow(const TestPredictionsSource& source) {
-    return {source.row_ids, source.dataset, source.loss, source.seconds, source.partial, source.files, source.model_serial};
+    return {source.row_ids, source.dataset, source.loss, source.seconds, source.partial, source.files, source.model_serial, source.mae};
 }
 
 std::shared_ptr<arrow::Array> Finish(arrow::ArrayBuilder& builder) {
@@ -75,8 +76,15 @@ std::shared_ptr<arrow::Table> MakeTable(const test_predictions_detail::SourceVie
         put(kTestPredictionsClassNamesKey, std::move(joined));
         if (multiline) put(kTestPredictionsClassNamesJsonKey, nlohmann::json(class_names).dump());
     }
-    if (source.loss && std::isfinite(*source.loss)) put(kTestPredictionsLossKey, std::to_string(*source.loss));
+    // Every digit of a Float32: a small loss is no 0.
+    const auto exact = [](double value) {
+        char digits[32];
+        std::snprintf(digits, sizeof(digits), "%.9g", value);
+        return std::string(digits);
+    };
+    if (source.loss && std::isfinite(*source.loss)) put(kTestPredictionsLossKey, exact(*source.loss));
     if (source.seconds > 0.0) put(kTestPredictionsSecondsKey, std::to_string(source.seconds));
+    if (source.mae && std::isfinite(*source.mae)) put(kTestPredictionsMaeKey, exact(*source.mae));
     if (source.partial) put(kTestPredictionsPartialKey, "true");
     if (source.model_serial != 0) put(kTestPredictionsModelSerialKey, std::to_string(source.model_serial));
     std::shared_ptr<arrow::KeyValueMetadata> metadata;
@@ -157,22 +165,32 @@ std::shared_ptr<arrow::Table> test_predictions_detail::SourceView::Classifier(
 
 std::shared_ptr<arrow::Table> BuildRegressionPredictionsTable(const std::vector<float>& truth,
                                                               const std::vector<float>& predicted, int width,
-                                                              const TestPredictionsSource& source) {
-    return Borrow(source).Regression(truth, predicted, width);
+                                                              const TestPredictionsSource& source,
+                                                              const std::vector<float>& row_errors) {
+    return Borrow(source).Regression(truth, predicted, width, row_errors);
 }
 
 std::shared_ptr<arrow::Table> test_predictions_detail::SourceView::Regression(
-    const std::vector<float>& truth, const std::vector<float>& predicted, int width) const {
-    if (width < 1 || truth.empty() || truth.size() != predicted.size() || truth.size() % static_cast<size_t>(width))
-        return nullptr;
-    const size_t targets = static_cast<size_t>(width);
-    const size_t rows = truth.size() / targets;
+    const std::vector<float>& truth, const std::vector<float>& predicted, int width,
+    const std::vector<float>& row_errors) const {
+    const bool values = width >= 1 && !truth.empty() && truth.size() == predicted.size() && truth.size() % static_cast<size_t>(width) == 0;
+    if (!values && (row_errors.empty() || !truth.empty())) return nullptr;
+    const size_t targets = values ? static_cast<size_t>(width) : 0;
+    const size_t rows = values ? truth.size() / targets : row_errors.size();
     if (!std::in_range<int64_t>(rows)) return nullptr;
     const int64_t count = static_cast<int64_t>(rows);
 
     std::vector<std::shared_ptr<arrow::Field>> fields;
     std::vector<std::shared_ptr<arrow::Array>> columns;
     if (!AddRowIds(*this, rows, fields, columns)) return nullptr;
+    if (row_errors.size() == rows) {
+        arrow::DoubleBuilder errors;
+        if (!errors.Reserve(count).ok()) return nullptr;
+        for (const float error : row_errors)
+            if (!errors.Append(error).ok()) return nullptr;
+        fields.push_back(arrow::field("row_error", arrow::float64()));
+        columns.push_back(Finish(errors));
+    }
     for (size_t t = 0; t < targets; ++t) {
         const std::string suffix = targets == 1 ? "_value" : "_" + std::to_string(t);
         arrow::DoubleBuilder true_values;

@@ -42,9 +42,11 @@ TEST_CASE("Spatial head construction rejects ambiguous layouts",
   auto config = HeadConfiguration(gui::NodeType::Upsample);
   const auto head = ResolveSpatialSequentialHead(config);
   REQUIRE(head);
-  CHECK(head->flatten_index == 2);
-  CHECK(head->sample_shape == std::vector<size_t>{2, 4, 1});
-  CHECK(head->features == 8);
+  REQUIRE(head->layers.size() == 4);
+  CHECK((head->Inside(0) && head->Inside(1) && !head->Inside(3)));
+  CHECK((head->Ends(2) && !head->Ends(1) && !head->Ends(3)));
+  CHECK(head->layers[2].sample == std::vector<size_t>{2, 4, 1});
+  CHECK(head->layers[2].features == 8);
   for (int bad : {0, 1, 2, 3, 4}) {
     auto invalid = config;
     if (bad == 0)

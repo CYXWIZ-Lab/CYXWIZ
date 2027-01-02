@@ -133,7 +133,7 @@ not compile** and the message.
 **Ready to train** can still be refused by **Code**. Fix what Code says
 before generating code.
 
-A graph on the pins of a paired speech set's Data Loader exports for PyTorch only, with
+A graph on the pins of a table of recordings and their texts exports for PyTorch only, with
 one `forward` argument per pin the model reads (`forward(self, text,
 speaker)`); see [Load recordings with their text](../training/speech-data.md#export-the-graphs-code).
 TensorFlow, Keras and PyCyxWiz refuse it by name.

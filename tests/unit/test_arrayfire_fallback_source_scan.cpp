@@ -159,6 +159,11 @@ bool IsAllowedArrayFireCatch(
         WindowContains(lines, catch_index, "failed on the ArrayFire device", 4)) {
         return true;
     }
+    // Memory given back after a run: nothing is computed, so nothing falls back.
+    if (relative_path == "cyxwiz-engine/src/core/training_executor.cpp" &&
+        WindowContains(lines, catch_index, "the device did not take its memory back", 2)) {
+        return true;
+    }
     if (relative_path == "cyxwiz-backend/src/algorithms/optimizers/optimizer_utils.cpp" &&
         WindowContains(lines, catch_index, "s_use_gpu = false", 8)) {
         return true;

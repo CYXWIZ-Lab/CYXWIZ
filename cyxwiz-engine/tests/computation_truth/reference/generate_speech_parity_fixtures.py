@@ -38,7 +38,7 @@ Worked out:
     from the ones before it);
   - Normalize per bin: the mean and population std of each Mel bin over the
     Train rows' real frames, in float64 (a std of 0 read as 1);
-  - the batches of SpeechBatcher, batch size 4: the Train rows of epochs 1 and
+  - the batches of RecordingsBatcher, batch size 4: the Train rows of epochs 1 and
     2 in order (std::mt19937 seeded with TrainingEpochSeed(dataloader seed 11,
     epoch), Fisher-Yates from the back: portable_random.py), Validation and
     Test in set order; each batch's rows, `last`, text ids padded with 0 to
@@ -50,7 +50,7 @@ Worked out:
 test_paired_speech_source reads it: TestAgainstPython loads the file as a
 paired speech Data Input, splits it, fits and encodes, and prepares the Mel
 set (Features, Whole) through PrepareAudioSet; TestBatchesAgainstPython reads
-the batches of SpeechBatcher (durations from the column, Normalize per bin)
+the batches of RecordingsBatcher (durations from the column, Normalize per bin)
 field by field. test_oracle_data's speech replay reads the same file.
 
     <torchaudio venv>/Scripts/python generate_speech_parity_fixtures.py
@@ -169,7 +169,7 @@ def read_source() -> list[dict]:
 
 def speech_batches(order: list[int], train: bool, drop_last: bool, ids: list[list[int]], speaker_ids: list[int],
                    fitted: list[list[int]], frames: list[int]) -> list[dict]:
-    """SpeechBatcher::GetNextBatch over `order`: batches of BATCH_SIZE, the
+    """RecordingsBatcher::GetNextBatch over `order`: batches of BATCH_SIZE, the
     last one short unless drop-last leaves it out (Train only)."""
     out, at = [], 0
     while at < len(order):

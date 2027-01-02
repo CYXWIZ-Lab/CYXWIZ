@@ -702,7 +702,7 @@ bool NodeEditor::ApplyGraphFile(const GraphFile& file) {
     } catch (const std::exception& error) {
         load_error_ = error.what();
     }
-    cyxwiz::GraphDataSearchDirectory() = previous;
+    cyxwiz::SetGraphDataSearchDirectory(previous);
     return RefuseGraphOpen(file.path, load_error_.empty() ? "could not restore the graph" : load_error_);
 }
 

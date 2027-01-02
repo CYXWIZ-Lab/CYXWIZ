@@ -65,6 +65,7 @@
 #include "panels/toolbar.h"
 #include "panels/asset_browser.h"
 #include "panels/training_dashboard.h"
+#include "../core/training_dashboard_presentation.h"
 #include "../core/rl_device_presentation.h"
 #include "../core/rl_graph_compile.h"
 #include "panels/training_plot_panel.h"
@@ -174,9 +175,11 @@
 #include "../core/metric_learning_inference_outputs.h"
 #include "../core/model_builder.h"
 #include "../core/training_checkpoint.h"
+#include "../core/batch_size_try.h"
 #include "../core/training_manager.h"
 #include "../core/test_manager.h"
 #include "../core/active_model_use.h"
+#include "../core/tested_rows.h"
 #include "../core/test_predictions_metrics.h"
 #include "../core/test_predictions_table.h"
 #include "../core/graph_compile_task.h"
@@ -196,11 +199,13 @@
 #include <atomic>
 #include <cfloat>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <ctime>
 #include <iterator>
+#include <mutex>
 #include <stdexcept>
 #include <sstream>
 #include <thread>
@@ -483,7 +488,7 @@ MainWindow::MainWindow()
 
     // New panel system
     toolbar_ = std::make_unique<cyxwiz::ToolbarPanel>();
-    audio_player_ = std::make_unique<cyxwiz::AudioPlayer>();
+    audio_player_ = std::make_shared<cyxwiz::AudioPlayer>();
     asset_browser_ = std::make_unique<cyxwiz::AssetBrowserPanel>();
     training_plot_panel_ = std::make_shared<cyxwiz::TrainingPlotPanel>();  // Now named "Training Dashboard"
     training_plot_panel_->SetViewDefaults(cyxwiz::core::EngineConfig::Instance().GetTrainingDashboard());
@@ -818,7 +823,7 @@ MainWindow::MainWindow()
         node_editor_->SetOpenDataStudioImagesCallback([this](const std::string& dataset, bool prepare) {
             if (!data_studio_panel_) return;
             if (prepare) data_studio_panel_->ShowPrepare(dataset);
-            else data_studio_panel_->ShowExplore(dataset, cyxwiz::DataStudioPanel::ExploreTab::Images);
+            else data_studio_panel_->ShowExplore(dataset, cyxwiz::DataStudioPanel::ExploreTab::Samples);
         });
         node_editor_->SetOpenDataStudioQueryCallback([this](const std::string& dataset, const std::string& sql) {
             if (data_studio_panel_) data_studio_panel_->ShowQuery(dataset, sql);
@@ -830,6 +835,7 @@ MainWindow::MainWindow()
         links.add = [this](int node_id, const std::string& dataset, const cyxwiz::dashboard::WidgetSpec& widget) {
             node_editor_->QueueDashboardWidget(node_id, dataset, widget);
         };
+        links.player = audio_player_;
     }
     // Query results open in the Table Viewer (TOFIX134 P3.3).
     data_studio_panel_->SetOpenTableCallback([this](std::shared_ptr<arrow::Table> table, const std::string& name) {
@@ -1035,6 +1041,14 @@ MainWindow::MainWindow()
         table_viewer_->SetVisible(true);
         ::gui::BringToFront(table_viewer_->GetName());
     });
+    ::gui::DataLoaderRunHooks loader_hooks;
+    loader_hooks.player = audio_player_.get();
+    loader_hooks.find_largest_batch = [this](int, int first) { return LargestBatchSearchFromGraph(first); };
+    loader_hooks.waited_for_data = [](int) {
+        const float share = cyxwiz::TrainingManager::Instance().GetCurrentMetrics().data_wait_share;
+        return share < 0.0f ? std::string() : fmt::format("{:.1f} % of the time", 100.0f * share);
+    };
+    properties_->SetDataLoaderRunHooks(std::move(loader_hooks));
 
     live_compile_ = std::make_unique<cyxwiz::LiveGraphCompile>();
     // A dataset added, replaced or removed changes what the graph compiles to
@@ -1313,8 +1327,10 @@ MainWindow::MainWindow()
                     return input;
                 }
                 cyxwiz::ResolveProjectRelativePaths(config,project.GetProjectRoot());
-                if (config.dataset_roles.dev.IsSupplied() || config.dataset_roles.test.IsSupplied())
+                if (config.dataset_roles.dev.IsSupplied() || config.dataset_roles.test.IsSupplied()) {
+                    cyxwiz::NameSuppliedRoleLabels(rebuild ? document.nodes : nodes, config.dataset_roles);
                     cyxwiz::ResolveSuppliedRoleInputs(config.dataset_roles);
+                }
                 const int feeder = cyxwiz::TrainingInputFeeder(nodes, links);
                 const auto canvas = feeder < 0 ? std::string{} : node_editor_->CurrentRunResult(feeder).value_or(std::string{});
                 const auto root = project.GetProjectRoot();
@@ -1742,7 +1758,8 @@ MainWindow::MainWindow()
         }
         if (data_studio_panel_) {
             data_studio_panel_->GetTestView()->SetResults(
-                metrics, success ? cyxwiz::TestManager::Instance().GetLastResultsSnapshot() : nullptr);
+                metrics, success ? cyxwiz::TestManager::Instance().GetLastResultsSnapshot() : nullptr,
+                std::exchange(tested_rows_, nullptr));
             data_studio_panel_->ShowResults(cyxwiz::ResultsView::View::Test);
         }
         if (!success) {
@@ -2671,7 +2688,7 @@ MainWindow::MainWindow()
     });
 
     // A recording's preview plays it, and shows the open graph's Mel of it.
-    asset_browser_->SetClipPreview(audio_player_.get(), [this]() -> const cyxwiz::clip::GraphMel* {
+    const cyxwiz::ClipView::GraphMelSource graph_mel = [this]() -> const cyxwiz::clip::GraphMel* {
         if (!node_editor_ || !live_compile_) return nullptr;
         const std::string& file = node_editor_->GetCurrentFilePath();
         const std::string seen = std::to_string(live_compile_->GraphRevision()) + '\n' + file;
@@ -2681,7 +2698,9 @@ MainWindow::MainWindow()
                                                          cyxwiz::PathText(cyxwiz::PathFromText(file).stem()));
         }
         return clip_graph_mel_ ? &*clip_graph_mel_ : nullptr;
-    });
+    };
+    asset_browser_->SetClipPreview(audio_player_.get(), graph_mel);
+    data_studio_panel_->SetSounds(audio_player_.get(), graph_mel);
 
     // Set up asset browser callback for "Open in Node Editor" (.cyxgraph files)
     asset_browser_->SetOnOpenInNodeEditor([this](const std::string& path) {
@@ -3512,8 +3531,11 @@ void MainWindow::UpdateLiveCompile() {
     // A Data Pipeline can also carry a trainable model. Use the editor's
     // extension-aware check and keep training colours off pipeline pins.
     const bool pipeline = node_editor_->GetExecutionMode() == gui::ExecutionMode::DuckDBPipeline;
-    const bool inspect = !pipeline || (studio_debugger_panel_ && studio_debugger_panel_->IsVisible() &&
-                                       node_editor_->IsGraphValid());
+    // There it runs only for an open panel that trains the graph, or a dialog that shows it compiled.
+    const bool wanted = (studio_debugger_panel_ && studio_debugger_panel_->IsVisible()) ||
+                        (hyperparam_search_panel_ && hyperparam_search_panel_->IsVisible()) ||
+                        (properties_ && properties_->DialogReadsLiveCompile());
+    const bool inspect = !pipeline || (wanted && node_editor_->IsGraphValid());
     if (studio_debugger_panel_) studio_debugger_panel_->SetLiveCompile(inspect ? live_compile_.get() : nullptr);
     if (!inspect) return;
     // Counting parameters builds the model once; not while training uses
@@ -3864,7 +3886,8 @@ std::string MainWindow::StartDataInputLoads(const std::vector<MLNode>& nodes, co
     std::string names;
     for (const int id : ids) {
         MLNode* node = node_editor_->GetNodeForConfiguration(id);
-        if (!node) continue;
+        // Compile says of the old form that the user applies it first.
+        if (!node || cyxwiz::audio_input_view::IsPairedSpeech(node->parameters)) continue;
         std::unique_ptr<DataInputDialog> dialog;
         const auto apply = [&] {
             dialog = std::make_unique<DataInputDialog>(node);
@@ -3879,6 +3902,7 @@ std::string MainWindow::StartDataInputLoads(const std::vector<MLNode>& nodes, co
     }
     if (data_input_loads_.empty()) return {};
     data_input_loads_project_ = cyxwiz::ProjectManager::Instance().GetProjectRoot();
+    data_input_loads_graph_ = node_editor_->GraphGeneration();
     data_input_loads_names_ = names;
     return names;
 }
@@ -4000,15 +4024,19 @@ void MainWindow::PollDataInputLoads() {
     const auto debugger_not_started = [&](const std::string& why) {
         if (debug_run && studio_debugger_panel_) studio_debugger_panel_->SetRunStatusMessage("Not started: " + why);
     };
-    if (!node_editor_ || cyxwiz::ProjectManager::Instance().GetProjectRoot() != data_input_loads_project_) {
-        spdlog::info("The project changed while its data loaded; not starting");
+    // Another graph can have nodes of the same ids: what was asked for is not on the canvas any more.
+    const bool other_project = cyxwiz::ProjectManager::Instance().GetProjectRoot() != data_input_loads_project_;
+    if (!node_editor_ || other_project || node_editor_->GraphGeneration() != data_input_loads_graph_) {
+        const std::string changed = std::string(other_project ? "the project changed" : "another graph was opened") +
+                                    " while its data loaded.";
+        spdlog::info("Not started: {}", changed);
         if (train) {
-            const std::string reason = "Not started: the project changed while its data loaded.";
+            const std::string reason = "Not started: " + changed;
             if (training_plot_panel_ && training_plot_panel_->IsPreparing())
                 training_plot_panel_->SetPreparationFailed(reason);
             EndTrainLaunch(reason);
         }
-        debugger_not_started("the project changed while its data loaded.");
+        debugger_not_started(changed);
         return;
     }
     const auto nodes = node_editor_->GetNodes();
@@ -4071,17 +4099,17 @@ void MainWindow::StartFoldsFromGraph(std::shared_ptr<cyxwiz::FoldsView> view, co
     const cyxwiz::CrossValidationGraph graph = FoldsGraphOf(node_editor_->GetNodes(), node_editor_->GetLinks());
     const FoldsLaunch launch{view, settings, results_table, graph};
     marked_launch_ = MarkedLaunch{view->IsLearningCurve() ? "Learning curve" : "Cross-validation",
-                                  MakeFoldsDispatch(launch), stop_view};
+                                  [this, launch](const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+                                      return MakeFoldsDispatch(launch.Of(nodes, links));
+                                  },
+                                  stop_view};
     // A graph that trains nothing and whose Data Split's rows come through a
     // model step: after the data loads, its folds run the data steps alone,
-    // with no compile gate (TOFIX272 272.3). They read the graph as it is
-    // after the loads: loading a Data Input can rename its dataset.
+    // with no compile gate (TOFIX272 272.3).
     if (cyxwiz::FittedModelStepOf(graph.nodes, graph.links))
         marked_launch_->without_training = [this, launch](const std::vector<MLNode>& nodes,
                                                           const std::vector<NodeLink>& links) {
-            FoldsLaunch loaded = launch;
-            loaded.graph.nodes = nodes;
-            loaded.graph.links = links;
+            const FoldsLaunch loaded = launch.Of(nodes, links);
             // The graph the run fits, for Train on all rows' "the graph changed".
             if (node_editor_) loaded.view->RunFingerprint(FoldsFingerprintOf(nodes, links));
             StartFoldsTask(loaded, [loaded](const cyxwiz::CrossValidationCallbacks& callbacks) {
@@ -4229,7 +4257,8 @@ std::string MainWindow::StartLearningRateRangeTest(const cyxwiz::LearningRateRan
             config.learning_rate_range.enabled = true;
             return engine(std::move(config), std::max(1, settings.steps), batch_size, {}, std::move(done));
         };
-    marked_launch_ = MarkedLaunch{"Learning rate range test", std::move(dispatch), [this](const std::string& why) {
+    const auto dispatch_for = [dispatch = std::move(dispatch)](const auto&, const auto&) { return dispatch; };
+    marked_launch_ = MarkedLaunch{"Learning rate range test", dispatch_for, [this](const std::string& why) {
                                       if (model_panel_) model_panel_->RangeLaunchEnded(why);
                                   }};
     StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
@@ -4293,7 +4322,7 @@ void MainWindow::ReleaseOtherGraphsFoldsTables() {
         const std::string dataset_name = config.dataset_name;
         const std::string label_column = config.dataset_roles.train.label_column;
         const auto dataset = cyxwiz::DataRegistry::Instance().GetArrowDataset(dataset_name);
-        // A paired speech set has no table: the runner refuses it by name.
+        // One whose Data Loader has pins of its own is refused by the runner.
         if (!dataset && !config.HasFields())
             throw std::runtime_error("Cross-validation reads the prepared table from memory, and '" + dataset_name +
                                      "' is kept on disk. Raise Data budget (MB) in Preferences > General, or use "
@@ -4529,7 +4558,8 @@ std::string MainWindow::StartTrainOnAllRows(std::shared_ptr<cyxwiz::FoldsView> v
                          pool.train_rows, pool.test_rows, epochs);
             return engine(std::move(config), epochs, batch_size, std::move(plot_panel), std::move(done));
         };
-    MarkedLaunch launch{"Train on all rows", std::move(dispatch), not_started};
+    const auto dispatch_for = [dispatch = std::move(dispatch)](const auto&, const auto&) { return dispatch; };
+    MarkedLaunch launch{"Train on all rows", dispatch_for, not_started};
     launch.all_rows = true;
     launch.all_rows_table = table;
     launch.launch_ended = [this, weak, table, epochs, rows, not_started, run_graph = OpenGraphIdentity()](
@@ -4648,9 +4678,78 @@ void MainWindow::StartTrialsFromGraph(SearchRunner runner, std::vector<MLNode> n
         not_started("Not started: " + why + ".");
         return;
     }
-    marked_launch_ = MarkedLaunch{what, MakeTrialsDispatch(nodes, links, begin, not_started), not_started,
-                                  runner != SearchRunner::Architecture};
+    marked_launch_ = MarkedLaunch{what,
+                                  [this, begin, not_started](const std::vector<MLNode>& loaded_nodes,
+                                                             const std::vector<NodeLink>& loaded_links) {
+                                      return MakeTrialsDispatch(loaded_nodes, loaded_links, begin, not_started);
+                                  },
+                                  not_started, runner != SearchRunner::Architecture};
     StartTrainingFromGraph(nodes, links);
+}
+
+::gui::DataLoaderRunHooks::BatchSizeSearch MainWindow::LargestBatchSearchFromGraph(int first) {
+    ::gui::DataLoaderRunHooks::BatchSizeSearch search;
+    if (const std::string why = LaunchBlocker(); !why.empty()) {
+        search.unavailable = why + ".";
+        return search;
+    }
+    // Written by the launch, read by the search once `ended`: the launch holds
+    // the device until then.
+    struct Launch {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::optional<cyxwiz::TrialSetup> setup;
+        std::string refused;
+        bool ended = false;
+    };
+    const auto launch = std::make_shared<Launch>();
+    const auto end = [launch](const std::string& why) {
+        {
+            const std::lock_guard lock(launch->mutex);
+            if (launch->refused.empty()) launch->refused = why;
+            launch->ended = true;
+        }
+        launch->changed.notify_all();
+    };
+    const auto take = [launch](cyxwiz::TrialSetup setup) {
+        const std::lock_guard lock(launch->mutex);
+        launch->setup = std::move(setup);
+    };
+    MarkedLaunch marked{"Largest batch search",
+                        [this, take, end](const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+                            return MakeTrialsDispatch(nodes, links, take, end);
+                        },
+                        end};
+    marked.launch_ended = [end](bool started, const std::string& why) {
+        end(started        ? std::string()
+            : why.empty() ? "The data has missing values, which training refuses. Press Train to see them and the fix."
+                          : why);
+    };
+    marked_launch_ = std::move(marked);
+    StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+    search.run = [launch, first](const std::function<bool()>& stopped, const std::function<void(int)>& trying) {
+        ::gui::DataLoaderRunHooks::BatchSizeSearch::Found found;
+        std::optional<cyxwiz::TrialSetup> setup;
+        bool ended = false;
+        {
+            std::unique_lock lock(launch->mutex);
+            while (!launch->ended && !stopped()) launch->changed.wait_for(lock, std::chrono::milliseconds(100));
+            ended = launch->ended;
+            setup = std::exchange(launch->setup, std::nullopt);
+            found.words = !ended ? "Stopped before a size was tried." : launch->refused;
+        }
+        // Its data is still being prepared, and Train waits for that.
+        if (!ended) ::gui::CancelGraphTrainingPreparation();
+        if (!ended || !setup) return found;
+        cyxwiz::LargestBatchHooks hooks;
+        hooks.cancelled = stopped;
+        hooks.on_try = [&trying](int batch_size, int) { trying(batch_size); };
+        const auto outcome = cyxwiz::FindLargestBatch(setup->recipe, std::move(setup->launched), first, hooks);
+        found.batch_size = outcome.batch_size;
+        found.words = cyxwiz::LargestBatchWords(outcome);
+        return found;
+    };
+    return search;
 }
 
 // The last step of a search's launch: what Train would train (the launched
@@ -5223,7 +5322,8 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
             };
         }
 
-        auto dispatch_training = marked ? marked->dispatch : MakeEngineGraphTrainingDispatch(registry, tm);
+        auto dispatch_training =
+            marked ? marked->dispatch_for(nodes, links) : MakeEngineGraphTrainingDispatch(registry, tm);
         const std::string source_dataset = config.dataset_name;  // the Data Input's own (its column roles)
         const std::weak_ptr<cyxwiz::TrainingPlotPanel> plot_panel =
             other_runner ? std::weak_ptr<cyxwiz::TrainingPlotPanel>()
@@ -6766,7 +6866,7 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
             // A data loader, split and supervised batch size do not describe this run.
             const auto* trainer = cyxwiz::NodeMetadataRegistry::Instance().GetMetadata(config.loss_type);
             compile_result_issues_.push_back({cyxwiz::IssueLevel::Info, -1, trainer ? trainer->name : "Language Training",
-                "Connections and settings verified. Use Local Debug to check the files and selected device."});
+                "Connections and settings verified. Use Local Debug to check the files and selected device.", {}});
             if (accepted) *accepted = std::move(config);
             return;
         }
@@ -6886,9 +6986,8 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
             } else if (const auto* image = reg.GetImageDatasetEntry(dataset)) {
                 facts.backing_label = "image folder, loaded lazily";
                 facts.rows = static_cast<long long>(image->num_images);
-            } else if (const auto audio = reg.CopyAudioDatasetEntry(dataset)) {
-                facts.backing_label = audio->paired ? "paired speech file, recordings loaded lazily"
-                                                    : "audio folder, loaded lazily";
+            } else if (reg.CopyAudioDatasetEntry(dataset)) {
+                facts.backing_label = "audio folder, loaded lazily";
             } else {
                 facts.backing_label = "loaded";
             }
@@ -6915,6 +7014,7 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         facts.validation_freq = static_cast<int>(config.validation_freq);
         facts.seed = static_cast<unsigned long long>(config.dataloader_seed);
         facts.grad_accum_steps = static_cast<int>(config.grad_accum_steps);
+        facts.loader = config.loader;
         facts.loss = cyxwiz::RunLossName(config);
         facts.optimizer = config.GetOptimizerName();
         facts.learning_rate = config.learning_rate;
@@ -7056,6 +7156,15 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     const auto& active_model_info = *snapshot.info;
     test_model_serial_ = active_model_info.serial;  // kept with the test's rows
     test_checkpoint_ = active_model_info.checkpoint_path;
+    cyxwiz::TestedWords tested;
+    if (active_model_info.origin == cyxwiz::ActiveModelOrigin::LoadedCheckpoint) {
+        tested.model = cyxwiz::training_dashboard::ActiveModelWords("loaded_checkpoint_for_testing",
+                                                                    active_model_info.checkpoint_metadata.epoch);
+    } else if (const auto& run = snapshot.metrics) {
+        tested.model = cyxwiz::training_dashboard::ActiveModelWords(
+            run->active_model_provenance,
+            run->restored_checkpoint_epoch > 0 ? run->restored_checkpoint_epoch : run->last_executed_epoch);
+    }
     if (active_model_info.origin ==
             cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
         !active_model_info.graph_fingerprint.empty()) {
@@ -7107,9 +7216,12 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     // As Train's preflight: supplied Test rows the pipeline run joined to the
     // training rows are its Test partition (TOFIX178 S0-g4), and a supplied
     // input without its own Label column reads the training label.
+    cyxwiz::NameSuppliedRoleLabels(nodes, config.dataset_roles);
     cyxwiz::ResolveSuppliedRoleInputs(config.dataset_roles);
+    const bool own_test = config.dataset_roles.test.IsSupplied() && !config.dataset_roles.test.joined_to_training;
+    tested.dataset = own_test ? config.dataset_roles.test.dataset_name : dataset_name;
     spdlog::info("StartTestingFromGraph: dataset '{}', test part: {}", dataset_name,
-                 config.dataset_roles.test.IsSupplied() && !config.dataset_roles.test.joined_to_training
+                 own_test
                      ? "the supplied Test dataset '" + config.dataset_roles.test.dataset_name + "'"
                      : std::string("the rows the run left out"));
 
@@ -7130,26 +7242,9 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     // trained with (kept with the model and its checkpoints), even when the
     // graph's Data Split changed since; otherwise the test could score rows
     // or images the model trained on.
-    if (active_model_info.evaluation_config && active_model_info.evaluation_config->dataset_name == dataset_name) {
-        const auto& trained = *active_model_info.evaluation_config;
-        if (trained.train_ratio != config.train_ratio || trained.val_ratio != config.val_ratio ||
-            trained.test_ratio != config.test_ratio || trained.stratified != config.stratified ||
-            trained.split_seed != config.split_seed ||
-            trained.dataset_roles.policy.shuffle != config.dataset_roles.policy.shuffle ||
-            trained.dataset_roles.policy.whole_classes != config.dataset_roles.policy.whole_classes ||
-            trained.image_excluded_files != config.image_excluded_files)
-            spdlog::warn("Run Test: the Data Split changed since the model trained; testing the test part of the "
-                         "split it trained with ({:.2f} / {:.2f} / {:.2f}, seed {})", trained.train_ratio, trained.val_ratio,
-                         trained.test_ratio, trained.split_seed);
-        config.train_ratio = trained.train_ratio;
-        config.val_ratio = trained.val_ratio;
-        config.test_ratio = trained.test_ratio;
-        config.stratified = trained.stratified;
-        config.split_seed = trained.split_seed;
-        config.dataset_roles.policy.shuffle = trained.dataset_roles.policy.shuffle;
-        config.dataset_roles.policy.whole_classes = trained.dataset_roles.policy.whole_classes;
-        config.image_excluded_files = trained.image_excluded_files;
-    }
+    if (active_model_info.evaluation_config && active_model_info.evaluation_config->dataset_name == dataset_name)
+        if (const std::string changed = cyxwiz::TakeTrainedSplit(*active_model_info.evaluation_config, config); !changed.empty())
+            spdlog::warn("Run Test: {}", changed);
     // The threshold / calibration kept with the model (Results > Test).
     config.decision = active_model_info.evaluation_config ? active_model_info.evaluation_config->decision
                                                           : cyxwiz::ModelDecision{};
@@ -7168,7 +7263,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     // tested with its run (owner Q16, Q17): its classes and class weights,
     // and only on the graph it trained with. A checkpoint of format 1.0 keeps
     // no run: its label policy is rebuilt from the training data's Train rows.
-    std::optional<cyxwiz::TrainedRun> trained_run;
+    std::optional<cyxwiz::TrainedRun> trained_run = cyxwiz::TrainedRunOf(active_model_info);
     if (active_model_info.origin == cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
         active_model_info.trained_role_transform) {
         const std::string changed = cyxwiz::RoleTransformChange(
@@ -7180,11 +7275,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
             return;
         }
     }
-    const bool loaded_with_run = active_model_info.origin == cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
-                                 active_model_info.label_policy != nullptr;
-    if ((active_model_info.origin == cyxwiz::ActiveModelOrigin::TrainedInSession || loaded_with_run) &&
-        active_model_info.evaluation_config) {
-        trained_run = cyxwiz::TrainedRun{*active_model_info.evaluation_config, active_model_info.label_policy};
+    if (trained_run) {
         if (const std::string changed = cyxwiz::TrainedGraphChange(trained_run->config, config); !changed.empty()) {
             ShowOperationError("Cannot run test", "The graph changed since training (" + changed +
                                                       "). Train again, or load the matching checkpoint.");
@@ -7207,12 +7298,33 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
                                                   : recipe.error);
         return;
     }
+    // Results > Test > Errors reads rows of the test again, a page at a time.
+    tested_rows_ = std::make_shared<cyxwiz::TestedRows>(
+        config, trained_run, test_batch_size, active_model_info.serial, active_model_info.model_device,
+        cyxwiz::TestedRows::Sources{
+            [](const cyxwiz::TrainingConfiguration& tested) {
+                return ::gui::GraphTrainingRecipe(cyxwiz::DataRegistry::Instance(), tested);
+            },
+            [] {
+                const auto now = cyxwiz::TrainingManager::Instance().GetActiveModelSnapshot();
+                return cyxwiz::TestedRows::ModelInUse{now.model, now.info->serial};
+            },
+            [] {
+                return cyxwiz::ActiveModelBusy(cyxwiz::TrainingManager::Instance().IsTrainingActive(),
+                                               cyxwiz::TestManager::Instance().IsTestingActive());
+            },
+            [] {
+                return cyxwiz::ActiveModelUse::TryClaim("Results > Test > Errors",
+                                                        cyxwiz::TrainingManager::Instance().IsTrainingActive(),
+                                                        cyxwiz::TestManager::Instance().IsTestingActive(), nullptr);
+            }});
     // Set here, where the test starts: a test refused on the way never
     // leaves a quick test's limit for the next full one.
     cyxwiz::TestManager::Instance().SetNextRunBatchLimit(batch_limit);
     const bool started = cyxwiz::TestManager::Instance().StartTesting(
-        std::move(config), recipe.make_test, test_batch_size, model, nullptr, active_model_info.model_device,
-        std::move(trained_run));
+        std::move(config), cyxwiz::TestedRows::Noting(tested_rows_, recipe.make_test), test_batch_size, model, nullptr,
+        active_model_info.model_device,
+        std::move(trained_run), std::move(tested));
 
     if (started) {
         spdlog::info("StartTestingFromGraph: testing started successfully");
@@ -7424,6 +7536,7 @@ void MainWindow::OnProjectClosed(const std::string& project_root) {
     if (node_editor_) node_editor_->CancelOwnedBackgroundWork();
 
     if (console_) console_->CloseProject(project_root);
+    if (data_studio_panel_) data_studio_panel_->StopSounds();
 
     // Note: Settings should be saved before CloseProject() is called
     // (the toolbar handles this in its Close Project menu action)
@@ -7786,7 +7899,7 @@ void MainWindow::LoadCheckpointForTesting() {
                 !load_result->metadata.val_loss_history.empty() ||
                 !load_result->metadata.val_accuracy_history.empty() ||
                 load_result->metadata.val_loss != 0.0f ||
-                load_result->metadata.val_accuracy != 0.0f;
+                load_result->metadata.val_accuracy > 0.0f;
             if (auto panel = dashboard.lock()) {
                 panel->SetActiveCheckpointLoaded(
                     load_result->resolved_checkpoint_path,

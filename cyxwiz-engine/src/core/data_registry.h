@@ -243,7 +243,9 @@ public:
 
     // Apache Arrow columnar data support (Data Studio foundation)
     std::shared_ptr<class ArrowDataset> LoadArrowTable(const std::string& path, const std::string& name = "");
-    std::shared_ptr<class ArrowDataset> RegisterArrowTable(std::shared_ptr<arrow::Table> table, const std::string& name);
+    // `source_path`: the file the rows were read from, empty for a table made here.
+    std::shared_ptr<class ArrowDataset> RegisterArrowTable(std::shared_ptr<arrow::Table> table, const std::string& name,
+                                                           const std::string& source_path = "");
     // Puts an in-memory table's rows in ascending order of `column` (missing
     // values last), keeping its name and source file: a time series in time
     // order. False with `error` when the table is not in memory or lacks it.
@@ -398,9 +400,10 @@ public:
     // live compile): the pointer above can change or go while it is read.
     std::optional<ImageDatasetEntry> CopyImageDatasetEntry(const std::string& name) const;
     void UnregisterImageDataset(const std::string& name);
-    // The image dataset's index table (one row per image, TOFIX178 1.3e),
-    // built by BuildImageIndexInBackground and dropped with the images.
-    static std::string ImageIndexName(const std::string& image_dataset) { return image_dataset + "_index"; }
+    // The index table of an image or audio dataset (one row per file,
+    // TOFIX178 1.3e), built by BuildImageIndexInBackground or
+    // BuildSoundIndexInBackground and dropped with the dataset.
+    static std::string ImageIndexName(const std::string& dataset) { return dataset + "_index"; }
 
     // --- Audio dataset registry (Phase 2) ---
     // Same lightweight-metadata pattern as images: only the loading
@@ -427,23 +430,6 @@ public:
         // cannot be used (TOFIX251 251.11).
         std::string group_col;
 
-        // Paired speech (TOFIX251 251.11): csv_path is a CSV / TSV / pipe
-        // file of recordings with their transcripts (filename_col: the audio
-        // column), folder_path its folder, which the rows' paths are relative
-        // to. Read whole (clip_mode Whole); no classes. Empty column names
-        // are found by name (text / transcript ..., speaker / speaker_id /
-        // voice); a text column is required.
-        bool paired = false;
-        std::string text_col;
-        std::string speaker_col;
-        std::string durations_col;           // read in mode Column
-        AudioDurationsMode durations_mode = AudioDurationsMode::Align;
-        AudioDurationsCount durations_count;  // what the column's numbers count (mode Column)
-        bool lowercase = true;               // the transcripts' case is lowered at the fit
-        char delimiter = '\0';               // '\0': the header line's most common of , ; tab |
-        bool has_header = true;              // false: columns are "column 1", "column 2", ...
-        char quote = '"';                    // '\0': quotes are ordinary text
-
         int target_sr = 16000;           // resample to this rate (mono)
         float max_duration = 5.0f;       // seconds: the length cap of Head, Centre and Random
         AudioClipMode clip_mode = AudioClipMode::Head;  // audio_clip_policy.h
@@ -457,7 +443,7 @@ public:
         std::vector<std::string> class_names;
 
         // Loaded with no labels: one class, 'audio', that says nothing.
-        bool Unlabeled() const { return !paired && !labeled_subdirs && csv_path.empty(); }
+        bool Unlabeled() const { return !labeled_subdirs && csv_path.empty(); }
     };
     void RegisterAudioDataset(const std::string& name, const AudioDatasetEntry& entry);
     bool IsAudioDataset(const std::string& name) const;
@@ -525,7 +511,8 @@ public:
                                        const CsvProgressCallback& progress_callback = {},
                                        std::string* load_status = nullptr,
                                        const std::string& cache_directory = {},
-                                       char quote_char = '"');
+                                       char quote_char = '"',
+                                       const std::vector<std::string>& as_written = {});  // TabularConvertOptions
 
     /**
      * Parquet loader with the same dispatch as LoadTabularCSV (TOFIX154): a
@@ -595,7 +582,9 @@ public:
                                                         char decimal_point = '.',
                                                         bool use_threads = true,
                                                         const CsvProgressCallback& progress_callback = {},
-                                                        char quote_char = '"');
+                                                        char quote_char = '"',
+                                                        const std::vector<std::string>& as_written = {},
+                                                        std::string* problem = nullptr);  // CsvProblemText, on failure
     std::shared_ptr<class ArrowDataset> LoadParquetToArrow(const std::string& path, const std::string& name);
     std::shared_ptr<class ArrowDataset> LoadJSONToArrow(const std::string& path, const std::string& name, bool json_lines = false);
     std::shared_ptr<class ArrowDataset> LoadMLDatasetToArrow(const std::string& ml_type, const std::string& name);

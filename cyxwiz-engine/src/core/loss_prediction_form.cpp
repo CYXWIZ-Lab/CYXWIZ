@@ -213,6 +213,7 @@ std::string LossDisplayName(gui::NodeType loss_type) {
         case gui::NodeType::ContrastiveLoss: return "Contrastive Loss";
         case gui::NodeType::CosineEmbeddingLoss: return "Cosine Embedding Loss";
         case gui::NodeType::AngularMarginLoss: return "Angular Margin Loss";
+        case gui::NodeType::MatchingPairsLoss: return "Matching Pairs Loss";
         default: return "The loss";
     }
 }

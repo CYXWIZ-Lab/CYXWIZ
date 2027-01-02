@@ -19,11 +19,18 @@ inline std::string DeclaredColumn(const gui::MLNode& node, const char* key) {
     return it == node.parameters.end() ? std::string{} : TrimColumnName(it->second);
 }
 
+// A column chosen on a Data Input is named as its data names it: the header
+// "x, y" of a CSV gives a column " y".
+inline std::string ChosenColumn(const gui::MLNode& input, const char* key) {
+    const auto it = input.parameters.find(key);
+    return it == input.parameters.end() || TrimColumnName(it->second).empty() ? std::string{} : it->second;
+}
+
 inline std::string DataInputLabelColumn(const gui::MLNode& input) {
-    auto label = DeclaredColumn(input, "label_column");
+    auto label = ChosenColumn(input, "label_column");
     const auto category = input.parameters.find("file_category");
     if (label.empty() && category != input.parameters.end() && category->second == "text")
-        label = DeclaredColumn(input, "text_label_column");
+        label = ChosenColumn(input, "text_label_column");
     return label;
 }
 

@@ -208,6 +208,9 @@ as `LinearModule` refuse `add_parameter`. You may instead override
 yourself; the helpers above do it for you. If you do, and `get_parameters`
 returns state with no gradient, also override `get_state_names` to name it.
 
+Override `get_no_decay_names` to return the names of parameters that weight
+decay and an L1 or L2 penalty must leave alone, such as a learned scale.
+
 State, as BatchNorm keeps its running mean, is updated in `forward`, not by
 the optimizer, and used in evaluation:
 

@@ -6,6 +6,7 @@
 
 #include "arrayfire_matmul.h"
 #include "audio_dsp_internal.h"
+#include "counter_hash.h"
 #include "device_random.h"
 
 #include <arrayfire.h>
@@ -528,25 +529,10 @@ af::array Mfcc(const af::array& waveforms, const AudioFeatureSpec& spec) {
 
 namespace {
 
-constexpr uint64_t kHashAdd = 0x9E3779B97F4A7C15ull;
-constexpr uint64_t kHashMulA = 0xBF58476D1CE4E5B9ull;
-constexpr uint64_t kHashMulB = 0x94D049BB133111EBull;
-
-// CounterHash on u64 arrays. Every constant is an explicit u64 array, so no
-// operand becomes a narrower type; u64 multiplication wraps on every backend.
-af::array HashArray(af::array z) {
-    const af::dim4 dims = z.dims();
-    const auto c = [&dims](uint64_t v) { return af::constant(static_cast<unsigned long long>(v), dims, u64); };
-    z = z + c(kHashAdd);
-    z = (z ^ (z >> c(30))) * c(kHashMulA);
-    z = (z ^ (z >> c(27))) * c(kHashMulB);
-    return z ^ (z >> c(31));
-}
-
 // CounterUniform on u64 arrays: float32, bit for bit the host's.
 af::array UniformArray(const af::array& keys, const af::array& indices) {
     const af::dim4 dims = keys.dims();
-    const af::array h = HashArray(keys ^ HashArray(indices));
+    const af::array h = CounterHashArray(keys ^ CounterHashArray(indices));
     const af::array odd = (h >> af::constant(41ull, dims, u64)) * af::constant(2ull, dims, u64) +
                           af::constant(1ull, dims, u64);  // below 2^24: exact in float32
     return odd.as(f32) * static_cast<float>(1.0 / 16777216.0);
@@ -576,9 +562,9 @@ af::array OwnEnergy(const af::array& clips, const af::array& length_row) {
 }  // namespace
 
 uint64_t CounterHash(uint64_t z) {
-    z += kHashAdd;
-    z = (z ^ (z >> 30)) * kHashMulA;
-    z = (z ^ (z >> 27)) * kHashMulB;
+    z += kCounterHashAdd;
+    z = (z ^ (z >> 30)) * kCounterHashMulA;
+    z = (z ^ (z >> 27)) * kCounterHashMulB;
     return z ^ (z >> 31);
 }
 

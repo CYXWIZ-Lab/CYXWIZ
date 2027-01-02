@@ -17,7 +17,7 @@ related:
 
 Takes the silence out of the recordings.
 
-Finds the frames of each recording in which something stands out from its own background, and leaves the rest out before a clip is cut from it: of recordings with long silent beginnings, Clip length then takes the sound and not the silence. It compares the power in 40 mel bands with the quietest tenth of the recording, so neither the recording's level nor a steady noise matters. It does not tell speech from other sounds: a door or music counts as sound, and a noise that swings by 8 dB or more does too. A sound that goes on through the whole recording is its background. A recording with nothing above its background is kept whole, and the Console says how many there were. Done once for every recording, Train, Validation and Test alike, on the training device, into the project's prepared audio set. Put it straight after the Data Loader, before an Audio Augmentation and the feature node. A paired speech set whose durations come from a column refuses it: they count the whole recordings.
+Finds the frames of each recording in which something stands out from its own background, and leaves the rest out before a clip is cut from it: of recordings with long silent beginnings, Clip length then takes the sound and not the silence. It compares the power in 40 mel bands with the quietest tenth of the recording, so neither the recording's level nor a steady noise matters. It does not tell speech from other sounds: a door or music counts as sound, and a noise that swings by 8 dB or more does too. A sound that goes on through the whole recording is its background. A recording with nothing above its background is kept whole, and the Console says how many there were. Done once for every recording, Train, Validation and Test alike, on the training device, into the project's prepared audio set. Put it straight after the Data Loader, before an Audio Augmentation and the feature node. A Number list counted in the recordings refuses it: it counts the whole recordings.
 
 | | |
 | --- | --- |
@@ -86,3 +86,4 @@ Data Loader -> Voice Activity -> Mel Spectrogram -> Normalize (Per bin) -> LSTM
 Committed graphs in the Engine repository that use this node:
 
 - `examples/cyxgraph/audio/test_13_voice_activity.cyxgraph`: Audio: Voice Activity, the recordings without their silence
+- `examples/cyxgraph/audio/test_15_sound_recipe.cyxgraph`: Audio: a recipe for recordings, filtered, evened out and trimmed

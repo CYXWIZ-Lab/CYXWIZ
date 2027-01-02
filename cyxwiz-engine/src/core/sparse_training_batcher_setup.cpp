@@ -2,6 +2,7 @@
 
 #include "classification_decision.h"
 #include "sparse_feature_dataset.h"
+#include "split_row_order.h"
 
 #include <arrow/type.h>
 #include <spdlog/spdlog.h>
@@ -50,8 +51,7 @@ std::shared_ptr<const LabelPolicy> SparseLabelPolicy(const TrainingConfiguration
     std::vector<int8_t> parts(static_cast<size_t>(dataset.GetNumRows()), -1);
     const auto mark = [&parts](const SparseFeatureDatasetBatcher* batcher, int8_t part) {
         if (!batcher) return;
-        for (const int64_t row : batcher->PartRows())
-            if (row >= 0 && static_cast<size_t>(row) < parts.size()) parts[static_cast<size_t>(row)] = part;
+        for (const size_t row : batcher->PartRows()) parts[row] = part;
     };
     mark(set.sparse_train.get(), 0);
     mark(set.sparse_val.get(), 1);
@@ -89,6 +89,7 @@ std::unique_ptr<SparseFeatureDatasetBatcher> MakeExternalSparseRole(
     }
     batcher->SetRoleTransform(
         SuppliedRoleTransform(config, train_transform, role, phase == BatcherPhase::Test ? "Test" : "Validation"));
+    batcher->SetLoader(HeldOutOrder(TableLoaderOrder(config, batch_size)));
     return batcher;
 }
 
@@ -135,6 +136,12 @@ TrainingBatcherSet BuildSparseTrainingBatchers(
             "BuildSparseTrainingBatchers batch_size must be positive");
     }
     ValidateSparseTrainingContract(config, *dataset);
+    // The step that made the numbers left the table's other columns out: the
+    // rows are kept together by the marks made before it, or not at all.
+    if (const std::string& group = config.dataset_roles.policy.group_column; !group.empty() && dataset->GetPartition().empty())
+        throw std::runtime_error("the rows of one '" + group + "' cannot be kept together in the split: the rows were not marked before the steps that "
+                                 "made the sparse numbers, which is done for a table in memory. Raise the data budget so that the table is kept in "
+                                 "memory, or keep no column together");
 
     TrainingBatcherSet result;
     // The shared split rule over the run's three shares, with or without a
@@ -142,36 +149,31 @@ TrainingBatcherSet BuildSparseTrainingBatchers(
     // the split's own Shuffle, not by the Data Loader's (`shuffle` below,
     // the batch order). It once applied only with a Data Split and batch
     // shuffling on; otherwise the rows were cut in file order.
-    const auto make = [&](bool shuffle, bool is_training,
-                          BatcherPhase phase,
-                          bool balance) {
+    const auto make = [&](BatcherPhase phase) {
         return std::make_unique<SparseFeatureDatasetBatcher>(
-            dataset, static_cast<size_t>(batch_size), shuffle,
-            config.train_ratio, is_training, phase, config.val_ratio,
-            static_cast<uint32_t>(config.dataloader_seed),
-            balance, config.balance_mode, config.balance_target,
-            static_cast<uint32_t>(std::max(0, config.balance_seed)),
+            dataset, static_cast<size_t>(batch_size), false,
+            config.train_ratio, phase == BatcherPhase::Train, phase, config.val_ratio,
+            static_cast<uint32_t>(config.dataloader_seed), false, "none", "max", 42,
             MaterializationMemoryContext{}, config.stratified, false, true,
             SparseSplitRule{true, config.dataset_roles.policy.shuffle,
                             static_cast<uint32_t>(std::max(0, config.split_seed)),
                             config.test_ratio, UsesValueTargets(config)});
     };
-    const bool continuous_target = UsesValueTargets(config);
-    result.sparse_train = make(
-        config.shuffle, true, BatcherPhase::Train,
-        config.balance_classes && !continuous_target);
-    result.sparse_val = make(false, false, BatcherPhase::Val, false);
-    result.sparse_test = make(false, false, BatcherPhase::Test, false);
+    result.sparse_train = make(BatcherPhase::Train);
+    result.sparse_val = make(BatcherPhase::Val);
+    result.sparse_test = make(BatcherPhase::Test);
 
-    if (config.drop_last) {
-        result.sparse_train->SetDropLast(true);
-    }
     // The run's label policy from the Train part, before any batch is read,
-    // and the run's role transform on every part.
+    // and the run's role transform on every part. Then the rows of the part's
+    // batches, as the Data Loader says.
     result.label_policy = SparseLabelPolicy(config, *dataset, result);
     const RoleTransform transform = BuildRoleTransform(config, result.label_policy);
     for (auto* batcher : {result.sparse_train.get(), result.sparse_val.get(), result.sparse_test.get()})
         batcher->SetRoleTransform(transform);
+    const RowOrderSettings order = TableLoaderOrder(config, batch_size);
+    result.sparse_train->SetLoader(order);
+    result.sparse_val->SetLoader(HeldOutOrder(order));
+    result.sparse_test->SetLoader(HeldOutOrder(order));
 
     result.num_train_samples = result.sparse_train->GetNumSamples();
     result.num_val_samples = result.sparse_val->GetNumSamples();

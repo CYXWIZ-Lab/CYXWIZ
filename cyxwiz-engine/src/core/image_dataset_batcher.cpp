@@ -3,18 +3,10 @@
 #include "sample_transform_history.h"
 #include <cyxwiz/training_trace.h>
 #include <sstream>
-#include "batch_uploads.h"
-#include "device_data_budget.h"
 #include "image_channel_stats.h"
-#include "normalize_divisor.h"
-#include "cyxwiz/portable_random.h"
 #include <arrayfire.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
-#include <cmath>
-#include <cstring>
-#include <limits>
-#include <numeric>
 #include <stdexcept>
 #include <filesystem>
 #include <string>
@@ -43,29 +35,20 @@ std::vector<size_t> UsableImages(const PreparedImageSet& images, const std::vect
 
 }  // namespace
 
-// uint8, one column of H * W * 3 bytes per image (the file's order, no transpose).
-struct ImageDatasetBatcher::Resident {
-    af::array images;
-};
-
-ImageDatasetBatcher::~ImageDatasetBatcher() = default;
-
 ImageDatasetBatcher::ImageDatasetBatcher(
     std::shared_ptr<const PreparedImageSet> images,
     int batch_size,
     const SampleSplitSettings& split,
     bool shuffle,
     uint32_t shuffle_seed)
-    : images_(std::move(images)), split_(split), batch_size_(batch_size),
-      shuffle_(shuffle), augmentation_rng_(shuffle_seed ^ 0x9E3779B9u), rng_(shuffle_seed)
+    : images_(std::move(images)), split_(split), order_(kUploader, batch_size, shuffle, shuffle_seed),
+      rows_(images_, kUploader), changes_rng_(shuffle_seed ^ 0x9E3779B9u)
 {
-    if (batch_size_ <= 0) throw std::invalid_argument("ImageDatasetBatcher: batch size must be positive");
+    if (batch_size <= 0) throw std::invalid_argument("ImageDatasetBatcher: batch size must be positive");
     if (!images_ || images_->Count() == 0) {
         spdlog::error("ImageDatasetBatcher: no prepared images");
         return;
     }
-    decoded_shape_ = {images_->Height(), images_->Width(), images_->Channels()};
-    sample_shape_ = decoded_shape_;
     if (!images_->Unreadable().empty())
         spdlog::warn("ImageDatasetBatcher: {} of {} images cannot be read and are left out (first: {})",
                      images_->Unreadable().size(), images_->Count(), images_->Unreadable().front());
@@ -74,8 +57,8 @@ ImageDatasetBatcher::ImageDatasetBatcher(
     Split(UsableImages(*images_, images_->Unreadable()));
     Reset();
     spdlog::info("ImageDatasetBatcher: {} train / {} validation / {} test images at {}x{}, {} classes, "
-                 "batch_size={}", train_indices_.size(), val_indices_.size(), test_indices_.size(), images_->Width(),
-                 images_->Height(), images_->ClassNames().size(), batch_size_);
+                 "batch_size={}", SamplesIn(BatcherPhase::Train), SamplesIn(BatcherPhase::Val), SamplesIn(BatcherPhase::Test),
+                 images_->Width(), images_->Height(), images_->ClassNames().size(), batch_size);
 }
 
 void ImageDatasetBatcher::Split(const std::vector<size_t>& usable) {
@@ -96,9 +79,15 @@ void ImageDatasetBatcher::Split(const std::vector<size_t>& usable) {
     const size_t dropped = decode_failures_.size();
     if (dropped > 0)
         spdlog::warn("ImageDatasetBatcher: {} image(s) the index read cannot be decoded; left out of their part", dropped);
-    train_indices_ = std::move(parts.train);
-    val_indices_ = std::move(parts.val);
-    test_indices_ = std::move(parts.test);
+    order_.SetParts(std::move(parts));
+}
+
+void ImageDatasetBatcher::SetLoader(const RowOrderSettings& settings) {
+    if (!images_) return;
+    // Images of one size: as many rows as ever, whatever length was asked for.
+    RowOrderSettings by_rows = settings;
+    by_rows.loader.batch_by = LoaderSettings::CountBy::Rows;
+    order_.SetLoader(by_rows, {images_->Labels(), {}, {}});
 }
 
 const std::vector<std::string>& ImageDatasetBatcher::Files() const {
@@ -113,10 +102,6 @@ std::function<std::string(int64_t)> ImageDatasetBatcher::RowFileLookup() const {
     };
 }
 
-const std::vector<size_t>& ImageDatasetBatcher::Part(BatcherPhase phase) const {
-    return phase == BatcherPhase::Val ? val_indices_ : phase == BatcherPhase::Test ? test_indices_ : train_indices_;
-}
-
 void ImageDatasetBatcher::ExcludeFiles(const std::vector<std::string>& files) {
     // An empty index exclusion list still matters when decoding found
     // unreadable files. Assign those rows first, then drop them in Split().
@@ -125,85 +110,10 @@ void ImageDatasetBatcher::ExcludeFiles(const std::vector<std::string>& files) {
     const size_t left_out = images_->Count() - kept.size();
     Split(kept);
     Reset();
-    spdlog::info("ImageDatasetBatcher: {} of {} images left out before the split (a Quality node's, or unreadable in "
+    spdlog::info("ImageDatasetBatcher: {} of {} images left out before the split (a Quality node's or a Row Filter's, or unreadable in "
                  "the image index); split: {} train / {} "
-                 "validation / {} test", left_out, images_->Count(), train_indices_.size(), val_indices_.size(),
-                 test_indices_.size());
-}
-
-Tensor ImageDatasetBatcher::GatherRows(const size_t* indices, size_t n) {
-    const size_t row_bytes = images_->RowBytes();
-    constexpr auto max_pixels = (std::min)(static_cast<size_t>((std::numeric_limits<dim_t>::max)()),
-                                           (std::numeric_limits<size_t>::max)() / sizeof(float));
-    if (n == 0 || row_bytes == 0 || n > max_pixels / row_bytes)
-        throw std::overflow_error("ImageDatasetBatcher: invalid or oversized Float32 pixel batch");
-    if (!resident_tried_) {
-        resident_tried_ = true;
-        // ArrayFire's CPU backend reads the mapped file directly; a GPU keeps
-        // the whole set when it fits the device budget.
-        if (images_->Count() > (std::numeric_limits<uint64_t>::max)() / row_bytes)
-            throw std::overflow_error("ImageDatasetBatcher: prepared image byte count overflow");
-        const uint64_t bytes = static_cast<uint64_t>(images_->Count()) * row_bytes;
-        const uint64_t budget = ResidentDataBudgetBytes();
-        if (af::getActiveBackend() != AF_BACKEND_CPU && bytes <= budget &&
-            bytes <= static_cast<uint64_t>((std::numeric_limits<dim_t>::max)()) &&
-            images_->Count() <= static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
-            try {
-                auto resident = std::make_unique<Resident>();
-                resident->images = af::array(static_cast<dim_t>(row_bytes),
-                                             static_cast<dim_t>(images_->Count()), images_->Row(0));
-                resident->images.eval();
-                RecordBatchUpload(kUploader, "images", BatchUploadReason::Resident, {images_->Count(), row_bytes},
-                                  DataType::UInt8);
-                resident_ = std::move(resident);
-                resident_on_ = true;
-                spdlog::info("ImageDatasetBatcher: {} images ({:.1f} MB) on the device for the run",
-                             images_->Count(), bytes / 1048576.0);
-            } catch (const std::exception& e) {
-                resident_.reset();
-                spdlog::warn("ImageDatasetBatcher: the images could not stay on the device ({}); each batch is "
-                             "copied and uploaded", e.what());
-            }
-        } else if (af::getActiveBackend() != AF_BACKEND_CPU) {
-            spdlog::info("ImageDatasetBatcher: {} images ({:.1f} MB) are over the device budget ({:.1f} MB); each "
-                         "batch is copied and uploaded", images_->Count(), bytes / 1048576.0, budget / 1048576.0);
-        }
-    }
-
-    // In-order runs (including previews at a nonzero offset) are already
-    // contiguous in both the mapping and the resident column-major array.
-    bool contiguous = true;
-    for (size_t i = 1; i < n; ++i) {
-        if (indices[i] != indices[i - 1] + 1) {
-            contiguous = false;
-            break;
-        }
-    }
-    af::array rows;
-    if (resident_on_) {
-        if (contiguous) {
-            rows = resident_->images(af::span, af::seq(static_cast<int>(indices[0]),
-                                                      static_cast<int>(indices[n - 1])));
-        } else {
-            std::vector<int32_t> ids(n);
-            for (size_t i = 0; i < n; ++i) ids[i] = static_cast<int32_t>(indices[i]);
-            RecordBatchUpload(kUploader, "row positions", BatchUploadReason::Index, {n}, DataType::Int32);
-            rows = af::lookup(resident_->images, af::array(static_cast<dim_t>(n), ids.data()), 1);
-        }
-    } else {
-        const uint8_t* pixels = images_->Row(indices[0]);
-        std::unique_ptr<uint8_t[]> gathered;
-        if (!contiguous) {
-            gathered = std::make_unique_for_overwrite<uint8_t[]>(n * row_bytes);
-            for (size_t i = 0; i < n; ++i)
-                std::memcpy(gathered.get() + i * row_bytes, images_->Row(indices[i]), row_bytes);
-            pixels = gathered.get();
-        }
-        rows = af::array(static_cast<dim_t>(row_bytes), static_cast<dim_t>(n), pixels);
-        RecordBatchUpload(kUploader, "images", BatchUploadReason::Batch, {n, row_bytes}, DataType::UInt8);
-    }
-    // One column per image is the row-major [n, H * W * 3] order.
-    return Tensor::FromRowMajorFlatArray(af::flat(rows.as(f32) / 255.0f), {n, row_bytes});
+                 "validation / {} test", left_out, images_->Count(), SamplesIn(BatcherPhase::Train),
+                 SamplesIn(BatcherPhase::Val), SamplesIn(BatcherPhase::Test));
 }
 
 namespace {
@@ -214,7 +124,7 @@ class TraceImages final : public ImageTrace {
     const image::ImageAugmentation& plan_;
     ImageTrace* previous_;
     size_t total_;
-    const size_t* rows_;
+    const uint32_t* rows_;
     bool training_;
     bool failed_ = false;
 
@@ -240,7 +150,7 @@ class TraceImages final : public ImageTrace {
     void Fail() noexcept { failed_=true; receipt_.steps.clear(); receipt_.origin={}; }
 public:
     TraceImages(backward_history::BatchReceipt& receipt, const image::ImageAugmentation& plan,
-                const size_t* rows, size_t total, image::ImageShape shape, bool training, std::optional<uint32_t> seed) noexcept
+                const uint32_t* rows, size_t total, image::ImageShape shape, bool training, std::optional<uint32_t> seed) noexcept
         : receipt_(receipt), plan_(plan), previous_(ExchangeImageTrace(this)), total_(total), rows_(rows), training_(training) {
         try {
             receipt_.rows.assign(rows,rows+total);
@@ -311,22 +221,21 @@ public:
 } // namespace
 
 Batch ImageDatasetBatcher::GetNextBatch() {
-    if (!images_ || IsEpochComplete()) return {};
-    const size_t actual_size = std::min(static_cast<size_t>(batch_size_), epoch_order_.size() - current_idx_);
-    if (actual_size == 0) return {};
+    if (!images_) return {};
+    const std::span<const uint32_t> rows = order_.BatchRows();
+    if (rows.empty()) return {};
+    const bool train = order_.Phase() == BatcherPhase::Train;
     std::shared_ptr<backward_history::BatchReceipt> receipt;
     std::optional<TraceImages> trace;
-    if (TakeTrace(actual_size)) {
+    if (TakeTrace(rows.size())) {
         receipt=std::make_shared<backward_history::BatchReceipt>();
-        receipt->origin={backward_history::ReaderKind::Image,current_idx_};
-        trace.emplace(*receipt,augmentation_,epoch_order_.data()+current_idx_,actual_size,decoded_shape_,
-                      current_phase_==BatcherPhase::Train,augmentation_seed_);
+        receipt->origin={backward_history::ReaderKind::Image,order_.Place()};
+        trace.emplace(*receipt,rows_.Plan(),rows.data(),rows.size(),rows_.Decoded(),train,changes_seed_);
     }
-    Batch batch = AssembleBatch(epoch_order_.data() + current_idx_, actual_size,
-                                current_phase_ == BatcherPhase::Train);
-    if (trace) trace->Finish(sample_shape_);
+    Batch batch = AssembleBatch(rows, train);
+    if (trace) trace->Finish(rows_.Shape());
     batch.trace=std::move(receipt);
-    current_idx_ += actual_size;
+    order_.Advance();
     batch.last = IsEpochComplete();
     return batch;
 }
@@ -342,7 +251,7 @@ std::optional<Batch> ImageDatasetBatcher::GetSourceSamples(const std::vector<siz
             throw std::out_of_range("image " + std::to_string(index) + " is outside the " +
                                     std::to_string(images_->Count()) + " images");
     }
-    return AssembleBatch(indices.data(), indices.size(), /*train=*/false);
+    return AssembleBatch(std::vector<uint32_t>(indices.begin(), indices.end()), /*train=*/false);
 }
 
 std::vector<int> ImageDatasetBatcher::ClassesOf(BatcherPhase phase) const {
@@ -357,13 +266,13 @@ std::vector<int> ImageDatasetBatcher::ClassesOf(BatcherPhase phase) const {
 std::optional<TrainChannelMoments> ImageDatasetBatcher::MeasureTrainChannels() const {
     // The prepared pixels are what Normalize receives only when no image
     // step runs on each batch; otherwise it measures the batches themselves.
-    if (!images_ || !augmentation_.ops.empty()) return std::nullopt;
-    const ImageChannelStats stats = MeasureImageChannelStats(*images_, train_indices_);
+    if (!images_ || !rows_.Plan().ops.empty()) return std::nullopt;
+    const ImageChannelStats stats = MeasureImageChannelStats(*images_, Part(BatcherPhase::Train));
     TrainChannelMoments moments;
     moments.mean = stats.mean;
     moments.std_dev = stats.std_dev;
     moments.items = stats.images;
-    moments.total = train_indices_.size() + val_indices_.size() + test_indices_.size();
+    moments.total = SamplesIn(BatcherPhase::Train) + SamplesIn(BatcherPhase::Val) + SamplesIn(BatcherPhase::Test);
     return moments;
 }
 
@@ -382,7 +291,8 @@ std::string ImageDatasetBatcher::SourceSampleName(size_t index) const {
 
 // The images with these numbers as one batch: labels, the transforms (random
 // ones on train batches only), the batch mix and Normalize on the device.
-Batch ImageDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_size, bool train) {
+Batch ImageDatasetBatcher::AssembleBatch(std::span<const uint32_t> indices, bool train) {
+    const size_t actual_size = indices.size();
     Batch batch;
     if (!targets_)
         throw std::runtime_error("ImageDatasetBatcher: the images' labels have no target form: the run's role "
@@ -394,89 +304,40 @@ Batch ImageDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
 
     // The transforms, the batch mix (one-hot labels mixed alongside) and
     // Normalize on the device; the batch stays there for the model.
-    Tensor rows = GatherRows(indices, actual_size);
-    if (!augmentation_.Empty()) {
-        rows = augmentation_.Apply(rows, decoded_shape_, train, augmentation_rng_, onehot ? &batch.labels : nullptr);
+    rows_.KeepOnDevice();
+    Tensor rows = rows_.Read(indices, train, changes_rng_, onehot ? &batch.labels : nullptr);
+    if (read_ahead_) {
+        af::array values = rows.GetRowMajorFlatArray();
+        values.eval();
+        rows = Tensor::FromRowMajorFlatArray(values, rows.Shape());
     }
-    batch.data = flatten_
-        ? rows
-        : rows.Reshape({actual_size, sample_shape_.height, sample_shape_.width, sample_shape_.channels});
+    const image::ImageShape shape = rows_.Shape();
+    batch.data = flatten_ ? rows : rows.Reshape({actual_size, shape.height, shape.width, shape.channels});
 
     // Image numbers in the prepared set (= rows of the dataset's index table):
     // test results name the files with them.
-    batch.row_ids.assign(indices, indices + actual_size);
+    batch.row_ids.assign(indices.begin(), indices.end());
     batch.size = actual_size;
     return batch;
 }
 
 void ImageDatasetBatcher::Reset() {
     TracePrefix(0);
-    augmentation_seed_.reset();
-    // The current phase's part; only train batches are shuffled.
-    epoch_order_ = Part(current_phase_);
-    if (current_phase_ == BatcherPhase::Train && pending_epoch_seed_) {
-        rng_.seed(static_cast<std::mt19937::result_type>(*pending_epoch_seed_));
-        augmentation_seed_=static_cast<uint32_t>(*pending_epoch_seed_ ^ 0x9E3779B97F4A7C15ull);
-        augmentation_rng_.seed(*augmentation_seed_);
-        pending_epoch_seed_.reset();
+    changes_seed_.reset();
+    if (const auto seed = order_.Reset()) {
+        changes_seed_ = ChangesSeed(*seed);
+        changes_rng_.seed(*changes_seed_);
     }
-    if (current_phase_ == BatcherPhase::Train && shuffle_) cyxwiz::portable::Shuffle(epoch_order_.begin(), epoch_order_.end(), rng_);
-    current_idx_ = 0;
-}
-
-void ImageDatasetBatcher::SetPhase(BatcherPhase phase) {
-    current_phase_ = phase;
-    // Caller should Reset() afterwards; the training executor's Evaluate
-    // does that.
-}
-
-bool ImageDatasetBatcher::IsEpochComplete() const {
-    if (current_idx_ >= epoch_order_.size()) return true;
-    return drop_last_ && batch_size_ > 0 &&
-           current_phase_ == BatcherPhase::Train &&
-           epoch_order_.size() - current_idx_ < static_cast<size_t>(batch_size_);
-}
-
-size_t ImageDatasetBatcher::GetNumBatches() const {
-    if (batch_size_ <= 0) return 0;
-    if (drop_last_ && current_phase_ == BatcherPhase::Train) {
-        return epoch_order_.size() / static_cast<size_t>(batch_size_);
-    }
-    const auto width = static_cast<size_t>(batch_size_);
-    return epoch_order_.size() / width + (epoch_order_.size() % width != 0);
-}
-
-size_t ImageDatasetBatcher::GetNumSamples() const {
-    return Part(current_phase_).size();
 }
 
 void ImageDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
     targets_ = transform;
-    augmentation_.normalize = transform.normalize;
-    if (!transform.normalize) {
-        augmentation_.channel_mean.clear();
-        augmentation_.channel_std.clear();
-        return;
-    }
-    augmentation_.mean = transform.norm_mean;
-    augmentation_.std_dev = NormalizeDivisor(transform.norm_std);
-    // One pair per channel (TOFIX178 1.4), or none: the transform's alone.
-    augmentation_.channel_mean = transform.channel_mean;
-    augmentation_.channel_std = transform.channel_std;
-    for (float& s : augmentation_.channel_std) s = NormalizeDivisor(s);
+    rows_.SetNormalize(transform);
 }
 
 std::vector<std::string> ImageDatasetBatcher::ClassNames() const {
     if (!images_) return {};
     return RunClassNames(targets_ ? targets_->labels.get() : nullptr, images_->ClassNames());
-}
-
-void ImageDatasetBatcher::SetImageTransforms(const image::ImageAugmentation& compiled) {
-    augmentation_.ops = compiled.ops;
-    augmentation_.mix = compiled.mix;
-    augmentation_.mix_alpha = compiled.mix_alpha;
-    augmentation_.mix_probability = compiled.mix_probability;
-    sample_shape_ = augmentation_.ShapeAfter(decoded_shape_);
 }
 
 void ImageDatasetBatcher::SetFlatten(bool flatten) {

@@ -34,6 +34,8 @@ public:
 
     ResultsView();
     void Render();
+    // No longer drawn: Test lets go of what it shows pictures with.
+    void Leave() { test_.Leave(); }
     // Reads the runs again (the tab was opened).
     void Activate() { run_refresh_.Activate(); }
     void Show(View view) {

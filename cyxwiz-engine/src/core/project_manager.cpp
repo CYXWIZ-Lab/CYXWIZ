@@ -433,6 +433,16 @@ void ProjectManager::BeginProjectSession() {
     session_token_ = std::make_shared<int>(0);
 }
 
+std::string ProjectManager::CopyProjectRoot() const {
+    const std::lock_guard<std::mutex> lock(root_mutex_);
+    return project_root_;
+}
+
+void ProjectManager::SetProjectRoot(std::string root) {
+    const std::lock_guard<std::mutex> lock(root_mutex_);
+    project_root_ = std::move(root);
+}
+
 void ProjectManager::EndProjectSession() {
     if (!session_token_) {
         return;
@@ -527,7 +537,7 @@ bool ProjectManager::CreateProject(const std::string& name, const std::string& l
 
         // Set up project state
         BeginProjectSession();
-        project_root_ = project_dir.string();
+        SetProjectRoot(project_dir.string());
         project_name_ = name;
         project_file_path_ = (project_dir / (name + ".cyxwiz")).string();
 
@@ -540,7 +550,7 @@ bool ProjectManager::CreateProject(const std::string& name, const std::string& l
 
         // Write project file
         if (!WriteProjectFile(project_file_path_)) {
-            project_root_.clear();
+            SetProjectRoot({});
             project_name_.clear();
             project_file_path_.clear();
             return false;
@@ -609,7 +619,7 @@ bool ProjectManager::OpenProject(const std::string& cyxwiz_file_path) {
         // Set up project state
         BeginProjectSession();
         project_file_path_ = fs::absolute(file_path).string();
-        project_root_ = file_path.parent_path().string();
+        SetProjectRoot(file_path.parent_path().string());
         project_name_ = config_.name;
 
         // Ensure the canonical graph directory exists for legacy projects.
@@ -689,7 +699,7 @@ void ProjectManager::CloseProject() {
     EndProjectSession();
 
     // Clear state
-    project_root_.clear();
+    SetProjectRoot({});
     project_name_.clear();
     project_file_path_.clear();
     config_ = ProjectConfig();
@@ -742,7 +752,7 @@ bool ProjectManager::SaveProjectAs(const std::string& new_name, const std::strin
         }
 
         // Update project state to point to new location
-        project_root_ = new_project_dir.string();
+        SetProjectRoot(new_project_dir.string());
         project_name_ = new_name;
         project_file_path_ = (new_project_dir / (new_name + ".cyxwiz")).string();
 

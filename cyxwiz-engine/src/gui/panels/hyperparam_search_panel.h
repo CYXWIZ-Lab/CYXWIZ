@@ -3,6 +3,7 @@
 #include "gui/panel.h"
 #include "core/engine_config.h"
 #include "core/hyperparam_search.h"
+#include "core/hyperparam_search_presentation.h"
 
 #include <functional>
 #include <memory>
@@ -19,7 +20,8 @@ namespace cyxwiz {
 // How to search: the strategy, trials, time limit and score of `config`
 // (the panel's Setup and Preferences > Search). Grid shows its
 // number of combinations when `show_combinations`. True when one changed.
-bool SearchSettingsFields(SearchConfig& config, bool show_combinations);
+bool SearchSettingsFields(SearchConfig& config, const std::vector<search_presentation::Objective>& objectives,
+                          bool show_combinations);
 
 /**
  * Hyperparameter Search (TOFIX178 T4 H1, approved mockup)
@@ -82,6 +84,7 @@ private:
 
     std::unique_ptr<HyperparamSearch> search_engine_;
     SearchConfig config_;  // as set up; the search runs a copy
+    std::shared_ptr<const RunMeasure> trials_measure_;  // what judges the trials' graph; null: none
 
     Stage stage_ = Stage::Setup;
     bool show_trials_ = false;   // the Trials view, else Setup
@@ -90,6 +93,11 @@ private:
     // The saved defaults last set on config_: when Preferences changes them,
     // the setup follows (not while a search runs).
     std::optional<core::HyperparamSearchDefaults> followed_defaults_;
+    // What the compiled graph's trials can be scored by; the score starts anew
+    // when that changes (another graph, another loss).
+    void FollowGraph();
+    std::vector<search_presentation::Objective> objectives_ = search_presentation::Objectives(nullptr);
+    uint64_t followed_compile_ = 0;  // the compile they are of
     std::string applied_note_;   // after Apply best
 };
 

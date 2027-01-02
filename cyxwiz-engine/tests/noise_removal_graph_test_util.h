@@ -136,16 +136,15 @@ inline void InstallRecordings(int64_t samples = static_cast<int64_t>(kSamples), 
         row.frames = shortest > 0 && i == 0 ? shortest : samples;
         row.rms = 0.1;
         row.label = 0;
-        row.line = i + 2;
         manifest->rows.push_back(row);
     }
     cyxwiz::GraphCompilerDatasetHooks hooks;
     hooks.is_dataset_registered = [](const std::string&) { return true; };
     hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
-        return category == "audio" || category == "paired_speech";
+        return category == "audio";
     };
     hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
-        if (category == "audio" || category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
+        if (category == "audio") return cyxwiz::PreprocessingDomain::Audio;
         return std::nullopt;
     };
     cyxwiz::SetGraphCompilerDatasetHooks(hooks);

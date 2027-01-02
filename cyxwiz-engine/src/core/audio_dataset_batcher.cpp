@@ -38,7 +38,7 @@ AudioDatasetBatcher::AudioDatasetBatcher(
     bool shuffle,
     uint32_t shuffle_seed)
     : manifest_(entry.manifest), reader_(entry, preprocess_config, batch_size, kUploader),
-      order_(*entry.manifest, split, batch_size, shuffle, shuffle_seed)
+      order_(entry, split, batch_size, shuffle, shuffle_seed, kUploader)
 {
     Reset();
     const std::string input =
@@ -53,7 +53,7 @@ AudioDatasetBatcher::AudioDatasetBatcher(
     spdlog::info("AudioDatasetBatcher: {} train / {} validation / {} test clips, {} classes, {}, clip mode {}, "
                  "batch_size={}, prepared as {}{}",
                  SamplesIn(BatcherPhase::Train), SamplesIn(BatcherPhase::Val), SamplesIn(BatcherPhase::Test),
-                 manifest_->class_names.size(), input, AudioClipModeWord(reader_.ClipMode()), order_.BatchSize(),
+                 manifest_->class_names.size(), input, AudioClipModeWord(reader_.ClipMode()), batch_size,
                  PreparedAudioKindWord(reader_.SetKind()),
                  reader_.Preprocessing().has_augmentation
                      ? std::string(", Audio Augmentation on ") +
@@ -70,14 +70,17 @@ void AudioDatasetBatcher::SetParts(bool sound, bool clean) {
     clean_part_ = clean;
 }
 
-void AudioDatasetBatcher::PrepareData(const std::function<bool()>& stopped) { reader_.PrepareData(stopped); }
+void AudioDatasetBatcher::PrepareData(const std::function<bool()>& stopped) {
+    reader_.PrepareData(stopped);
+    order_.ReadPreparedLengths(*reader_.PreparedSet(), reader_.StepSeconds());
+}
 
 Batch AudioDatasetBatcher::GetNextBatch() {
-    if (IsEpochComplete()) return {};
-    const size_t actual_size = std::min(static_cast<size_t>(order_.BatchSize()), order_.Left());
-    if (actual_size == 0) return {};
-    Batch batch = AssembleBatch(order_.Cursor(), actual_size, order_.Phase() == BatcherPhase::Train);
-    order_.Advance(actual_size);
+    SplitRowOrder& order = order_.Rows();
+    const std::span<const uint32_t> rows = order.BatchRows();
+    if (rows.empty()) return {};
+    Batch batch = AssembleBatch(rows, order.Phase() == BatcherPhase::Train);
+    order.Advance();
     batch.last = IsEpochComplete();
     return batch;
 }
@@ -97,7 +100,7 @@ std::optional<Batch> AudioDatasetBatcher::GetSourceSamples(const std::vector<siz
             throw std::runtime_error("clip " + std::to_string(index) + " ('" + row.path + "') is left out of the data: " +
                                      row.unusable);
     }
-    return AssembleBatch(indices.data(), indices.size(), false);
+    return AssembleBatch(std::vector<uint32_t>(indices.begin(), indices.end()), false);
 }
 
 std::optional<BatcherPhase> AudioDatasetBatcher::SourceSamplePart(size_t index) const {
@@ -126,13 +129,14 @@ std::vector<std::string> AudioDatasetBatcher::ClassNames() const {
     return RunClassNames(targets_ ? targets_->labels.get() : nullptr, manifest_->class_names);
 }
 
-Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_size, bool train) {
+Batch AudioDatasetBatcher::AssembleBatch(std::span<const uint32_t> indices, bool train) {
     if (!targets_)
         throw std::runtime_error("AudioDatasetBatcher: the clips' labels have no target form: the run's role "
                                  "transform was not set before the first batch");
     if (reader_.Statistics() == "per_bin" && !reader_.BinStatistics())
         throw std::runtime_error("AudioDatasetBatcher: Normalize scales by the per-bin statistics of the Train clips, "
                                  "and they were not prepared before the first batch");
+    const size_t actual_size = indices.size();
     std::vector<int32_t> own_frames;
     const AudioPreprocessingConfig& preprocessing = reader_.Preprocessing();
     // The Audio Augmentation changes a training pass's Train clips, drawn from
@@ -142,16 +146,19 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
     draw.random_window = train;
     draw.augment = train || preprocessing.AugmentsHeldOut();
     draw.round = train ? order_.AugmentationRound() : kHeldOutAugmentationRound;
+    std::vector<int64_t> keys(indices.begin(), indices.end());
+    if (train)
+        for (size_t i = 0; i < actual_size; ++i) keys[i] = order_.Rows().DrawKey(i);
+    draw.keys = keys;
     AudioClipWaves waves;
     std::optional<AudioDrawCapture> capture;
     if (TakeTrace(actual_size)) capture.emplace();
     af::array features = reader_.Scale(
-        reader_.ClipFeatures(indices, actual_size, draw, own_frames, sound_part_ || clean_part_ ? &waves : nullptr),
+        reader_.ClipFeatures(indices, draw, own_frames, sound_part_ || clean_part_ ? &waves : nullptr),
         own_frames);
     if (draw.augment && preprocessing.has_augmentation && preprocessing.augmentation.OnFeatures()) {
         // The masks after Normalize: a masked value is the scaled features' 0.
-        features = MaskAudioFeatures(features, own_frames, std::vector<int64_t>(indices, indices + actual_size),
-                                     draw.round, preprocessing.augmentation,
+        features = MaskAudioFeatures(features, own_frames, keys, draw.round, preprocessing.augmentation,
                                      AudioFeatureBlocks(preprocessing),
                                      static_cast<size_t>(preprocessing.options.frame_values.Count()), kUploader);
         reader_.RecordAugmentationDevice();
@@ -181,12 +188,12 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
         batch.labels = ItemTargets(*targets_, classes, "AudioDatasetBatcher");
     }
     // Clip numbers in the dataset: test results name the clips with them.
-    batch.row_ids.assign(indices, indices + actual_size);
+    batch.row_ids.assign(indices.begin(), indices.end());
     batch.size = actual_size;
     if (capture) try {
         auto trace=std::make_shared<backward_history::BatchReceipt>();
         trace->rows=batch.row_ids;
-        trace->origin={backward_history::ReaderKind::Audio,GetNumSamples()-order_.Left()};
+        trace->origin={backward_history::ReaderKind::Audio,order_.Rows().Place()};
         const bool reuse=reader_.SetKind()==PreparedAudioKind::Features;
         const auto shape=std::to_string(frames)+" frames x "+std::to_string(reader_.FeatureShape().bins)+" bins";
         if (!reuse && preprocessing.has_augmentation && preprocessing.augmentation.OnWaveforms())
@@ -232,17 +239,15 @@ std::vector<FittedStep> AudioDatasetBatcher::PrepareFittedSteps(const std::vecto
 
 void AudioDatasetBatcher::Reset() { order_.Reset(); }
 
-void AudioDatasetBatcher::SetPhase(BatcherPhase phase) { order_.SetPhase(phase); }
+void AudioDatasetBatcher::SetPhase(BatcherPhase phase) { order_.Rows().SetPhase(phase); }
 
-bool AudioDatasetBatcher::IsEpochComplete() const { return order_.IsEpochComplete(); }
+bool AudioDatasetBatcher::IsEpochComplete() const { return order_.Rows().Complete(); }
 
-size_t AudioDatasetBatcher::GetNumBatches() const { return order_.GetNumBatches(); }
+size_t AudioDatasetBatcher::GetNumBatches() const { return order_.Rows().Batches(); }
 
-size_t AudioDatasetBatcher::GetNumSamples() const {
-    return Part(order_.Phase()).size();
-}
+size_t AudioDatasetBatcher::GetNumSamples() const { return order_.Rows().RowsRead(order_.Rows().Phase()); }
 
-const std::vector<size_t>& AudioDatasetBatcher::Part(BatcherPhase phase) const { return order_.Part(phase); }
+const std::vector<size_t>& AudioDatasetBatcher::Part(BatcherPhase phase) const { return order_.Rows().Part(phase); }
 
 void AudioDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
     targets_ = transform;
@@ -253,32 +258,14 @@ std::string AudioGroupColumn(const DataRegistry::AudioDatasetEntry& entry) {
     return entry.manifest ? entry.manifest->group_column : std::string();
 }
 
-std::string AudioPairedSpeechRefusal(const std::string& dataset_name, const DataRegistry::AudioDatasetEntry& entry) {
-    if (!entry.paired) return {};
-    return "'" + dataset_name +
-           "' is paired speech (recordings with their text): it is read through its Data Loader's named pins, not as "
-           "labelled clips";
-}
-
-std::string AudioSplitGroupChange(const std::string& kept, const std::string& now) {
-    if (kept == now) return {};
-    const std::string was = kept.empty() ? "kept no column's rows together" : "kept each '" + kept + "' in one part";
-    const std::string is = now.empty() ? "has no group column" : "keeps each '" + now + "' in one part";
-    return "the model's Data Split " + was + ", and the Data Input now " + is +
-           ": its test part would not be the one the model was kept from. Set the group column back and Apply, or "
-           "train again";
-}
-
 std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(const DataRegistry::AudioDatasetEntry& entry,
                                                               const TrainingConfiguration& config, int batch_size,
                                                               const SampleSplitSettings& split,
                                                               std::shared_ptr<const LabelPolicy>* run_labels) {
-    // Its rows have no labels: read as clips they would train as one class.
-    if (const std::string refusal = AudioPairedSpeechRefusal(PathText(entry.csv_path.filename()), entry); !refusal.empty())
-        throw std::runtime_error(refusal);
     auto batcher = std::make_shared<AudioDatasetBatcher>(entry, config.audio_preprocessing, batch_size, split,
                                                          config.shuffle, static_cast<uint32_t>(config.dataloader_seed));
-    batcher->SetDropLast(config.drop_last);
+    batcher->SetLoader(LoaderRowOrder(config, batch_size));
+    batcher->SetWorkers(config.num_workers);
     std::shared_ptr<const LabelPolicy> labels;
     if (run_labels) {
         if (!*run_labels) *run_labels = ItemLabelPolicy(config, batcher->ClassesOf(BatcherPhase::Train),
@@ -303,8 +290,6 @@ std::map<std::string, std::string> ReadAugmentationRecordings(AudioDatasetBatche
         const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(dataset);
         if (!entry || !entry->manifest)
             throw std::runtime_error(named + "is not a loaded audio dataset: open its Data Input and select Apply");
-        if (const std::string refusal = AudioPairedSpeechRefusal(dataset, *entry); !refusal.empty())
-            throw std::runtime_error(refusal + " (wired to the Audio Augmentation's " + pin + " pin)");
         try {
             auto recordings = std::make_shared<AugmentationRecordings>(*entry, batcher.SampleRate(), what, kUploader);
             files[dataset] = entry->manifest->fingerprint;

@@ -1,5 +1,7 @@
 #include "sequence_fusion_presentation.h"
 
+#include "graph_topology_utils.h"
+
 #include <algorithm>
 #include <cctype>
 #include <deque>
@@ -20,13 +22,6 @@ std::string Param(const gui::MLNode& node, std::initializer_list<const char*> ke
         if (it != node.parameters.end() && !it->second.empty()) return it->second;
     }
     return {};
-}
-
-const gui::MLNode* NodeById(const std::vector<gui::MLNode>& nodes, int id) {
-    for (const auto& node : nodes) {
-        if (node.id == id) return &node;
-    }
-    return nullptr;
 }
 
 const gui::NodeLink* LinkInto(const std::vector<gui::NodeLink>& links, int node_id, int pin_id) {

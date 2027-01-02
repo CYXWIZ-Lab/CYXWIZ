@@ -438,6 +438,8 @@ GetPipelineFailClosedRuntimeCapabilities() {
          gui::NodeType::Chroma, std::nullopt, false},
         {"VoiceActivity", "VoiceActivity takes the silence out of the recordings when training prepares them (Train, Run Test, Local Debug); a pipeline run does not read recordings",
          gui::NodeType::VoiceActivity, std::nullopt, false},
+        {"EvenLevel", "EvenLevel brings the recordings to one level when training prepares them (Train, Run Test, Local Debug); a pipeline run does not read recordings",
+         gui::NodeType::EvenLevel, std::nullopt, false},
         {"ReLU", "ReLU is a training model activation node; PipelineExecutor tensor activation execution is not implemented",
          gui::NodeType::ReLU, std::nullopt, false},
         {"Sigmoid", "Sigmoid is a training model activation node; PipelineExecutor tensor activation execution is not implemented",
@@ -1279,6 +1281,9 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "compiled as a trainable ArrayFire attentive pool over a sequence's steps reading each row's length: [N,2C]"},
         {gui::NodeType::CosineDense, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable ArrayFire layer: scale x cosine between each row and each class"},
+        {gui::NodeType::PairedEmbeddings, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a trainable two-input layer (A, B) in the graph runtime: both sides at length 1, with the "
+         "learned scale of their scores"},
         {gui::NodeType::AvgPool2D, PipelineTrainingSupportRole::ModelLayer,
          "compiled as an ArrayFire pooling layer"},
         {gui::NodeType::ConvTranspose2D, PipelineTrainingSupportRole::ModelLayer,
@@ -1473,6 +1478,8 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "compiled into training loss configuration over the stacked pair embeddings"},
         {gui::NodeType::AngularMarginLoss, PipelineTrainingSupportRole::Loss,
          "compiled into training loss configuration over a Cosine Dense's output, with its scale"},
+        {gui::NodeType::MatchingPairsLoss, PipelineTrainingSupportRole::Loss,
+         "compiled into training loss configuration over a Paired Embeddings' two sides, with its form"},
 
         {gui::NodeType::SGD, PipelineTrainingSupportRole::Optimizer,
          "compiled into training optimizer configuration"},
@@ -1586,6 +1593,9 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "an augmentation's gain, noise or echo), read in Train, Run Test and Local Debug"},
         {gui::NodeType::VoiceActivity, PipelineTrainingSupportRole::Preprocessing,
          "the prepared audio set takes each recording's silence out once on the training device, before a clip is cut from "
+         "it, read in Train, Run Test and Local Debug"},
+        {gui::NodeType::EvenLevel, PipelineTrainingSupportRole::Preprocessing,
+         "the prepared audio set brings each recording to one level once on the training device, before a clip is cut from "
          "it, read in Train, Run Test and Local Debug"},
         {gui::NodeType::Pitch, PipelineTrainingSupportRole::Preprocessing,
          "the prepared audio set measures it once on the training device, one value a Mel frame, and the speech batch "

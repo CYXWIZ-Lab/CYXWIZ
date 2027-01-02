@@ -72,8 +72,17 @@ public:
         struct YLine {
             double value = 0;
             std::string label;
+            bool label_right = false;  // the label at the line's right end instead
         };
         std::vector<YLine> y_lines;
+        // Points called out over the curves (a run's best epoch): a dot in a
+        // theme series colour with its label under it.
+        struct Mark {
+            double x = 0, y = 0;
+            std::string label;
+            int colour = 0;
+        };
+        std::vector<Mark> marks;
         // Toolbar items a screen already has its own controls for.
         bool tool_fit = true;
         bool tool_log = true;
@@ -167,6 +176,7 @@ private:
     Options::Range x_range_, y_range_;
     bool zoom_with_ctrl_ = false;
     std::vector<Options::YLine> y_lines_;
+    std::vector<Options::Mark> marks_;
     // Line and scatter charts: the legend in the corner the data leaves free
     Corner legend_corner_ = Corner::NorthEast;
     bool legend_corner_dirty_ = true;  // new data: choose again (DrawPlot, where the reference lines are known)

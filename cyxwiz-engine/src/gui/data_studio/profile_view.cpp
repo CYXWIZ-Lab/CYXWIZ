@@ -1,12 +1,15 @@
 #include "profile_view.h"
 
 #include "image_profile_view.h"
+#include "sound_profile_view.h"
 
 #include "../../core/async_task_manager.h"
 #include "../../core/column_role_store.h"
+#include "../../core/data_registry.h"
 #include "../../core/dataset_catalog.h"
 #include "../../core/graph_compiler_dataset_hooks.h"
 #include "../../core/session_query_service.h"
+#include "../../core/sound_index_service.h"
 #include "../icons.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
@@ -103,7 +106,8 @@ void ProfileView::SetActiveDataset(const std::string& dataset_name) {
     selected_ = -1;
     error_.clear();
     generation_ = 0;
-    images_ = false;
+    own_ = Own::None;
+    show_sounds_ = false;
     Reprofile();
 }
 
@@ -119,16 +123,14 @@ void ProfileView::Reprofile() {
         error_ = "'" + dataset_ + "' is no longer loaded.";
         return;
     }
-    images_ = entry->modality == DatasetModality::Image && entry->storage != DatasetStorageKind::InMemoryArrow &&
-              entry->storage != DatasetStorageKind::DiskBackedParquet;
-    if (images_) {
+    const auto& registry = DataRegistry::Instance();
+    own_ = registry.IsImageDataset(dataset_) ? Own::Images : registry.IsAudioDataset(dataset_) ? Own::Recordings : Own::None;
+    if (own_ == Own::Images) {
         if (!image_) image_ = std::make_unique<ImageProfileView>();
         image_->SetDataset(dataset_);
-        error_.clear();
-        return;
     }
-    if (entry->modality == DatasetModality::PairedSpeech) {
-        error_ = "This dataset is paired speech (recordings with their text): it has no columns to profile.";
+    if (own_ != Own::None) {
+        error_.clear();
         return;
     }
     if (entry->storage != DatasetStorageKind::InMemoryArrow && entry->storage != DatasetStorageKind::DiskBackedParquet) {
@@ -186,6 +188,7 @@ std::map<std::string, std::vector<std::string>> ProfileView::MissingTexts() cons
 
 void ProfileView::SelectColumn(const std::string& column) {
     selected_ = -1;
+    show_sounds_ = false;
     pending_select_ = column;
     if (!profile_) return;  // picked when the profile arrives
     pending_select_.clear();
@@ -205,21 +208,37 @@ void ProfileView::SyncRolesToNode() {
     // The user's roles for this file, as the compiler reads them ({"column": "id"}).
     nlohmann::json roles = nlohmann::json::object();
     for (const auto& [column, role] : ProjectColumnRoles().RolesFor(SourceKey())) roles[column] = RoleId(role);
-    const std::string value = roles.empty() ? std::string() : roles.dump();
-    if (value == node_roles_) return;  // the node already says so
-    if (!node_writer_(data_input_node_, {{"column_roles", value}})) {
+    const std::string value = roles.empty() ? std::string() : roles.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    if (value != node_roles_ && !node_writer_(data_input_node_, {{"column_roles", value}})) {
         spdlog::warn("Column roles: the Data Input node {} did not take column_roles", data_input_node_);
         return;
     }
     node_roles_ = value;
+    node_known_as_ = SourceKey();
 }
 
 void ProfileView::SetDataInputNode(int node_id, const std::string& node_roles) {
+    const bool known = node_id == data_input_node_ && !node_known_as_.empty() && node_known_as_ == SourceKey();
+    if (known && node_roles == node_roles_) return;
     data_input_node_ = node_id;
     node_roles_ = node_roles;
-    // Roles saved with the project before the node carried them (or a node
-    // added after they were set) reach the node now, not only on the next edit.
-    if (profile_ && !source_path_.empty()) SyncRolesToNode();
+    node_known_as_.clear();
+    if (node_id < 0 || !profile_ || source_path_.empty()) return;
+    if (!known && node_roles.empty()) {
+        SyncRolesToNode();
+        return;
+    }
+    // Undo, the Data Input's Columns page or another computer wrote them.
+    auto roles = RolesFromText(node_roles);
+    if (!roles) return;  // Compile says so; choosing a role here writes them again
+    node_known_as_ = SourceKey();
+    auto& store = ProjectColumnRoles();
+    if (store.TakeRoles(node_known_as_, std::move(*roles))) {
+        save_error_.clear();
+        if (!store.Save(&save_error_)) spdlog::warn("Column roles: {}", save_error_);
+    }
+    // Whoever wrote them may have written the project's record too.
+    RebuildContract();
 }
 
 void ProfileView::Render() {
@@ -238,12 +257,28 @@ void ProfileView::Render() {
         ImGui::TextColored(t.text_dim, "Pick a dataset in the list on the left to profile it.");
         return;
     }
-    if (images_ && image_) {
-        image_->SetLiveCompile(live_compile_);
-        image_->SetNodeWriter(node_writer_);
-        image_->SetShowNode(show_node_);
-        image_->Render();
-        return;
+    const auto own = [this](auto& view) {
+        view.SetLiveCompile(live_compile_);
+        view.SetNodeWriter(node_writer_);
+        view.SetShowNode(show_node_);
+        view.Render();
+    };
+    if (own_ == Own::Images) return own(*image_);
+    bool sounds = own_ == Own::Recordings;
+    if (const std::string column = sounds ? std::string() : SoundColumnOf(dataset_); !column.empty()) {
+        const std::string recordings = "Recordings of '" + column + "'";
+        const char* const of[] = {"Columns", recordings.c_str()};
+        int shown = show_sounds_;
+        if (ui::SegmentedControl("##profile_of", of, 2, &shown)) show_sounds_ = shown == 1;
+        sounds = show_sounds_;
+        ImGui::Spacing();
+    }
+    if (sounds) {
+        if (!sound_) sound_ = std::make_unique<SoundProfileView>();
+        sound_->SetDataset(dataset_);
+        sound_->SetShowCheck(on_samples);
+        sound_->SetFix(on_fix);
+        return own(*sound_);
     }
     RenderOverview();
     if (!profile_) return;
@@ -457,7 +492,8 @@ void ProfileView::RenderColumns(float /*width*/) {
                                              "Ignore here to keep a column out: the Data Input node carries the roles, so training follows them.");
         else
             ImGui::TextColored(t.text_dim, ICON_FA_GRADUATION_CAP " Training keeps out of the features: %s (the Data Input node carries the roles). "
-                                           "Group is not used to split and Weight not to weigh rows yet.", kept_out.c_str());
+                                           "The split keeps the rows of one Group value in one part. Weight does not weigh rows, unless it is "
+                                           "the Data Loader's Weight column.", kept_out.c_str());
     } else if (roles_editable_) {
         ImGui::TextColored(t.text_faint, "This table is not a Data Input of the graph: roles set here guide dashboards, plots and ML readiness, "
                                          "not training.");

@@ -107,7 +107,8 @@ std::optional<SingleTest> SingleTestOf(const TestingMetrics& m) {
         if (!m.test_measure.value) return std::nullopt;
         return SingleTest{CrossValidationTarget::TimeToEvent, *m.test_measure.value};
     }
-    if (MeasuredInsteadOfAccuracy(m.measure)) return std::nullopt;  // another measure is not in the table
+    // Another measure is not in the table.
+    if (MeasuredInsteadOfAccuracy(m.measure)) return std::nullopt;
     if (m.regression_mode) return SingleTest{CrossValidationTarget::Numbers, static_cast<double>(m.test_mae)};
     return SingleTest{CrossValidationTarget::Classes, static_cast<double>(m.test_accuracy)};
 }
@@ -434,6 +435,7 @@ CrossValidationView BuildCrossValidationView(const CrossValidationOutcome& o, st
         if (!v.note.empty()) v.note += " ";
         v.note += Capitalised(who) + ": " + text + ".";
     }
+    if (!o.try_note.empty()) v.note += (v.note.empty() ? "" : " ") + o.try_note;
     return v;
 }
 

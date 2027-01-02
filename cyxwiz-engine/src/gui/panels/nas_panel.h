@@ -84,8 +84,11 @@ private:
 
     void ReadGraph();
     void Rescore();
+    // Another graph was opened since the panel read its own: node ids start
+    // again in each, so nothing of the canvas is this graph's any more.
+    bool OtherGraphOpen() const;
     void Mutate(MutationType type);
-    void ReplaceCanvas(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+    void ReplaceCanvas(std::vector<gui::MLNode> nodes, const std::vector<gui::NodeLink>& links);
     void StartSearch();
     void StopSearch();
     void PollWork();
@@ -107,6 +110,7 @@ private:
     std::string read_problem_;  // why nothing can be scored
     uint64_t read_serial_ = 0;  // the compile read (LiveGraphCompile::ResultSerial)
     uint64_t read_revision_ = 0;  // the canvas read (LiveGraphCompile::GraphRevision)
+    uint64_t read_generation_ = 0;  // the graph read (NodeEditor::GraphGeneration)
     int rebase_frames_ = 0;       // after Apply: the replaced canvas becomes the graph read
     bool canvas_changed_ = false;
     std::string graph_name_;

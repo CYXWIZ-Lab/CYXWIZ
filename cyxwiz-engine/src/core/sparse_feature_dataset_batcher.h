@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -61,22 +60,31 @@ public:
         bool full_dataset = false,
         bool sparse_feature_output = false,
         SparseSplitRule split_rule = {});
+    // The order reads the part's rows in place, where a move leaves them.
+    SparseFeatureDatasetBatcher(SparseFeatureDatasetBatcher&&) = default;
+
+    // Everything the Data Loader says of this part, as
+    // ArrowDatasetBatcher::SetLoader takes it. These rows have no column to
+    // weigh them by, and no length.
+    void SetLoader(const RowOrderSettings& settings);
 
     Batch GetNextBatch() override;
-    void Reset() override;
-    // The next Reset orders the epoch from `seed` alone (the epoch's seed
-    // from the executor), so a resumed run replays its order, as the Arrow
-    // batcher does (TOFIX228 1.6, ORA-28).
+    void Reset() override {
+        order_.BeginEpoch();
+        next_batch_ = 0;
+    }
+    // The epoch is ordered from `seed` alone, so a resumed run replays its
+    // order, as the Arrow batcher does (TOFIX228 1.6, ORA-28).
     bool BeginEpoch(uint64_t seed) override {
-        pending_epoch_seed_ = seed;
-        Reset();
+        order_.BeginEpoch(seed);
+        next_batch_ = 0;
         return true;
     }
-    bool IsEpochComplete() const override;
-    size_t GetNumBatches() const override;
-    size_t GetNumSamples() const override { return indices_.size(); }
-    // The cursor moves: the epoch's order and balancing are made at its start
-    // and a batch draws nothing.
+    bool IsEpochComplete() const override { return next_batch_ >= order_.Batches(); }
+    size_t GetNumBatches() const override { return order_.Batches(); }
+    size_t GetNumSamples() const override { return order_.Rows(); }
+    // The cursor moves: the order knows any batch by its number, and a batch
+    // draws nothing.
     void SkipBatches(size_t batches) override;
     // Rows of the dataset by number, as validation sees them (TOFIX178 6.0b).
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
@@ -98,10 +106,10 @@ public:
     void SetBatchInspectionEnabled(bool enable) override {
         batch_inspection_enabled_ = enable;
     }
-    void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
+    void SetDropLast(bool drop_last) override { order_.SetDropLast(drop_last); }
     void SetSparseFeatureOutput(bool enable) override;
     // This part's rows (before balancing), as the split gave them.
-    const std::vector<int64_t>& PartRows() const { return base_indices_; }
+    const std::vector<size_t>& PartRows() const { return part_rows_; }
 
     const MaterializationMemoryEstimate& GetDenseBatchMemoryEstimate() const {
         return dense_batch_memory_estimate_;
@@ -118,31 +126,21 @@ private:
 
     LabelValue ReadLabel(int64_t row, bool require_class_index) const;
     int64_t ClassOfRow(int64_t row) const;  // through the label policy when there is one
+    void SetRows(const RowOrderSettings& settings);
+    // The rows of the largest batch of an epoch, each view counted.
+    size_t LargestBatch() const;
     void ValidateDenseBatchMemory(size_t rows) const;
-    void ShuffleIndices();
-    void RebuildBalancedIndices();
-    Batch AssembleBatch(const int64_t* rows, size_t actual_batch_size);
+    Batch AssembleBatch(std::vector<int64_t> rows);
     void PopulateInspection(Batch& batch,
                             const int64_t* rows,
                             size_t actual_batch_size) const;
 
     std::shared_ptr<const SparseFeatureDataset> dataset_;
-    size_t batch_size_ = 0;
-    bool shuffle_ = true;
-    bool is_training_ = true;
-    bool drop_last_ = false;
     BatcherPhase split_phase_ = BatcherPhase::Train;
 
-    std::vector<int64_t> indices_;
-    std::vector<int64_t> base_indices_;
-    size_t current_index_ = 0;
-    std::mt19937 rng_;
-    std::mt19937 balance_rng_;
-    std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
-    uint32_t balance_seed_ = 42;
-    bool balance_classes_ = false;
-    std::string balance_mode_;
-    std::string balance_target_;
+    std::vector<size_t> part_rows_;  // this part's rows, in file order
+    RowOrder order_;
+    size_t next_batch_ = 0;
 
     bool normalize_ = false;
     float norm_mean_ = 0.0f;

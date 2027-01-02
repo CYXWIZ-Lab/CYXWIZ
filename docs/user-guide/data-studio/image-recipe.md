@@ -1,5 +1,5 @@
 ---
-title: Prepare images with the image recipe
+title: Prepare images with the recipe
 description: See, set, add, remove and reorder an image graph's steps in Data Studio's Prepare job, on a sample image.
 type: how-to
 area: data-studio
@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: data-studio
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-31
 related:
   - prepare.md
   - explore-images.md
@@ -15,7 +15,7 @@ related:
   - ../../reference/nodes/categories/preprocessing.md
 ---
 
-A graph whose images go through a **Resize** shows its **Image recipe** in
+A graph whose images go through a **Resize** shows its **Recipe** in
 Prepare instead of the table steps: the graph's image steps in the order
 training runs them, each row being the node itself. Open it with the
 **Prepare** job of Data Studio.
@@ -23,13 +23,13 @@ training runs them, each row being the node itself. Open it with the
 The subtitle names the data, the model input and the counts (*cat_dog to
 model input [64, 64, 3] · 2 steps once, 2 per batch*).
 
-## The four groups
+## The groups
 
-The rows come in four groups, the same split training makes:
+The rows come in groups, the same split training makes:
 
 | Group | Steps |
 | --- | --- |
-| **First** | The Resize |
+| **First** | Each Row Filter between the Data Input and the Data Split, which says which images are used at all; then the Resize |
 | **Once, before training** | Steps done the same way to every image of every part when the images are prepared (kept in `cache/images`): Center Crop, Grayscale, Blur, Morphology and the OpenCV steps (CLAHE, Denoise, Sharpen, Edges, Smooth, Warp, Pyramid) |
 | **Per batch, training images only** | Everything from the first random step on, drawn again for every batch on the GPU; validation and test images skip them. A Blur or Grayscale after a random step runs here too. |
 | **Last** | The Normalize, on the GPU with each batch |
@@ -71,6 +71,27 @@ When you reopen a recipe that used a box larger than 31, the preview and
 prepared images are regenerated the next time you use them. Older versions
 applied a 31-pixel box to those requests.
 
+## Leave images out
+
+**+ Add a filter** puts a [Row Filter](../../main-window/row-filter-dialog.md)
+between the Data Input and the Data Split. Its condition is about the set's
+index, a row for each image: its class, width, height and, once the
+[Quality Analyzer](quality-analyzer.md) measured them, brightness, contrast and
+blur. The row says how many images it left out.
+
+To leave out single images, pick them in **Explore > Samples** and select
+**Leave it out**. The graph then holds a Row Filter named *Leave out* that lists
+their names, as `"path" NOT IN ('cats/12.jpg')`. **Use it again** takes a name
+off the list.
+
+The images stay on disk and in `cache/images`, so changing a filter prepares
+nothing again.
+
+A filter knows the images that were there at **Apply**. Training a graph with a
+filter stops with the name of an image that came later: select **Apply** on the
+Data Input again. An image the set lists twice is left out with both of its rows.
+A run resumes only while the filters leave the same images out.
+
 ## Match predictions to images
 
 Run Test uses the original image row IDs to look up file names. Excluding an
@@ -92,6 +113,7 @@ drag.
 ## Related
 
 - [Prepare data with a recipe](prepare.md)
+- [Prepare recordings with a recipe](sound-recipe.md)
 - [Look at an image dataset](explore-images.md)
 - [Profile a dataset](profile.md)
 - [Image transforms](../../reference/nodes/categories/preprocessing.md#image-transforms)

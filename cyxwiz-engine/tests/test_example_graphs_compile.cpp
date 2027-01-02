@@ -21,11 +21,13 @@
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_topology_utils.h"
 #include "../src/core/graph_training_prep.h"
+#include "../src/core/media_row_filter.h"
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/test_executor.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/training_input_preparation.h"
 #include "../src/core/training_recipe.h"
+#include "../src/core/sound_index.h"
 
 #include <nlohmann/json.hpp>
 
@@ -134,7 +136,8 @@ void CheckLossAgainstLastActivation(const fs::path& repo) {
 // (251.10b) and the raw waveform (251.10d), each with its own clip length
 // (Whole clip: the shapes are the longest clip's); the Mel Spectrogram's PCEN
 // and extra values, the Voice Activity and the Audio Augmentation with its noise
-// and room recordings (251.21a-c). They compile against the loaded recordings
+// and room recordings (251.21a-c); Row Filters over the recordings and Even Out
+// the Level (TOFIX137). They compile against the loaded recordings
 // and train one epoch on the test device to a finite loss.
 void TrainAudioExamples(const fs::path& repo) {
     auto hooks = cyxwiz::GetGraphCompilerDatasetHooks();
@@ -149,7 +152,7 @@ void TrainAudioExamples(const fs::path& repo) {
                                 "audio/test_09_mfcc_tdnn.cyxgraph", "audio/test_10_mfcc_deltas.cyxgraph",
                                 "audio/test_11_raw_waveform_m5.cyxgraph",
                                 "audio/test_12_pcen_frame_values.cyxgraph", "audio/test_13_voice_activity.cyxgraph",
-                                "audio/test_14_noise_and_rooms.cyxgraph"}) {
+                                "audio/test_14_noise_and_rooms.cyxgraph", "audio/test_15_sound_recipe.cyxgraph"}) {
         std::vector<gui::MLNode> nodes;
         std::vector<gui::NodeLink> links;
         if (!LoadTemplate(repo / "examples" / "cyxgraph" / example, nodes, links)) {
@@ -179,6 +182,9 @@ void TrainAudioExamples(const fs::path& repo) {
             node.parameters["configured"] = "true";
             cyxwiz::LoadAudioManifest(one);
             cyxwiz::DataRegistry::Instance().RegisterAudioDataset(loaded.back(), one);
+            // The set's index, which a Row Filter over the recordings reads.
+            cyxwiz::DataRegistry::Instance().RegisterArrowTable(cyxwiz::SoundIndexTable(*cyxwiz::BuildSoundIndex(one)),
+                                                                cyxwiz::DataRegistry::ImageIndexName(loaded.back()));
             if (of_run) entry = one;
         }
         Check(entry.num_samples == 400 && entry.num_classes == 10,
@@ -195,7 +201,18 @@ void TrainAudioExamples(const fs::path& repo) {
             config.checkpoint_dir = (work / "checkpoints").string();
             config.early_stopping_patience = 0;
             std::string error;
-            auto executor = cyxwiz::AudioTrainingRecipe(entry).make(config, config.batch_size, error);
+            const auto read = cyxwiz::WithoutExcludedFiles(entry, config.dataset_name, config);
+            if (std::string(example) == "audio/test_15_sound_recipe.cyxgraph") {
+                std::string counts;
+                for (const auto& filter : config.row_filters)
+                    counts += " '" + filter.node + "' " + std::to_string(filter.left_out) + " of " + std::to_string(filter.read) + ",";
+                Check(config.row_filters.size() == 2 && config.row_filters[0].read == 400 &&
+                          config.row_filters[0].left_out == 10 && config.row_filters[1].read == 390 &&
+                          config.row_filters[1].left_out == 1 && config.excluded_files.size() == 11,
+                      std::string(example) + ": 10 recordings are mostly silence and one is left out by its name:" + counts +
+                          " together " + std::to_string(config.excluded_files.size()));
+            }
+            auto executor = cyxwiz::AudioTrainingRecipe(read).make(config, config.batch_size, error);
             Check(executor != nullptr, std::string(example) + ": no training run (" + error + ")");
             if (executor) {
                 executor->Train(config.epochs, config.batch_size);
@@ -214,7 +231,10 @@ void TrainAudioExamples(const fs::path& repo) {
         Check(!loaded.empty() && config.audio_preprocessing.augmentation.RecordedNoise() == (loaded.size() > 1) &&
                   config.audio_preprocessing.augmentation.Room() == (loaded.size() > 1),
               std::string(example) + ": its noise and room recordings, and no others, reach the run");
-        for (const auto& name : loaded) cyxwiz::DataRegistry::Instance().UnregisterAudioDataset(name);
+        for (const auto& name : loaded) {
+            cyxwiz::DataRegistry::Instance().UnregisterAudioDataset(name);
+            cyxwiz::DataRegistry::Instance().UnregisterTabularDataset(cyxwiz::DataRegistry::ImageIndexName(name));
+        }
     }
     std::error_code ignored;
     fs::remove_all(work, ignored);
@@ -414,12 +434,12 @@ int main(int argc, char** argv) {
     cyxwiz::GraphCompilerDatasetHooks hooks;
     hooks.is_dataset_registered = [](const std::string&) { return false; };
     hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
-        return category == "text" || category == "image" || category == "audio" || category == "paired_speech";
+        return category == "text" || category == "image" || category == "audio";
     };
     hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
         if (category == "text") return cyxwiz::PreprocessingDomain::Text;
         if (category == "image") return cyxwiz::PreprocessingDomain::Image;
-        if (category == "audio" || category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
+        if (category == "audio") return cyxwiz::PreprocessingDomain::Audio;
         if (category == "timeseries") return cyxwiz::PreprocessingDomain::TimeSeries;
         return cyxwiz::PreprocessingDomain::Tabular;
     };
@@ -493,10 +513,12 @@ int main(int argc, char** argv) {
         root / "audio" / "test_11_raw_waveform_m5.cyxgraph",
         // Pre-emphasis, PCEN and extra values per frame; the recordings
         // without their silence; recorded noise and rooms (TOFIX251
-        // 251.21a-c). They also train below.
+        // 251.21a-c); a recipe with Row Filters over the recordings and Even
+        // Out the Level (TOFIX137). They also train below.
         root / "audio" / "test_12_pcen_frame_values.cyxgraph",
         root / "audio" / "test_13_voice_activity.cyxgraph",
         root / "audio" / "test_14_noise_and_rooms.cyxgraph",
+        root / "audio" / "test_15_sound_recipe.cyxgraph",
         // Conv1D with kernels 3, 4 and 5 side by side on text (TOFIX251
         // 251.20a). It also trains below.
         root / "branching" / "text_cnn_word_order.cyxgraph",
@@ -511,6 +533,15 @@ int main(int argc, char** argv) {
         // Taking noise out of recordings; test_noise_removal_example trains it
         // and cleans with it.
         root / "noise_removal" / "noise_removal.cyxgraph",
+        // Which recording says which text, in both forms of the loss;
+        // test_matching_pairs_example trains them.
+        root / "matching_pairs" / "matching_pairs_softmax.cyxgraph",
+        root / "matching_pairs" / "matching_pairs_sigmoid.cyxgraph",
+        // Which picture a caption describes; test_pictures_and_texts_example
+        // trains it.
+        root / "pictures_and_texts" / "pictures_and_texts.cyxgraph",
+        // A model that learns the rows it reads; test_odd_readings_example trains it.
+        root / "odd_readings" / "odd_readings.cyxgraph",
         // The five starters the empty canvas and the start page offer
         // (gui/starter_graphs.cpp); each trains on a sample in examples/datasets.
         root / "cats_dogs_classifier.cyxgraph",
@@ -556,7 +587,7 @@ int main(int argc, char** argv) {
                                 "audio/test_08_mel_conv1d_cnn.cyxgraph", "audio/test_09_mfcc_tdnn.cyxgraph",
                                 "audio/test_10_mfcc_deltas.cyxgraph", "audio/test_11_raw_waveform_m5.cyxgraph",
                                 "audio/test_12_pcen_frame_values.cyxgraph", "audio/test_13_voice_activity.cyxgraph",
-                                "audio/test_14_noise_and_rooms.cyxgraph",
+                                "audio/test_14_noise_and_rooms.cyxgraph", "audio/test_15_sound_recipe.cyxgraph",
                                 "branching/text_cnn_word_order.cyxgraph",
                                 "timeseries/airline_passengers_dense.cyxgraph"}) {
         std::ifstream in(root / starter);

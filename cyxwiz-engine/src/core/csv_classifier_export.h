@@ -2,14 +2,18 @@
 
 #include "code_export.h"
 #include "column_role_exclusions.h"
+#include "data_parts.h"
+#include "loader_settings_export.h"
 #include "loss_node_types.h"
 #include "pycyxwiz_device_export.h"
 #include "python_partition_export.h"
+#include "training_input_graph.h"
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
 #include <locale>
+#include <map>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -47,8 +51,10 @@ struct OptimizerSettings {
     nlohmann::json options;
 };
 
+// `rows_can_answer`: the Data Loader gives Data and Labels, so its Data wired to
+// the loss's Targets is every number the model reads.
 inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vector<gui::NodeLink>& links,
-                   const OptimizerSettings* selected = nullptr) {
+                   const OptimizerSettings* selected = nullptr, bool rows_can_answer = false) {
     using gui::NodeType;
     using Node = gui::MLNode;
     const auto param = [](const Node& node, const char* key, const char* fallback) -> std::string {
@@ -93,25 +99,50 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
         }
     }
 
+    // The pin the model reads and the label's, wherever a saved list puts them;
+    // a Data Loader without a list has Data, then Labels.
+    const std::vector<DataPin> pins = ReadablePins(param(loader, kPinsParameter, ""));
+    const auto is_label = [&pins](size_t pin) {
+        return pins.empty() ? pin == 1 : pin < pins.size() && pins[pin].from == DataPin::From::Label;
+    };
+    size_t data_pin = loader.outputs.size();
+    for (const auto& link : links)
+        for (size_t pin = 0; pin < loader.outputs.size(); ++pin)
+            if (link.to_node == order[3]->id && link.from_pin == loader.outputs[pin].id) data_pin = pin;
+    if (data_pin == loader.outputs.size() || is_label(data_pin)) return {};
+    const int data_id = loader.outputs[data_pin].id;
+    const auto gives_label = [&](int pin_id) {
+        for (size_t pin = 0; pin < loader.outputs.size(); ++pin)
+            if (loader.outputs[pin].id == pin_id) return is_label(pin);
+        return false;
+    };
+
     // Sorted order alone is insufficient. Check the actual feature and target wires.
     std::unordered_map<int, size_t> position;
     for (size_t i = 0; i < end; ++i) position.emplace(order[i]->id, i);
     std::vector<bool> connected(end);
-    bool labels = false;
+    bool labels = false, own_rows = false;
     for (const auto& link : links) {
         const auto it = position.find(link.to_node);
         if (it == position.end()) continue;
         const size_t i = it->second;
         const auto& dest = *order[i];
-        if (link.to_node == loss.id && link.from_node == loader.id && loader.outputs.size() > 1 &&
-            loss.inputs.size() > 1 && link.from_pin == loader.outputs[1].id && link.to_pin == loss.inputs[1].id) {
+        if (link.to_node == loss.id && link.from_node == loader.id && loss.inputs.size() > 1 &&
+            gives_label(link.from_pin) && link.to_pin == loss.inputs[1].id) {
             if (labels) return {};
             labels = true;
             continue;
         }
+        if (rows_can_answer && link.to_node == loss.id && loss.inputs.size() > 1 && link.to_pin == loss.inputs[1].id &&
+            (link.from_pin == data_id ||
+             (normalize && !normalize->outputs.empty() && link.from_pin == normalize->outputs.front().id))) {
+            if (labels || loss.type == NodeType::CrossEntropyLoss) return {};
+            labels = own_rows = true;
+            continue;
+        }
         if (i == 0 || connected[i] || link.from_node != order[i - 1]->id || dest.inputs.empty() ||
             order[i - 1]->outputs.empty() || link.to_pin != dest.inputs.front().id ||
-            link.from_pin != order[i - 1]->outputs.front().id) return {};
+            link.from_pin != (order[i - 1] == &loader ? data_id : order[i - 1]->outputs.front().id)) return {};
         connected[i] = true;
     }
     if (!labels || std::find(connected.begin() + 1, connected.end(), false) != connected.end()) return {};
@@ -125,12 +156,27 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
         double parsed = 0;
         return ReadNumber(value, parsed) && parsed == 0;
     };
-    if (label.empty()) return {{}, "CSV training requires a named label column."};
-    if (regression && (param(*order[end - 3], "units", "64") != "1" || LossTargetsLog1p(loss.parameters)))
+    // Parts alike by a column the script does not read: the example loop.
+    if (own_rows && !label.empty() && param(split, "stratified", "true") == "true") return {};
+    if (label.empty() && !own_rows) return {{}, "CSV training requires a named label column."};
+    if (regression && ((!own_rows && param(*order[end - 3], "units", "64") != "1") || LossTargetsLog1p(loss.parameters)))
         return {{}, "CSV regression requires a single Dense output and untransformed numeric targets."};
     bool readable = true;
-    const auto excluded = RoleKeptOutColumns(input, label, &readable);
+    auto excluded = RoleKeptOutColumns(input, label, &readable);
     if (!readable) return {{}, "Cannot export CSV training with unreadable Data Input column_roles. Check column roles."};
+    // The columns the model's pin names; else every one that no other pin does
+    // and that was not chosen to be read as another type of data.
+    const std::vector<std::string> columns = data_pin < pins.size() ? pins[data_pin].columns : std::vector<std::string>{};
+    if (columns.empty()) {
+        for (const DataPin& pin : pins)
+            for (const std::string& column : pin.columns)
+                if (column != label) excluded.emplace_back(column, "pin");
+        std::map<std::string, std::string> types;
+        std::string problem;
+        if (!ReadColumnTypes(param(input, kColumnTypesParameter, ""), types, problem)) return {{}, problem};
+        for (const auto& [column, type] : types)
+            if (type != kNumbersType && column != label) excluded.emplace_back(column, "type");
+    }
     float beta = 1.0f;
     if (loss.type == NodeType::SmoothL1Loss || loss.type == NodeType::HuberLoss) {
         const auto value = param(loss, "beta", "1.0");
@@ -173,6 +219,12 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
         return {{}, "CSV training requires a comma-separated header, row split, one batch per optimizer update, "
                     "constant learning rate, supported weight decay, no gradient clipping and an unweighted mean loss."};
 
+    if (const std::string group = training_input::GroupColumnOf(input, &split); !group.empty())
+        return {{}, "The split keeps the rows of one '" + group + "' together, which the exported script does not do: train it in Studio, or keep no "
+                    "column together (clear the Data Split's Keep together, and give the column another use than Group on the Data Input)."};
+
+    if (std::string refusal = ExportedBatchesRefusal(loader.parameters); !refusal.empty()) return {{}, std::move(refusal)};
+
     // Most graph fields are strings, even numeric fields. JSON quoting keeps paths
     // and column names data, even with quotes, backslashes or newlines.
     nlohmann::json settings = {
@@ -183,12 +235,14 @@ inline Recipe Read(const std::vector<const gui::MLNode*>& order, const std::vect
         {"std", normalize ? param(*normalize, "std", "1") : "1"},
         {"ratios", {param(split, "train_ratio", "0.8"), param(split, "val_ratio", "0.1"),
                     param(split, "test_ratio", "0.1")}},
-        {"stratified", param(split, "stratified", "true")}, {"split_shuffle", param(split, "shuffle", "true")},
+        {"stratified", own_rows ? "false" : param(split, "stratified", "true")}, {"split_shuffle", param(split, "shuffle", "true")},
         {"split_seed", param(split, "seed", "42")}, {"seed", param(loader, "seed", "42")},
         {"batch_size", param(loader, "batch_size", "32")}, {"epochs", param(loader, "epochs", "10")},
         {"validation_freq", param(loader, "validation_freq", "1")},
         {"shuffle", param(loader, "shuffle", "true")}, {"drop_last", param(loader, "drop_last", "false")}
     };
+    if (own_rows) settings["answer"] = "input";  // the loss compares the model with the row it read
+    if (!columns.empty()) settings["columns"] = columns;
     if (selected) {
         settings["optimizer"] = selected->name;
         settings["lr"] = selected->rate;
@@ -209,6 +263,8 @@ inline constexpr char kLoader[] = R"PY(
 
 OBJECTIVE = CONFIG["objective"]
 BETA = CONFIG["beta"]
+OWN_ROWS = CONFIG.get("answer") == "input"
+COLUMNS = CONFIG.get("columns")  # of the Data Loader's pin. None: every one
 def load_csv(path, *, include_names=False):
     from array import array
     features, labels = array("f"), array("d" if REGRESSION else "q")
@@ -216,13 +272,18 @@ def load_csv(path, *, include_names=False):
     with open(path, encoding="utf-8-sig", newline="") as stream:
         rows = csv.reader(stream, strict=True)
         header = next(rows, [])
-        if len(header) < 2 or len(set(header)) != len(header) or CONFIG["label"] not in header:
+        if len(set(header)) != len(header) or not OWN_ROWS and (len(header) < 2 or CONFIG["label"] not in header):
             raise ValueError(f"Expected distinct feature columns and label {CONFIG['label']!r}")
-        label = header.index(CONFIG["label"])
+        label = header.index(CONFIG["label"]) if CONFIG["label"] in header else -1
         excluded = dict(CONFIG["excluded"])
-        indices = [i for i, name in enumerate(header) if i != label and name not in excluded]
+        if COLUMNS and not set(COLUMNS) <= set(header):
+            raise ValueError(f"The CSV has no column {sorted(set(COLUMNS) - set(header))}")
+        indices = [i for i, name in enumerate(header)
+                   if i != label and name not in excluded and (not COLUMNS or name in COLUMNS)]
         if not indices:
             raise ValueError("No CSV features remain after applying Data Input column roles")
+        if OWN_ROWS and classes != len(indices):
+            raise ValueError(f"The model gives back {classes} numbers, and a row has {len(indices)}")
         if any(excluded.get(name) == "weight" for name in header):
             import warnings
             warnings.warn("Weight columns are excluded. Each row has equal weight, as in Studio.")
@@ -232,8 +293,8 @@ def load_csv(path, *, include_names=False):
             if len(row) != len(header):
                 raise ValueError(f"CSV line {rows.line_num}: wrong column count")
             try:
-                target = (float if REGRESSION else int)(row[label])
-                if excluded:
+                target = 0 if OWN_ROWS else (float if REGRESSION else int)(row[label])
+                if excluded or OWN_ROWS or COLUMNS:
                     features.extend(float(row[i]) for i in indices)
                 else:
                     row.pop(label)
@@ -251,7 +312,9 @@ def load_csv(path, *, include_names=False):
     if not len(y) or not np.isfinite(x).all():
         raise ValueError("Expected nonempty, finite float32 features")
     parts = partitions(y)
-    if REGRESSION:
+    if OWN_ROWS:
+        y = x  # the same array: Normalize scales both
+    elif REGRESSION:
         if np.max(np.abs(y)) > np.finfo(np.float32).max:
             raise ValueError("Regression target outside float32 range")
         # Match [B, 1] logits exactly. [B] would broadcast MSE across rows.
@@ -328,6 +391,8 @@ def _contract():
     contract = ["csv-v1", _FRAMEWORK, CONFIG["task"], CONFIG["label"], CONFIG["scale"], CONFIG["layers"]]
     if CONFIG["excluded"]:
         contract.append(CONFIG["excluded"])
+    if COLUMNS:
+        contract.append(COLUMNS)
     return json.dumps(contract)
 
 
@@ -549,7 +614,7 @@ def evaluate(model, x, y, rows):
         output = predict(model, x[ix])
         if REGRESSION:
             errors = output.astype(np.float64) - y[ix]
-            total += (np.abs(errors) if OBJECTIVE == "l1" else np.square(errors)).sum()
+            total += (np.abs(errors) if OBJECTIVE == "l1" else np.square(errors)).sum() / errors.shape[1]
         else:
             total += int((output.argmax(axis=1) == y[ix]).sum())
     return total / len(rows)

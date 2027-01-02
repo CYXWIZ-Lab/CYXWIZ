@@ -35,7 +35,7 @@ struct SmokeRunResult {
     int samples_seen = 0;
     int batches_seen = 0;
     float average_loss = 0.0f;
-    float last_accuracy = 0.0f;
+    float last_accuracy = 0.0f;  // below 0: the run has none (kNoAccuracy, run_measure.h)
     std::vector<ValidationIssue> issues;
     std::vector<DebugTraceRecord> traces;
     // The run was stopped by the caller before it finished.

@@ -938,7 +938,9 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadCSVToArrow(
     char decimal_point,
     bool use_threads,
     const CsvProgressCallback& progress_callback,
-    char quote_char) {
+    char quote_char,
+    const std::vector<std::string>& as_written,
+    std::string* problem) {
 
     std::string unique_name = GenerateUniqueName(name.empty() ? fs::path(path).stem().string() : name);
 
@@ -1001,7 +1003,7 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadCSVToArrow(
         ApplyCsvQuoteChar(parse_options, quote_char);
 
         auto convert_options = MakeTabularCsvConvertOptions(
-            missing_value_tokens, decimal_point);
+            missing_value_tokens, decimal_point, as_written);
         convert_options.include_columns = selected_columns;
 
         // Handle header
@@ -1102,6 +1104,7 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadCSVToArrow(
                 spdlog::error(
                     "LoadCSVToArrow: preflight schema read failed for '{}': {}",
                     path, initial_error);
+                if (problem) *problem = CsvProblemText(initial_error);
                 return nullptr;
             }
             if (progress_callback &&
@@ -1116,6 +1119,7 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadCSVToArrow(
                 spdlog::error(
                     "LoadCSVToArrow: read failed for '{}': {}; numeric fallback also failed: {}",
                     path, initial_error, retry_error);
+                if (problem) *problem = CsvProblemText(retry_error);
                 return nullptr;
             }
             spdlog::info(
@@ -1234,7 +1238,8 @@ DataRegistry::TabularLoadBackend DataRegistry::LoadTabularCSV(
     const CsvProgressCallback& progress_callback,
     std::string* load_status,
     const std::string& cache_directory,
-    char quote_char) {
+    char quote_char,
+    const std::vector<std::string>& as_written) {
 
     if (load_status) load_status->clear();
 
@@ -1274,7 +1279,8 @@ DataRegistry::TabularLoadBackend DataRegistry::LoadTabularCSV(
                 signature += std::to_string(column.size()) + ":" + column + ";";
             }
             return signature;
-        }();
+        }() +
+        (as_written.empty() ? std::string() : "|written=" + MissingValueTokensSignature(as_written));
     const std::string cache_path = ParquetBackedDataset::GetCacheFilePath(
         path, cache_signature, cache_directory);
     const bool cache_is_fresh =
@@ -1338,7 +1344,7 @@ DataRegistry::TabularLoadBackend DataRegistry::LoadTabularCSV(
         auto dataset = LoadCSVToArrow(path, name, has_header, delimiter,
                                       skip_rows, max_rows, missing_value_tokens,
                                       selected_columns, decimal_point,
-                                      use_threads, progress_callback, quote_char);
+                                      use_threads, progress_callback, quote_char, as_written, load_status);
         if (!dataset) {
             // LoadCSVToArrow only publishes after parsing succeeds, so an
             // earlier valid registration remains available on failure.
@@ -1412,7 +1418,9 @@ DataRegistry::TabularLoadBackend DataRegistry::LoadTabularCSV(
                                                        use_threads,
                                                        progress_callback,
                                                        quote_char,
-                                                       &observer)) {
+                                                       &observer,
+                                                       as_written,
+                                                       load_status)) {
             spdlog::error("LoadTabularCSV: CSV-to-Parquet conversion failed for '{}'", path);
             return TabularLoadBackend::Failed;
         }
@@ -1490,7 +1498,7 @@ DataRegistry::TabularLoadBackend DataRegistry::LoadTabularParquet(
                 spdlog::error("LoadTabularParquet: selected columns do not match '{}'", path);
                 return TabularLoadBackend::Failed;
             }
-            dataset = RegisterArrowTable(projected->GetArrowTable(), dataset->GetName());
+            dataset = RegisterArrowTable(projected->GetArrowTable(), dataset->GetName(), path);
         }
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -1710,7 +1718,7 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadJSONToArrow(
         spdlog::error("LoadJSONToArrow: {}", error);
         return nullptr;
     }
-    auto dataset = RegisterArrowTable(table, name.empty() ? fs::path(path).stem().string() : name);
+    auto dataset = RegisterArrowTable(table, name.empty() ? fs::path(path).stem().string() : name, path);
     if (dataset) {
         spdlog::info("LoadJSONToArrow: loaded JSON Lines '{}' ({} rows, {} cols)",
                      path, dataset->GetNumRows(), dataset->GetNumColumns());

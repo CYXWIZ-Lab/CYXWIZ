@@ -73,9 +73,8 @@ public:
     virtual ~IExecutableModel() = default;
 
     virtual Tensor Forward(const Tensor& input) = 0;
-    // A batch from a source with several named parts (Batch::fields, a
-    // paired speech set; TOFIX251 251.13): each part bound as an input on its
-    // own pin. A model that takes one input refuses it (Compile builds a graph
+    // A batch from a source with several named parts (Batch::fields, TOFIX251
+    // 251.13): each part bound as an input on its own pin. A model that takes one input refuses it (Compile builds a graph
     // model for such a source).
     virtual Tensor ForwardFields(const Batch& /*batch*/) {
         throw std::runtime_error("this model takes one input; the batch has named parts");
@@ -137,6 +136,9 @@ public:
     // The GetParameters() keys of frozen layers: kept and saved, never
     // stepped, and no gradient is expected for them.
     virtual std::set<std::string> GetFrozenParameterNames() const { return {}; }
+    // The GetParameters() keys that take no weight decay and no L1 or L2
+    // penalty, whatever the run's settings (Module::GetNoDecayNames).
+    virtual std::set<std::string> GetNoDecayParameterNames() const { return {}; }
     virtual void UpdateParameters(Optimizer* optimizer) = 0;
     // Every stored value, frozen layers and statistics included, in layer
     // order (SequentialModel::GetState). SetParameters accepts these names.
@@ -268,6 +270,7 @@ public:
     std::set<std::string> GetStateParameterNames() const override { return model_->GetStateParameterNames(); }
     std::map<std::string, Tensor> GetTrainableParameters() override { return model_->GetTrainableParameters(); }
     std::set<std::string> GetFrozenParameterNames() const override { return model_->GetFrozenParameterNames(); }
+    std::set<std::string> GetNoDecayParameterNames() const override { return model_->GetNoDecayParameterNames(); }
     void UpdateParameters(Optimizer* optimizer) override;
     std::vector<ModelStateEntry> GetState() override;
     size_t LayerCount() const override { return model_->Size(); }

@@ -34,7 +34,7 @@ Any folder of labelled images with two classes. It was made for the Kaggle
   side only; `identity` is the plain image (a baseline to compare with).
 - Type your own under `custom`: rows split by `;`, numbers by spaces.
   `1 2 1; 2 4 2; 1 2 1` with **Normalize** on is a soft blur.
-- **Data Studio > Explore > Images > What the model sees** shows a picked
+- **Data Studio > Explore > Samples > What the model sees** shows a picked
   image after each step, so you see the kernel's effect before training.
 - After a Local Debug run, **Studio Debugger > Model > Layers > Filters** on
   **Conv 16** shows the kernels the network learned on top of yours.

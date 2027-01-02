@@ -1,9 +1,11 @@
 #include "training_input_preparation.h"
 #include "training_input_graph.h"
 #include "graph_label_column.h"
+#include "graph_node_factory.h"
 #include "fitted_state_link.h"
 
 #include "fitted_model_step.h"
+#include "loss_node_types.h"
 #include "materialization_memory_guard.h"
 #include "node_executors/pipeline_operator_factory.h"
 #include "pipeline_runtime_capabilities.h"
@@ -93,11 +95,33 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     // column (owner D7, TOFIX272; the Data Split's wins, as at compile), so
     // each part keeps its share of events.
     bool time_to_event = false;
+    // A loss whose targets are a pin of their own says nothing of the label; nor
+    // does one whose targets come from such a pin through steps on it.
+    const auto learns_the_label = [&](const gui::MLNode& loss) {
+        int pin = loss.inputs.size() < 2 ? -1 : loss.inputs[1].id;
+        for (size_t guard = 0; pin >= 0 && guard <= nodes.size(); ++guard) {
+            const auto link = std::find_if(links.begin(), links.end(), [pin](const auto& l) { return l.to_pin == pin; });
+            const gui::MLNode* from = link == links.end() ? nullptr : FindNode(nodes, link->from_node);
+            if (!from) return true;
+            if (from->type == gui::NodeType::DataLoader)
+                return std::none_of(from->outputs.begin(), from->outputs.end(),
+                                    [&](const auto& out) { return out.id == link->from_pin && out.type != gui::PinType::Labels; });
+            pin = from->inputs.size() == 1 ? from->inputs.front().id : -1;
+        }
+        return true;
+    };
+    bool losses = false, labels_read = false;
     const auto downstream = CollectReachableNodeIds(split->id, links);
     for (const auto& node : nodes) {
         if (!downstream.count(node.id)) continue;
-        if (node.type == gui::NodeType::MSELoss || node.type == gui::NodeType::L1Loss ||
-            node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss)
+        if (IsBuiltInLossNodeType(node.type) ||
+            std::any_of(node.outputs.begin(), node.outputs.end(), [](const auto& pin) { return pin.type == gui::PinType::Loss; })) {
+            losses = true;
+            labels_read = labels_read || learns_the_label(node);
+        }
+        if ((node.type == gui::NodeType::MSELoss || node.type == gui::NodeType::L1Loss ||
+             node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss) &&
+            learns_the_label(node))
             policy.continuous_target = true;
         if (node.type == gui::NodeType::CoxLoss) time_to_event = true;
     }
@@ -118,9 +142,17 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     if (source_count == 1) policy.training_input = source_input->id;
     if (policy.label_column.empty()) policy.label_column = common_label;
     else if (source_count == 1) policy.label_column = SourceColumn(policy.label_column, feeder, nodes, links);
+    // Keep together as the source names it; a name the steps make stays, so that
+    // the marking says that the source has no such column.
+    if (const std::string group = DeclaredColumn(*split, kSplitGroupColumnParameter); !group.empty()) {
+        policy.group_column = source_count == 1 ? SourceColumn(group, feeder, nodes, links) : group;
+        if (policy.group_column.empty()) policy.group_column = group;
+    } else if (source_count == 1) {
+        policy.group_column = GroupColumnOf(*source_input, nullptr);
+    }
     if (time_to_event) {
         policy.continuous_target = false;
-        policy.stratify_column = source_input ? EventColumnOf(*source_input, split) : EventColumnOf(*split, nullptr);
+        policy.stratify_column = source_input ? EventColumnOf(*source_input, split) : DeclaredColumn(*split, "event_column");
     } else if (const auto model = FittedModelStepOf(nodes, links);
                model && model->kind == CrossValidationTarget::TimeToEvent) {
         // A graph that trains nothing, its time-to-event model fitted by the
@@ -134,7 +166,7 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         const std::string split_label = param(*split, "label_column");
         const bool own_label =
             !split_label.empty() && split_label != model->time_column && split_label != model->event_column;
-        if (const std::string split_event = EventColumnOf(*split, nullptr); !split_event.empty())
+        if (const std::string split_event = DeclaredColumn(*split, "event_column"); !split_event.empty())
             policy.stratify_column = split_event;
         else if (!own_label) {
             policy.stratify_column = model->event_column;
@@ -154,6 +186,11 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         policy.continuous_target = model->kind == CrossValidationTarget::Numbers;
     }
 
+    // No loss reads a label and none is named: the parts have no shares to
+    // keep, as at compile.
+    if (losses && !labels_read && policy.label_column.empty() && policy.stratify_column.empty() && !policy.whole_classes)
+        policy.stratified = false;
+
     // Supplied Validation / Test inputs: a Data Input straight on pin 1 / 2
     // (the compiler refuses steps there).
     for (const auto& link : links) {
@@ -171,9 +208,10 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
         if (policy.validation_input >= 0) policy.val = 0.0f;
         if (policy.test_input >= 0) policy.test = 0.0f;
         policy.train = std::max(0.0f, 1.0f - policy.val - policy.test);
+        if (policy.validation_input >= 0 && policy.test_input >= 0) policy.group_column.clear();  // no row is divided
         return policy;
     }
-    if (!policy.stratified && !policy.shuffle && !policy.whole_classes && !in_order_too) {
+    if (!policy.stratified && !policy.shuffle && !policy.whole_classes && policy.group_column.empty() && !in_order_too) {
         // Ordered data can wait for the batcher to split it only if no
         // preceding step learns from the rows. Otherwise mark the very
         // same ordered shares before fitting and include them in the cache key.

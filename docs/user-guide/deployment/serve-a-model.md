@@ -216,6 +216,12 @@ wait for it.
 - **Failed to load model: Failed to import model: ...**: the file is not a
   CyxWiz package the Engine can read, or its graph uses a node the server
   cannot rebuild. The reason follows the colon.
+- The reason ends with **needs the full length of a sample, which is known
+  only with the data set '...' loaded**: a layer of a model of recordings,
+  such as a Flatten, is sized by how long a recording is, and the package does
+  not say it. Export the model again, or load that data set (open its Data
+  Input and click **Apply**), then start the server again. See
+  [The CyxWiz package](../../concepts/model-formats.md#the-cyxwiz-package).
 - **Failed to start server: The server cannot listen on port ...**: another program uses
   the port. Pick another one.
 - A program gets 403 with `not_a_program`: a web page asked, or the program calls this

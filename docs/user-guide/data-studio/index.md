@@ -60,6 +60,7 @@ flowchart LR
 - [Profile a dataset](profile.md): column roles, texts as missing, image
   profiles.
 - [Look at an image dataset](explore-images.md)
+- [Look at and listen to a set of recordings](explore-recordings.md)
 - [Find missing values and outliers](missing-values-and-outliers.md)
 - [Correlation and distribution](correlation-and-distribution.md)
 - [Statistics](statistics.md): hypothesis tests and regression.
@@ -72,7 +73,8 @@ flowchart LR
 - [Plot a dataset](visualize.md)
 - [Run a plugin's analytics](plugin-analyses.md)
 - [Prepare data with a recipe](prepare.md)
-- [Prepare images with the image recipe](image-recipe.md)
+- [Prepare images with the recipe](image-recipe.md)
+- [Prepare recordings with a recipe](sound-recipe.md)
 - [SQL Workbench](sql-workbench.md): SQL and guided steps in a dialog.
 - [Quality Analyzer](quality-analyzer.md): find blurry, dark and duplicate
   images.

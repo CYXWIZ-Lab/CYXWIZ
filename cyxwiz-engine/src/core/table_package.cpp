@@ -5,6 +5,7 @@
 #include "csv_ingestion_options.h"
 #include "csv_records.h"
 #include "data_input_formats.h"
+#include "data_parts.h"
 #include "data_registry.h"
 #include "data_studio_publish.h"
 #include "dataset_lineage.h"
@@ -595,7 +596,7 @@ json CsvSettings(const gui::MLNode& source, const SourceFile& file) {
     // An empty list is a choice: the words Arrow knows are missing, no other.
     const std::string* missing = IsDelimited(file) ? Setting(source, "missing_value_tokens") : nullptr;
     const auto convert = MakeTabularCsvConvertOptions(
-        missing ? ParseMissingValueTokens(*missing) : DefaultTabularMissingValueTokens(), decimal_point);
+        missing ? ParseMissingValueTokens(*missing) : DefaultTabularMissingValueTokens(), decimal_point, ColumnsAsWritten(source.parameters));
 
     json settings;
     settings["delimiter"] = std::string(1, delimiter ? delimiter->front() : file.format == "tsv" ? '\t' : ',');
@@ -604,6 +605,10 @@ json CsvSettings(const gui::MLNode& source, const SourceFile& file) {
     settings["decimal"] = std::string(1, decimal_point);
     settings["skip_rows"] = skip_rows ? std::stoi(*skip_rows) : 0;
     settings["missing"] = convert.null_values;
+    if (!convert.as_written.empty()) {
+        settings["as_written"] = convert.as_written;
+        settings["missing_as_written"] = convert.own_missing;
+    }
     return settings;
 }
 
@@ -823,7 +828,7 @@ public:
     explicit SearchFrom(const fs::path& graph) : before_(GraphDataSearchDirectory()) {
         SetGraphDataSearchDirectoryFromGraphFile(graph.string());
     }
-    ~SearchFrom() { GraphDataSearchDirectory() = before_; }
+    ~SearchFrom() { SetGraphDataSearchDirectory(before_); }
     SearchFrom(const SearchFrom&) = delete;
     SearchFrom& operator=(const SearchFrom&) = delete;
 

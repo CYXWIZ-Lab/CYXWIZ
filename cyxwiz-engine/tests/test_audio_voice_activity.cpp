@@ -7,8 +7,8 @@
 // nothing above its background is kept whole and said; the counts are read back
 // with the set and shown in Properties; a graph without the node keeps the key
 // of its set, and each setting changes it; a Conv1D section that a trimmed
-// recording is too short for is refused before the first batch; a paired speech
-// set is trimmed with its pitch, and refused when a column gives its durations;
+// recording is too short for is refused before the first batch; the sounds of a
+// table are trimmed with their pitch, and refused when a column counts them;
 // a checkpoint's record gives the settings back and names what changed; clips
 // whose sound begins after the clip length train with it and not without.
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for, Strict.
@@ -16,6 +16,7 @@
 #include "audio_graph_test_util.h"
 #include "paired_speech_graph_test_util.h"
 #include "role_transform_test_util.h"
+#include "table_file_test_util.h"
 
 #include "../src/core/audio_clip_policy.h"
 #include "../src/core/audio_dataset_batcher.h"
@@ -27,7 +28,7 @@
 #include "../src/core/prepared_audio_set.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/properties_presentation.h"
-#include "../src/core/speech_batcher.h"
+#include "../src/core/sound_reader.h"
 #include "../src/gui/loaders/data_loader.h"
 
 #include <cyxwiz/audio_dsp.h>
@@ -66,7 +67,7 @@ void Check(bool condition, const std::string& message) {
 }
 
 const char* const kDataset = "audio_voice_activity";
-const char* const kSpeech = "speech";  // the paired graphs' set
+const char* const kSpeech = "speech";  // the table of recordings and their texts
 constexpr const char* kNode = "Voice Activity";
 
 class WarningLines : public spdlog::sinks::base_sink<std::mutex> {
@@ -501,28 +502,20 @@ void TestRecord() {
     Check(lost.empty(), "every setting reads back from the file as it was " + lost);
 }
 
-// Eight recordings with their text, of two speakers, silent at both ends.
-Entry WriteSpeech(const fs::path& folder) {
+// Eight recordings with their text, of two speakers, silent at both ends, and
+// the frames of each character, 76 in all. The table's file.
+fs::path WriteSpeech(const fs::path& folder) {
     fs::create_directories(folder / "wavs");
     std::ofstream out(folder / "metadata.csv", std::ios::binary);
-    out << "file|text|speaker\n";
+    out << "file|text|speaker|durations\n";
     for (size_t i = 0; i < 8; ++i) {
         std::vector<float> sound = Noise(9600, 100 + static_cast<uint32_t>(i));
         AddTone(sound, 3200, 3200 + 80 * i, 200.0 + 20.0 * static_cast<double>(i));
         const std::string name = "wavs/s" + std::to_string(i) + ".wav";
         cyxwiz::test::WriteAudio(folder / name, cyxwiz::test::kWav, kRate, sound);
-        out << name << "|say " << static_cast<char>('a' + i) << "|" << (i % 2 ? "ann" : "bob") << "\n";
+        out << name << "|say " << static_cast<char>('a' + i) << "|" << (i % 2 ? "ann" : "bob") << "|16 15 15 15 15\n";
     }
-    out.close();
-    Entry entry;
-    entry.paired = true;
-    entry.labeled_subdirs = false;
-    entry.csv_path = folder / "metadata.csv";
-    entry.folder_path = folder;
-    entry.target_sr = kRate;
-    entry.clip_mode = cyxwiz::AudioClipMode::Whole;
-    cyxwiz::LoadAudioManifest(entry);
-    return entry;
+    return folder / "metadata.csv";
 }
 
 // A Voice Activity between the audio pin and all that read it.
@@ -537,8 +530,8 @@ int TrimAudio(paired::Graph& g) {
     return node;
 }
 
-void TestPaired(const Entry& entry) {
-    std::cout << "paired speech\n";
+void TestSoundsOfATable() {
+    std::cout << "the sounds of a table\n";
     paired::Aligner a = paired::AlignerGraph();
     paired::AddSpeaker(a.g, a.embedding);
     paired::AddPitch(a.g, a.decoder);
@@ -547,11 +540,10 @@ void TestPaired(const Entry& entry) {
     Check(!config.HasErrors() && config.audio_preprocessing.voice_activity && config.audio_preprocessing.pitch,
           "the aligner and pitch graph with the silence out: " + paired::ErrorsOf(config));
     if (!config.HasErrors()) {
-        auto batcher = cyxwiz::MakeSpeechTrainingBatcher(entry, config, 4, cyxwiz::AudioTrainingSplit(config));
-        batcher->PrepareData();
+        const auto batcher = cyxwiz::test::BatcherOf(config, 4);
         batcher->PrepareFittedSteps({}, true);
-        const auto* set = batcher->PreparedSet();
-        const auto* pitch = batcher->PreparedPitch();
+        const auto* set = cyxwiz::PreparedSoundsOf(batcher->Find("audio"));
+        const auto* pitch = cyxwiz::PreparedPitchOf(batcher->Find("audio"));
         bool same = set && pitch && set->Count() == 8 && pitch->Count() == 8;
         // 9600 samples are 76 frames; the sound and its hold about 40.
         for (size_t i = 0; same && i < 8; ++i) same = set->Length(i) == pitch->Length(i) && set->Length(i) < 60;
@@ -587,15 +579,6 @@ void TestPaired(const Entry& entry) {
     TrimAudio(column.g);
     Check(Has(paired::ErrorsOf(paired::Compile(column.g)), cyxwiz::kSpeechSilenceDurationsRefusal),
           "durations from a column are refused by Compile: " + paired::ErrorsOf(paired::Compile(column.g)));
-    Entry counted = entry;
-    counted.durations_mode = cyxwiz::AudioDurationsMode::Column;
-    std::string refusal;
-    try {
-        cyxwiz::SpeechBatcher batcher(counted, config.audio_preprocessing, 4);
-    } catch (const std::exception& e) {
-        refusal = e.what();
-    }
-    Check(refusal == cyxwiz::kSpeechSilenceDurationsRefusal, "and by the batcher: " + refusal);
 }
 
 void TestTrains(const Entry& entry, const fs::path& root) {
@@ -627,9 +610,8 @@ int main() {
     try {
         cyxwiz::SetProjectCacheRoot(root / "project");
         const Entry entry = WriteQuietStarts(root / "tones");
-        const Entry speech = WriteSpeech(root / "speech");
+        const cyxwiz::test::LoadedTable speech(kSpeech, WriteSpeech(root / "speech"));
         cyxwiz::DataRegistry::Instance().RegisterAudioDataset(kDataset, entry);
-        cyxwiz::DataRegistry::Instance().RegisterAudioDataset(kSpeech, speech);
         TestSettings();
         TestPlace();
         TestPrepared(entry);
@@ -637,10 +619,9 @@ int main() {
         TestShortest(entry);
         TestProperties(entry);
         TestRecord();
-        TestPaired(speech);
+        TestSoundsOfATable();
         TestTrains(entry, root);
         cyxwiz::DataRegistry::Instance().UnregisterAudioDataset(kDataset);
-        cyxwiz::DataRegistry::Instance().UnregisterAudioDataset(kSpeech);
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
     }

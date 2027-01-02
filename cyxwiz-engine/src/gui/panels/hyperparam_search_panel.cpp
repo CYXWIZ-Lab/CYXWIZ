@@ -9,11 +9,13 @@
 #include "../../core/file_dialogs.h"
 #include "../../core/hyperparam_search_presentation.h"
 #include "../../core/live_graph_compile.h"
+#include "../../core/run_measure.h"
 
 #include <imgui.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 
@@ -71,11 +73,13 @@ void HyperparamSearchPanel::Render() {
         const auto saved = core::EngineConfig::Instance().GetSearchDefaults();
         if (followed_defaults_ != saved) {
             sp::ApplyDefaults(config_, saved);
+            sp::StartObjective(config_, objectives_, saved);
             followed_defaults_ = saved;
         }
     }
 
     if (!visible_) return;
+    if (!IsSearching()) FollowGraph();
     ImGui::SetNextWindowSize(ImVec2(760, 820), ImGuiCond_FirstUseEver);
     if (ImGui::Begin(ICON_FA_MAGNIFYING_GLASS_CHART " Hyperparameter Search###HyperparamSearch", &visible_)) {
         RenderHeader();
@@ -86,6 +90,19 @@ void HyperparamSearchPanel::Render() {
         ImGui::EndChild();
     }
     ImGui::End();
+}
+
+void HyperparamSearchPanel::FollowGraph() {
+    const TrainingConfiguration* compiled = CurrentCompile(node_editor_);
+    if (!compiled) return;  // while it is edited, what it had stands
+    const uint64_t serial = node_editor_->GetLiveCompile()->ResultSerial();
+    if (serial == followed_compile_) return;
+    followed_compile_ = serial;
+    auto objectives = sp::Objectives(compiled);
+    const auto same = [](const sp::Objective& a, const sp::Objective& b) { return a.label == b.label && a.reason == b.reason; };
+    if (std::equal(objectives.begin(), objectives.end(), objectives_.begin(), objectives_.end(), same)) return;
+    objectives_ = std::move(objectives);
+    sp::StartObjective(config_, objectives_, followed_defaults_.value_or(core::HyperparamSearchDefaults{}));
 }
 
 void HyperparamSearchPanel::RenderHeader() {
@@ -266,7 +283,7 @@ void HyperparamSearchPanel::RenderPicker() {
     ui::EndInsetList();
 }
 
-bool SearchSettingsFields(SearchConfig& config, bool show_combinations) {
+bool SearchSettingsFields(SearchConfig& config, const std::vector<sp::Objective>& objectives, bool show_combinations) {
     const ui::Tokens& t = ui::CurrentTokens();
     bool changed = false;
     static const char* const kStrategies[] = {"Grid", "Random", "Bayesian"};
@@ -312,13 +329,19 @@ bool SearchSettingsFields(SearchConfig& config, bool show_combinations) {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Score by");
     ImGui::SameLine(label_width);
-    const auto& objectives = sp::Objectives();
     const auto current = std::find_if(objectives.begin(), objectives.end(),
                                       [&config](const sp::Objective& o) { return config.objective == o.key; });
-    ImGui::SetNextItemWidth(std::min(240.0f, ImGui::GetContentRegionAvail().x));
-    if (ImGui::BeginCombo("##objective", current != objectives.end() ? current->label : objectives.front().label)) {
+    float widest = 0.0f;
+    for (const auto& objective : objectives) widest = std::max(widest, ImGui::CalcTextSize(objective.label.c_str()).x);
+    ImGui::SetNextItemWidth(std::min(std::max(240.0f, widest + ImGui::GetFrameHeight() + 16.0f),
+                                     ImGui::GetContentRegionAvail().x));
+    const std::string& shown = current != objectives.end() ? current->label : objectives.front().label;
+    if (ImGui::BeginCombo("##objective", shown.c_str())) {
         for (const auto& objective : objectives) {
-            if (ImGui::Selectable(objective.label, config.objective == objective.key)) {
+            const std::string label =
+                objective.label + (objective.reason.empty() ? "" : " \xC2\xB7 " + objective.reason);
+            if (ImGui::Selectable(label.c_str(), config.objective == objective.key,
+                                  objective.reason.empty() ? 0 : ImGuiSelectableFlags_Disabled)) {
                 config.objective = objective.key;
                 config.minimize = objective.minimize;
                 changed = true;
@@ -333,14 +356,16 @@ void HyperparamSearchPanel::RenderHowToSearch() {
     const ui::Tokens& t = ui::CurrentTokens();
     Heading("How to search");
     ImGui::BeginDisabled(IsSearching());
-    SearchSettingsFields(config_, true);
+    SearchSettingsFields(config_, objectives_, true);
     ImGui::EndDisabled();
 
     ImGui::Spacing();
     ui::BeginCard("##search_defaults_note");
     Wrapped("Not listed above, the DataLoader's own settings apply to every trial: its epochs, batch size and early "
             "stopping. The trials split the data as the graph's Data Split does. New searches start from the "
-            "defaults in Preferences > Search.",
+            "defaults in Preferences > Search.\n"
+            "A graph with its own measure (mean recall, C-index, SI-SDR gain, equal error rate) starts a search with "
+            "it. Choosing the loss stays possible.",
             t.text);
     ui::EndCard();
 }
@@ -372,6 +397,8 @@ void HyperparamSearchPanel::StartSearch() {
 
 void HyperparamSearchPanel::BeginTrials(TrialSetup setup) {
     if (stage_ != Stage::Preparing) return;
+    trials_measure_ = RunMeasureOf(setup.launched);
+    if (trials_measure_ && !trials_measure_->judges_run) trials_measure_.reset();
     auto shared = std::make_shared<const TrialSetup>(std::move(setup));
     search_engine_->SetTrialFunction([shared](const std::vector<TrialChange>& changes, const TrialCallbacks& callbacks) {
         return RunTrial(*shared, changes, callbacks);
@@ -475,11 +502,19 @@ void HyperparamSearchPanel::RenderBest(const std::vector<TrialResult>& results, 
 void HyperparamSearchPanel::RenderScoreBars(const std::vector<TrialResult>& results, int best_id) {
     const ui::Tokens& t = ui::CurrentTokens();
     const SearchConfig& ran = search_engine_->GetConfig();
-    ImGui::TextColored(t.text_dim, "%s per trial", sp::ObjectiveName(ran.objective).c_str());
-    float top = 0.0f;
-    for (const auto& r : results)
-        if (r.completed) top = std::max(top, ObjectiveValue(ran, r));
-    if (top <= 0.0f) top = 1.0f;
+    if (std::none_of(results.begin(), results.end(), [](const TrialResult& r) { return r.completed; })) return;
+    ImGui::TextColored(t.text_dim, "%s per trial", sp::ObjectiveName(ran.objective, trials_measure_.get()).c_str());
+    // The bars start at 0, or at the lowest score when one is below it (a gain in dB).
+    float top = 0.0f, bottom = 0.0f;
+    bool any = false;
+    for (const auto& r : results) {
+        if (!r.completed) continue;
+        const float value = ObjectiveValue(ran, r);
+        top = any ? std::max(top, value) : value;
+        bottom = std::min(bottom, value);
+        any = true;
+    }
+    if (top <= bottom) top = bottom + 1.0f;
 
     const float height = 90.0f;
     const float label_height = ImGui::GetTextLineHeight();
@@ -495,7 +530,7 @@ void HyperparamSearchPanel::RenderScoreBars(const std::vector<TrialResult>& resu
     for (size_t i = 0; i < n; ++i) {
         const TrialResult& r = results[i];
         const float x = at.x + 8.0f + static_cast<float>(i) * (bar + gap);
-        const float h = r.completed ? std::max(2.0f, (base - plot_top) * ObjectiveValue(ran, r) / top) : 4.0f;
+        const float h = r.completed ? std::max(2.0f, (base - plot_top) * (ObjectiveValue(ran, r) - bottom) / (top - bottom)) : 4.0f;
         const ImVec4 colour = !r.completed ? ui::WithAlpha(t.error, 0.55f) : r.trial_id == best_id ? t.accent_text : t.accent;
         draw->AddRectFilled(ImVec2(x, base - h), ImVec2(x + bar, base), ui::ToU32(colour), 3.0f, ImDrawFlags_RoundCornersTop);
         const std::string label = std::to_string(r.trial_id + 1);
@@ -512,12 +547,15 @@ void HyperparamSearchPanel::RenderTrialTable(const std::vector<TrialResult>& res
     const ui::Tokens& t = ui::CurrentTokens();
     const SearchConfig& ran = search_engine_->GetConfig();
     const bool regression = std::any_of(results.begin(), results.end(), [](const TrialResult& r) { return r.regression; });
-    const int columns = static_cast<int>(ran.space.parameters.size()) + 5;
+    const RunMeasure* measure = trials_measure_.get();
+    const bool usual = !measure || !measure->instead_of_accuracy;  // an accuracy or MAE column
+    const int columns = static_cast<int>(ran.space.parameters.size()) + 4 + (usual ? 1 : 0) + (measure ? 1 : 0);
     if (!ImGui::BeginTable("##trials", columns, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) return;
     ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("000").x);
     for (const auto& p : ran.space.parameters) ImGui::TableSetupColumn(p.name.c_str(), ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn("val loss", ImGuiTableColumnFlags_WidthStretch, 0.8f);
-    ImGui::TableSetupColumn(regression ? "MAE" : "accuracy", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+    if (usual) ImGui::TableSetupColumn(regression ? "MAE" : "accuracy", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+    if (measure) ImGui::TableSetupColumn(MeasureMidName(*measure).c_str(), ImGuiTableColumnFlags_WidthStretch, 0.9f);
     ImGui::TableSetupColumn("time", ImGuiTableColumnFlags_WidthStretch, 0.6f);
     ImGui::TableSetupColumn("status", ImGuiTableColumnFlags_WidthStretch, 0.8f);
     ImGui::TableHeadersRow();
@@ -533,14 +571,22 @@ void HyperparamSearchPanel::RenderTrialTable(const std::vector<TrialResult>& res
             ImGui::TextUnformatted(r ? sp::ValueText(p, *r).c_str() : "...");
         }
         ImGui::TableNextColumn();
-        if (r && r->completed) ImGui::Text("%.4g", r->val_loss);
-        else ImGui::TextColored(t.text_faint, r ? "-" : "...");
-        ImGui::TableNextColumn();
-        if (r && r->completed) {
-            if (regression) ImGui::Text("%.4g", r->val_mae);
-            else ImGui::Text("%.1f %%", r->val_accuracy * 100.0f);
-        } else {
-            ImGui::TextColored(t.text_faint, r ? "-" : "...");
+        if (r && r->completed && std::isfinite(r->val_loss)) ImGui::Text("%.4g", r->val_loss);
+        else ImGui::TextColored(t.text_faint, "%s", !r ? "..." : r->completed ? "none" : "-");
+        if (usual) {
+            ImGui::TableNextColumn();
+            if (r && r->completed) {
+                if (regression) ImGui::Text("%.4g", r->val_mae);
+                else if (!IsAccuracy(r->val_accuracy)) ImGui::TextColored(t.text_faint, "none");
+                else ImGui::Text("%.1f %%", r->val_accuracy * 100.0f);
+            } else {
+                ImGui::TextColored(t.text_faint, r ? "-" : "...");
+            }
+        }
+        if (measure) {
+            ImGui::TableNextColumn();
+            if (r && r->val_measure) ImGui::TextUnformatted(FineMeasureText(*measure, *r->val_measure).c_str());
+            else ImGui::TextColored(t.text_faint, "%s", !r ? "..." : r->completed ? "none" : "-");
         }
         ImGui::TableNextColumn();
         if (r) ImGui::TextColored(t.text_dim, "%.0f s", r->duration_seconds);

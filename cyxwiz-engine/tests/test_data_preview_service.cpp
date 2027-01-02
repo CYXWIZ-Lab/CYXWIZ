@@ -398,9 +398,9 @@ int main() {
     const auto headerless = gui::data_input::LoadDelimitedPreview(
         quoted_csv_path.string(), false, ',', 1, 1, 1);
     Check(headerless.error.empty() &&
-          headerless.columns == std::vector<std::string>({"Column1", "Column2", "Column3"}) &&
+          headerless.columns == std::vector<std::string>({"f0", "f1", "f2"}) &&
           headerless.rows.size() == 1 && headerless.rows.front() == quoted.rows.front(),
-          "first headerless record must provide both generated column names and the first data row");
+          "first headerless record must provide the column names the load gives and the first data row");
     const auto bounded = gui::data_input::LoadDelimitedPreview(
         quoted_csv_path.string(), true, ',', 1, 0, 2);
     Check(bounded.rows.size() == 1, "preview must honor its logical-record limit");

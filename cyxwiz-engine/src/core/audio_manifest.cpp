@@ -1,8 +1,8 @@
 #include "audio_manifest.h"
 
+#include "algorithms/sequential_mono_reader.h"
 #include "audio_clip_list.h"
 #include "datasets/class_order.h"
-#include "paired_speech_text.h"
 #include "path_text.h"
 #include "prepared_audio_set.h"
 #include "project_cache_dir.h"
@@ -44,10 +44,6 @@ AudioManifestRow RowOf(const AudioClip& clip) {
     row.bytes = clip.bytes;
     row.modified = clip.modified;
     row.unusable = clip.unusable;
-    row.text = clip.text;
-    row.speaker = clip.speaker;
-    row.durations = clip.durations;
-    row.line = clip.line;
     return row;
 }
 
@@ -79,17 +75,6 @@ std::string Fingerprint(const AudioClipList& list) {
             if (text.size() >= 65536) flush();
         }
     }
-    // Paired speech: each row's cells, each with its length (a transcript can
-    // hold the separator). Other sets never have these lines.
-    if (list.paired) {
-        text += "paired\n";
-        const auto cell = [](const std::string& value) { return std::to_string(value.size()) + ':' + value; };
-        for (const auto& clip : list.clips) {
-            text += "pair|" + cell(clip.name) + '|' + cell(clip.text) + '|' + cell(clip.speaker) + '|' +
-                    SpeechDurationsText(clip.durations) + '\n';
-            if (text.size() >= 65536) flush();
-        }
-    }
     if (!text.empty()) flush();
     if (!hasher.Finish(digest, error))
         throw std::runtime_error("the audio manifest's fingerprint cannot be computed: " + error);
@@ -97,7 +82,8 @@ std::string Fingerprint(const AudioClipList& list) {
 }
 
 // The decode facts an earlier Apply kept for these rows; false when there are
-// none (or not a whole file of them).
+// none (or not a whole file of them). A file that did not open then is left to
+// be checked again: another program may have had it.
 bool ReadKept(const fs::path& path, const AudioClipList& list, AudioManifest& manifest) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
@@ -113,6 +99,7 @@ bool ReadKept(const fs::path& path, const AudioClipList& list, AudioManifest& ma
             row.at(2).get_to(facts.frames);
             row.at(3).get_to(facts.rms);
             row.at(4).get_to(facts.unusable);
+            if (facts.unusable.starts_with(audio::kNotOpened) && list.clips[i].unusable.empty()) facts.unusable.clear();
         }
         return true;
     } catch (const std::exception& e) {
@@ -148,12 +135,14 @@ void Keep(const fs::path& path, const AudioManifest& manifest) {
     PruneAudioCache(path.parent_path());
 }
 
-// Decodes every listed file once (a file several rows name, once) and fills
-// what each holds.
-void CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, const AudioManifestProgress& progress) {
+// Decodes every listed file that is not known yet once (a file several rows
+// name, once) and fills what each holds. Whether one of them can be used.
+bool CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, const AudioManifestProgress& progress,
+                const AudioFileCheck& check) {
     std::map<std::string, std::vector<size_t>> rows_of;  // file -> its rows
     for (size_t i = 0; i < rows.size(); ++i)
-        if (rows[i].Usable()) rows_of[rows[i].path].push_back(i);
+        if (rows[i].Usable() && rows[i].frames == 0) rows_of[rows[i].path].push_back(i);
+    if (rows_of.empty()) return false;
     std::vector<const std::vector<size_t>*> files;
     files.reserve(rows_of.size());
     for (const auto& [name, indices] : rows_of) files.push_back(&indices);
@@ -164,7 +153,8 @@ void CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, 
     WorkerPool pool(static_cast<int>(std::max(1u, std::thread::hardware_concurrency())));
     pool.Run(files.size(), [&](size_t i) {
         if (stopped) return;
-        const AudioFileFacts facts = AudioProcessing::CheckAudio(list.clips[files[i]->front()].path);
+        const AudioClip& clip = list.clips[files[i]->front()];
+        const AudioFileFacts facts = check ? check(clip.name, clip.path) : AudioProcessing::CheckAudio(clip.path);
         for (const size_t r : *files[i]) {
             rows[r].sample_rate = facts.sample_rate;
             rows[r].channels = facts.channels;
@@ -177,11 +167,23 @@ void CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, 
         if (progress && (done % 32 == 0 || done == files.size()) && !progress(done, files.size())) stopped = true;
     });
     if (stopped) throw std::runtime_error("stopped");
+    return std::any_of(files.begin(), files.end(), [&](const auto* of_file) { return rows[of_file->front()].Usable(); });
 }
 
 }  // namespace
 
-void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManifestProgress& progress) {
+int UsualRate(const AudioManifest& manifest) {
+    std::map<int, size_t> files;
+    for (const auto& row : manifest.rows)
+        if (row.Usable()) ++files[row.sample_rate];
+    int usual = 0;
+    size_t most = 0;
+    for (const auto& [rate, count] : files)
+        if (count >= most) usual = rate, most = count;
+    return usual;
+}
+
+void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManifestProgress& progress, const AudioFileCheck& check) {
     const auto started = std::chrono::steady_clock::now();
     const fs::path folder = ProjectCacheDir("audio");
     AudioClipList list = ListAudioClips(entry);
@@ -190,13 +192,18 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
     manifest->rows.reserve(list.clips.size());
     const fs::path path = folder / (manifest->fingerprint + kExtension);
     const bool kept = ReadKept(path, list, *manifest);
-    if (!kept) {
+    if (!kept)
         for (const auto& clip : list.clips) manifest->rows.push_back(RowOf(clip));
-        CheckFiles(list, manifest->rows, progress);
-        Keep(path, *manifest);
+    bool learned = false;
+    try {
+        learned = CheckFiles(list, manifest->rows, progress, check);
+    } catch (...) {
+        Keep(path, *manifest);  // what was decoded until it was stopped
+        throw;
     }
+    if (learned || !kept) Keep(path, *manifest);
     manifest->class_names = std::move(list.class_names);
-    manifest->paired = list.paired;
+    manifest->file_of = std::move(list.file_of);
     if (!list.group_column.empty()) {
         // Numbered by name, not by row: the same CSV in another row order
         // splits alike (AssignGroupedSplitPartitions).
@@ -213,6 +220,7 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
             if (!list.clips[i].group.empty()) manifest->rows[i].group = index_of.at(list.clips[i].group);
     }
 
+    if (entry.target_sr <= 0) entry.target_sr = UsualRate(*manifest);
     // Not a fact of the file but of the sample rate asked for.
     size_t usable = 0;
     for (auto& row : manifest->rows) {
@@ -224,11 +232,11 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
                  manifest->rows.size(), manifest->class_names.size(),
                  kept ? "checked before (cache/audio)" : "each decoded once", seconds);
     for (const auto& row : manifest->rows)
-        if (!row.Usable()) spdlog::debug("Audio: '{}' is left out: {}", row.path, row.WhyLeftOut());
+        if (!row.Usable()) spdlog::debug("Audio: '{}' is left out: {}", row.path, row.unusable);
     // Of files given one by one, the caller asks each row.
     if (usable == 0 && entry.files.empty())
         throw std::runtime_error("none of the " + std::to_string(manifest->rows.size()) +
-                                 " recordings can be used, the first because: " + manifest->rows.front().WhyLeftOut());
+                                 " recordings can be used, the first because: " + manifest->rows.front().unusable);
     entry.num_samples = usable;
     entry.num_classes = manifest->class_names.size();
     entry.class_names = manifest->class_names;
@@ -268,13 +276,10 @@ std::string AudioManifestChange(const DataRegistry::AudioDatasetEntry& entry) {
             group >= 0 && static_cast<size_t>(group) < was.group_names.size() ? was.group_names[group] : std::string();
         if (was_group != clip.group)
             return "'" + clip.name + "' has another " + (now.group_column.empty() ? "group" : now.group_column);
-        if (it->second->text != clip.text) return "'" + clip.name + "' has another text";
-        if (it->second->speaker != clip.speaker) return "'" + clip.name + "' has another speaker";
-        if (it->second->durations != clip.durations) return "'" + clip.name + "' has other durations";
     }
     for (const auto& row : was.rows)
         if (!after.count(row.path)) return "'" + row.path + "' was removed";
-    return was.paired ? "the rows of the paired speech file changed" : "the rows of the labels CSV changed";
+    return "the rows of the labels CSV changed";
 }
 
 }  // namespace cyxwiz

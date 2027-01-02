@@ -16,7 +16,7 @@
 #include "../guided_editor.h"
 #include "../sql_editor_pane.h"
 #include "../table_grid.h"
-#include "image_recipe_view.h"
+#include "recipe_view.h"
 #include "transform_step_view.h"
 
 #include <cstdint>
@@ -33,6 +33,8 @@ struct SavedGraphTestAccess;
 
 namespace cyxwiz {
 
+class AudioPlayer;
+class SoundRecipe;
 class SqlPreviewWorker;
 
 class PrepareView {
@@ -53,6 +55,13 @@ public:
         message_ = std::move(text);
         message_error_ = true;
     }
+
+    // What the recipe of recordings plays with; and it stops when the page is
+    // not drawn.
+    void SetPlayer(AudioPlayer* player);
+    void Leave() { recipe_view_.Leave(); }
+    // The recipe opens with a step for what a check found (Profile's "Fix in Prepare").
+    void ProposeFor(const std::string& check, size_t count);
 
     std::function<void()> raise_canvas;              // brings CyxWiz Studio forward
     std::function<void(const std::vector<int>&)> show_on_canvas;
@@ -109,7 +118,9 @@ private:
     bool message_error_ = false;
 
     TransformStepView transform_;    // a scale, power or log step (TOFIX129 D2)
-    ImageRecipeView image_recipe_;   // an image graph's steps (TOFIX178 1.6)
+    RecipeView recipe_view_;         // a graph of pictures or recordings (TOFIX178 1.6, TOFIX137)
+    SoundRecipe* sounds_ = nullptr;  // its kind for recordings
+    bool show_sounds_ = false;       // of a table graph, the steps on the recordings that a column names
     TableGrid grid_;
     std::string grid_key_;           // node, dataset and completion shown
     std::shared_ptr<PartCounts> parts_;

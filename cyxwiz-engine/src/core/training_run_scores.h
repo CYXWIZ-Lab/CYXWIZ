@@ -1,43 +1,50 @@
 #pragma once
 
-#include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <optional>
 #include <string>
 #include <string_view>
 
 namespace cyxwiz {
 
+struct RunMeasure;
+struct RunMeasureValue;
+
 // Only the executor knows which of the scalar accumulators was populated.
 // Unknown is deliberate for older captures where zero could be a placeholder.
-enum class RunMetric { Unknown, Accuracy, Regression, Concordance, TokenAccuracy };
+// Concordance, SiSdrGain and MeanRecall are a run's own measure (run_measure.h).
+enum class RunMetric { Unknown, Accuracy, Regression, Concordance, TokenAccuracy, SiSdrGain, MeanRecall };
 
+// A file's; for a run's own measure, that measure's key.
 inline const char* MetricKey(RunMetric kind) {
     switch (kind) {
         case RunMetric::Accuracy: return "accuracy";
         case RunMetric::Regression: return "mae";
         case RunMetric::Concordance: return "c_index";
         case RunMetric::TokenAccuracy: return "token_accuracy";
+        case RunMetric::SiSdrGain: return "si_sdr_gain";
+        case RunMetric::MeanRecall: return "mean_recall";
         default: return "unknown";
     }
 }
 
 inline RunMetric ParseRunMetric(std::string_view key) {
-    for (auto k : {RunMetric::Accuracy, RunMetric::Regression, RunMetric::Concordance, RunMetric::TokenAccuracy})
+    for (auto k : {RunMetric::Accuracy, RunMetric::Regression, RunMetric::Concordance, RunMetric::TokenAccuracy,
+                   RunMetric::SiSdrGain, RunMetric::MeanRecall})
         if (key == MetricKey(k)) return k;
     return RunMetric::Unknown;
 }
 
-inline const char* RunMetricName(RunMetric kind) {
-    switch (kind) {
-        case RunMetric::Accuracy: return "Accuracy";
-        case RunMetric::Regression: return "MAE";
-        case RunMetric::Concordance: return "C-index";
-        case RunMetric::TokenAccuracy: return "Token accuracy";
-        default: return "Metric";
-    }
+inline bool IsOwnMeasure(RunMetric kind) {
+    return kind == RunMetric::Concordance || kind == RunMetric::SiSdrGain || kind == RunMetric::MeanRecall;
 }
+// Its words, unit and direction; null for the other kinds.
+const RunMeasure* MeasureOfMetric(RunMetric kind);
+// "Mean recall"; inside a sentence "mean recall".
+std::string RunMetricName(RunMetric kind);
+std::string RunMetricMidName(RunMetric kind);
+// The Train rows have a score too; false: only their loss.
+bool HasTrainScore(RunMetric kind);
 
 inline bool ScoreIsPercent(RunMetric kind) {
     return kind == RunMetric::Accuracy || kind == RunMetric::TokenAccuracy;
@@ -48,8 +55,8 @@ struct RunScore {
     float loss = 0.f;
     std::optional<float> value;
     std::optional<float> rmse;
-    std::string detail; // Existing concordance breakdown, when recorded.
-    bool no_pairs = false;
+    std::string detail; // The own measure's breakdown, when recorded.
+    bool no_pairs = false; // The own measure had nothing to compare.
     int64_t step = -1;
     uint64_t samples = 0;
     uint64_t sequence = 0;
@@ -63,43 +70,20 @@ struct TrainingRunScores {
     bool validation_skipped = false;
 };
 
-inline RunScore ReportScore(RunMetric kind, int epoch, float loss, float accuracy, float mae,
-                            float rmse, float concordance, const std::string& detail) {
-    RunScore score;
-    score.epoch = epoch;
-    score.loss = loss;
-    if (kind == RunMetric::Concordance) {
-        if (std::isfinite(concordance) && concordance >= 0.f) score.value = concordance;
-        else score.no_pairs = concordance < 0.f;
-        score.detail = detail;
-    } else if (kind == RunMetric::Regression) {
-        if (std::isfinite(mae)) score.value = mae;
-        if (std::isfinite(rmse)) score.rmse = rmse;
-    } else if (ScoreIsPercent(kind) && std::isfinite(accuracy)) {
-        score.value = accuracy;
-    }
-    return score;
-}
+// `measured`: the pass's value of the run's own measure; null when the pass has
+// none (Train rows without one) or the kind is not one.
+RunScore ReportScore(RunMetric kind, int epoch, float loss, float accuracy, float mae, float rmse,
+                     const RunMeasureValue* measured);
 
-inline std::string ScoreNumber(float v, bool percent = false) {
-    char result[64];
-    std::snprintf(result, sizeof result, percent ? "%.2f%%" : "%.4f", percent ? v * 100.0 : v);
-    return result;
-}
-
-inline std::string ScoreText(RunMetric kind, const RunScore& score, bool pending = false) {
-    if (kind == RunMetric::Unknown) return "Metric not recorded";
-    std::string out = RunMetricName(kind);
-    if (pending && !score.value) return out + " pending until epoch end";
-    if (!score.value) return out + (score.no_pairs ? " unavailable (no comparable pairs)" : " not recorded");
-    out += " " + ScoreNumber(*score.value, ScoreIsPercent(kind));
-    if (score.rmse) out += "    RMSE " + ScoreNumber(*score.rmse);
-    return out;
-}
-
-inline std::string CheckpointText(RunMetric kind, const RunScore& score) {
-    if (kind == RunMetric::Unknown) return "Selection metric not recorded";
-    if (kind == RunMetric::Concordance) return "Highest validation " + ScoreText(kind, score);
-    return "Lowest validation loss " + ScoreNumber(score.loss);
-}
+std::string ScoreNumber(float v, bool percent = false);
+// A value of the kind: "97.32%", "0.0410", "96.8 %".
+std::string ScoreValueText(RunMetric kind, float value);
+// Why a pass has no value: "no comparable pairs".
+std::string NothingMeasuredText(RunMetric kind);
+// "Mean recall 96.8 %"; empty for a training row that has the loss alone.
+std::string ScoreText(RunMetric kind, const RunScore& score, bool pending = false);
+// "Loss 0.3057    Mean recall 96.8 %".
+std::string LossAndScoreText(RunMetric kind, const RunScore& score, bool pending = false);
+// What chose the best epoch: "Highest validation mean recall 97.2 %".
+std::string CheckpointText(RunMetric kind, const RunScore& score);
 } // namespace cyxwiz

@@ -1,6 +1,7 @@
 #include "hyperparam_search_presentation.h"
 
 #include "nas_evaluator.h"
+#include "run_measure.h"
 
 #include <algorithm>
 #include <cmath>
@@ -171,16 +172,40 @@ std::string StrategyText(SearchStrategy strategy) {
     return {};
 }
 
-const std::vector<Objective>& Objectives() {
-    static const std::vector<Objective> objectives = {
-        {"val_loss", "Validation loss (lower)", true},
-        {"val_accuracy", "Validation accuracy (higher)", false},
-        {"val_mae", "Validation MAE (numbers)", true},
+std::vector<Objective> Objectives(const TrainingConfiguration* compiled) {
+    std::vector<Objective> objectives = {
+        {"val_loss", "Validation loss (lower)", true, {}},
+        {"val_accuracy", "Validation accuracy (higher)", false, {}},
+        {"val_mae", "Validation MAE (numbers)", true, {}},
     };
+    if (!compiled) return objectives;
+    objectives[0].reason = NoValidationLoss(*compiled);
+    if (!HasAccuracy(*compiled) || !objectives[0].reason.empty()) objectives[1].reason = "this graph has no accuracy";
+    if (!UsesRegressionMetrics(*compiled)) objectives[2].reason = "this graph predicts no numbers";
+    if (const auto measure = RunMeasureOf(*compiled); measure && measure->judges_run)
+        objectives.insert(objectives.begin(),
+                          {"val_measure", "The run's own measure: " + MeasureMidName(*measure) +
+                                              (measure->higher_is_better ? " (higher)" : " (lower)"),
+                           !measure->higher_is_better, {}});
     return objectives;
 }
 
-std::string ObjectiveName(const std::string& key) {
+void StartObjective(SearchConfig& config, const std::vector<Objective>& objectives,
+                    const core::HyperparamSearchDefaults& defaults) {
+    const auto pick = [&](const std::string& key) {
+        const auto it = std::find_if(objectives.begin(), objectives.end(), [&](const Objective& o) {
+            return o.reason.empty() && (key.empty() || o.key == key);
+        });
+        if (it == objectives.end()) return false;
+        config.objective = it->key;
+        config.minimize = it->minimize;
+        return true;
+    };
+    if (!pick("val_measure") && !pick(defaults.objective)) pick("");
+}
+
+std::string ObjectiveName(const std::string& key, const RunMeasure* measure) {
+    if (key == "val_measure" && measure) return "Validation " + MeasureMidName(*measure);
     if (key == "val_accuracy") return "Validation accuracy";
     if (key == "val_mae") return "Validation MAE";
     return "Validation loss";
@@ -192,12 +217,7 @@ void ApplyDefaults(SearchConfig& config, const core::HyperparamSearchDefaults& d
                                                         : SearchStrategy::Random;
     config.max_trials = defaults.trials;
     config.max_time_seconds = static_cast<float>(defaults.hours * 3600.0);
-    const auto& objectives = Objectives();
-    const auto it = std::find_if(objectives.begin(), objectives.end(),
-                                 [&defaults](const Objective& o) { return defaults.objective == o.key; });
-    const Objective& objective = it != objectives.end() ? *it : objectives.front();
-    config.objective = objective.key;
-    config.minimize = objective.minimize;
+    StartObjective(config, Objectives(nullptr), defaults);
 }
 
 core::HyperparamSearchDefaults DefaultsOf(const SearchConfig& config) {
@@ -257,13 +277,19 @@ RunStatus Status(bool running, SearchEnd end, int trial, int total, int epoch, i
 
 std::string ScoreText(const TrialResult& result) {
     if (!result.completed) return result.error_message;
-    char text[96];
-    if (result.regression) {
-        std::snprintf(text, sizeof(text), "Validation loss %.4g%sMAE %.4g", result.val_loss, kDot, result.val_mae);
-    } else {
-        std::snprintf(text, sizeof(text), "Validation loss %.4g%saccuracy %.1f %%", result.val_loss, kDot,
-                      result.val_accuracy * 100.0f);
+    std::string text;
+    const auto add = [&text](const std::string& figure) { text += (text.empty() ? "Validation " : kDot) + figure; };
+    const auto number = [](const char* format, double value) {
+        char figure[64];
+        std::snprintf(figure, sizeof(figure), format, value);
+        return std::string(figure);
+    };
+    if (std::isfinite(result.val_loss)) add(number("loss %.4g", result.val_loss));
+    if (!MeasuredInsteadOfAccuracy(result.measure)) {
+        if (result.regression) add(number("MAE %.4g", result.val_mae));
+        else if (IsAccuracy(result.val_accuracy)) add(number("accuracy %.1f %%", result.val_accuracy * 100.0));
     }
+    if (result.val_measure) add(MeasureMidName(*result.measure) + " " + FineMeasureText(*result.measure, *result.val_measure));
     return text;
 }
 

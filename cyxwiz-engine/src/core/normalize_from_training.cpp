@@ -6,6 +6,7 @@
 #include "held_training_input.h"
 #include "model_row_prediction.h"
 #include "normalize_divisor.h"
+#include "path_text.h"
 #include "normalize_statistics.h"
 #include "parquet_backed_dataset.h"
 
@@ -495,11 +496,14 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
             chunk.assign(items->begin() + static_cast<std::ptrdiff_t>(begin),
                          items->begin() + static_cast<std::ptrdiff_t>(std::min(items->size(), begin + chunk_items)));
             const auto batch = train.GetSourceSamples(chunk);
-            if (!batch || batch->data.NumElements() == 0 || batch->data.Shape().empty()) {
+            // The pin it scales, where the rows come in parts.
+            const BatchField* part = batch ? batch->FindField(pre.norm_part) : nullptr;
+            const Tensor* values = part ? &part->values : batch ? &batch->data : nullptr;
+            if (!values || values->NumElements() == 0 || values->Shape().empty()) {
                 error = "Normalize could not read the training rows to measure them";
                 return false;
             }
-            const auto& shape = batch->data.Shape();
+            const auto& shape = values->Shape();
             rows_of_columns = shape.size() == 2;
             if (pre.norm_per_column && !rows_of_columns) {
                 error = not_columns;
@@ -510,8 +514,8 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
                 error = "Normalize found training items of different shapes";
                 return false;
             }
-            const float* data = batch->data.ReadData<float>();
-            const size_t n = batch->data.NumElements();
+            const float* data = values->ReadData<float>();
+            const size_t n = values->NumElements();
             if (!running.Add(data, n, channels)) {
                 error = MissingValuesWords(train.SourceItemWord());
                 return false;
@@ -752,7 +756,7 @@ std::optional<FittedStep> NormalizationStep(const GraphPreprocessingConfig& pre)
     if (pre.norm_per_column) {
         // Only when set: one value and each channel keep the step they kept.
         step.state["per_column"] = {1.0};
-        step.text["columns"] = pre.norm_channel_names;
+        if (AllUtf8(pre.norm_channel_names)) step.text["columns"] = pre.norm_channel_names;  // a checkpoint holds no other
     }
     step.state["of"] = {static_cast<double>(pre.norm_measured_total)};
     step.text["unit"] = {pre.norm_measured_unit};

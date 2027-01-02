@@ -186,7 +186,7 @@ nlohmann::json DebugSupportBundleBuilder::DebugRunToJson(
 
 nlohmann::json DebugSupportBundleBuilder::CrashRunToJson(
     const CrashRunSummary& summary) {
-    return {
+    nlohmann::json j = {
         {"available", summary.available},
         {"suspected_crash", summary.suspected_crash},
         {"run_id", summary.run_id},
@@ -202,7 +202,6 @@ nlohmann::json DebugSupportBundleBuilder::CrashRunToJson(
         {"batch_size", summary.batch_size},
         {"sample_count", summary.sample_count},
         {"loss", summary.loss},
-        {"accuracy", summary.accuracy},
         {"file_path", "[REDACTED]"},
         {"warning", summary.warning},
         {"panel_events", summary.panel_events},
@@ -213,13 +212,15 @@ nlohmann::json DebugSupportBundleBuilder::CrashRunToJson(
         {"windows_report_id", summary.windows_report_id},
         {"windows_report_path", "[REDACTED]"}
     };
+    if (IsAccuracy(summary.accuracy)) j["accuracy"] = summary.accuracy;
+    return j;
 }
 
 nlohmann::json DebugSupportBundleBuilder::TrainingTraceToJson(
     const TrainingTraceSummary& summary) {
     nlohmann::json events = nlohmann::json::array();
     for (const auto& event : summary.recent_events) {
-        events.push_back({
+        nlohmann::json row = {
             {"timestamp", event.timestamp},
             {"run_id", event.run_id},
             {"stage", event.stage},
@@ -230,7 +231,6 @@ nlohmann::json DebugSupportBundleBuilder::TrainingTraceToJson(
             {"batch", event.batch},
             {"total_batches", event.total_batches},
             {"loss", event.loss},
-            {"accuracy", event.accuracy},
             {"duration_ms", event.duration_ms},
             {"cpu_allocated_bytes", event.cpu_allocated_bytes},
             {"cpu_peak_bytes", event.cpu_peak_bytes},
@@ -272,10 +272,12 @@ nlohmann::json DebugSupportBundleBuilder::TrainingTraceToJson(
             {"placement_fingerprint", event.placement_fingerprint},
             {"placement_entry_count", event.placement_entry_count},
             {"placement_summary", event.placement_summary}
-        });
+        };
+        if (IsAccuracy(event.accuracy)) row["accuracy"] = event.accuracy;
+        events.push_back(std::move(row));
     }
 
-    return {
+    nlohmann::json j = {
         {"available", summary.available},
         {"run_id", summary.run_id},
         {"status", summary.status},
@@ -285,7 +287,6 @@ nlohmann::json DebugSupportBundleBuilder::TrainingTraceToJson(
         {"latest_batch", summary.latest_batch},
         {"latest_total_batches", summary.latest_total_batches},
         {"latest_loss", summary.latest_loss},
-        {"latest_accuracy", summary.latest_accuracy},
         {"transfer_event_count", summary.transfer_event_count},
         {"transfer_known_bytes", summary.transfer_known_bytes},
         {"transfer_summary", summary.transfer_summary},
@@ -312,6 +313,8 @@ nlohmann::json DebugSupportBundleBuilder::TrainingTraceToJson(
         {"recent_events", events},
         {"warnings", summary.warnings}
     };
+    if (IsAccuracy(summary.latest_accuracy)) j["latest_accuracy"] = summary.latest_accuracy;
+    return j;
 }
 
 } // namespace cyxwiz

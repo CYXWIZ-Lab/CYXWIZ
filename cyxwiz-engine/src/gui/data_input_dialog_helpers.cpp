@@ -5,6 +5,7 @@
 #endif
 
 #include "node_config_dialog.h"
+#include "data_input_columns_page.h"
 #include "node_editor.h"
 #include "data_input_preview.h"
 #include "../core/async_task_manager.h"
@@ -126,9 +127,6 @@ void DataInputDialog::LoadColumnList() {
     }
 
     preview_columns_ = table.columns;
-    if (available_columns_ != table.columns || selected_columns_.size() != table.columns.size()) {
-        selected_columns_.assign(table.columns.size(), true);
-    }
     available_columns_ = std::move(table.columns);
     preview_data_ = std::move(table.rows);
     preview_total_rows_ = static_cast<int64_t>(preview_data_.size());
@@ -142,24 +140,13 @@ void DataInputDialog::LoadColumnList() {
 void DataInputDialog::RefreshColumnList() {
     SyncHdf5InspectorSource();
     ResetPreviewPaging();
-    std::string selected_label;
-    if (label_column_idx_ >= 0 &&
-        label_column_idx_ < static_cast<int>(available_columns_.size())) {
-        selected_label = available_columns_[label_column_idx_];
-    }
-
     preview_error_.clear();
     preview_columns_.clear();
     preview_data_.clear();
     available_columns_.clear();
-    selected_columns_.clear();
-    label_column_idx_ = -1;
 
     // A Text file's table has these columns whatever the text holds.
-    if (IsTextFileSource() && strlen(file_path_) > 0) {
-        available_columns_ = {"document_id", "split", "text"};
-        selected_columns_.assign(available_columns_.size(), true);
-    }
+    if (IsTextFileSource() && strlen(file_path_) > 0) available_columns_ = {"document_id", "split", "text"};
     const bool is_delimited = data_input::IsDelimitedPreviewSource(file_path_, detected_type_);
     const bool is_tabular_source =
         (file_category_ == FileCategory::Tabular ||
@@ -169,14 +156,6 @@ void DataInputDialog::RefreshColumnList() {
         LoadColumnList();
     }
 
-    if (!selected_label.empty()) {
-        for (int i = 0; i < static_cast<int>(available_columns_.size()); ++i) {
-            if (available_columns_[i] == selected_label) {
-                label_column_idx_ = i;
-                break;
-            }
-        }
-    }
     preview_loaded_ = false;
 }
 
@@ -366,13 +345,8 @@ void DataInputDialog::PollPreviewPageResult() {
         }
         preview_columns_.reserve(page.schema.size());
         for (auto& column : page.schema) preview_columns_.push_back(std::move(column.name));
-        if (available_columns_ != preview_columns_) {
-            available_columns_ = preview_columns_;
-            selected_columns_.assign(preview_columns_.size(), true);
-            label_column_idx_ = -1;
-        } else if (selected_columns_.size() != preview_columns_.size()) {
-            selected_columns_.assign(preview_columns_.size(), true);
-        }
+        // A table loaded in part does not have all the columns of its file.
+        if (available_columns_.empty() && columns_page_->Saved().loaded.empty()) available_columns_ = preview_columns_;
     }
 
     preview_backend_ = page.backend;
@@ -438,13 +412,10 @@ void DataInputDialog::BrowseFolder() {
 }
 
 std::string DataInputDialog::CurrentSourcePath() const {
-    // Paired speech is audio read from a table file, not a folder.
-    const bool uses_folder = data_input::UsesFolderPath(file_category_, text_layout_) && !paired_speech_;
-    return uses_folder ? std::string(folder_path_) : std::string(file_path_);
+    return data_input::UsesFolderPath(file_category_, text_layout_) ? std::string(folder_path_) : std::string(file_path_);
 }
 
 std::string DataInputDialog::CurrentSourceLabel() const {
-    if (paired_speech_) return "Paired speech file";
     return data_input::CurrentSourceLabel(file_category_, text_layout_);
 }
 
@@ -467,7 +438,7 @@ void DataInputDialog::SyncHdf5InspectorSource() {
     }
 
     const auto& project_root = cyxwiz::ProjectManager::Instance().GetProjectRoot();
-    const auto& graph_directory = cyxwiz::GraphDataSearchDirectory();
+    const auto graph_directory = cyxwiz::GraphDataSearchDirectory();
     const auto launch_directory = cyxwiz::EngineLaunchDirectory();
     // Avoid repeating the resolver's filesystem probes on every render pass.
     if (hdf5_source_path_ != file_path_ ||

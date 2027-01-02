@@ -53,8 +53,8 @@ flowchart LR
 2. **A model trained against its own PyTorch export.** `test_oracle_train`
    trains small zoo models (an MLP with batch norm, a GRU regressor, a
    transformer encoder classifier, a residual block on image rows, a
-   bidirectional LSTM on token ids, a model on a paired speech set's named
-   pins with a padded durations target, 1-D layers in branches and beside
+   bidirectional LSTM on token ids, a model on the pins of recordings with
+   their texts with a padded durations target, 1-D layers in branches and beside
    recurrent and attention layers on rows shorter than a kernel, recurrent
    layers on window rows, a voice model) for a few steps and compares every
    step with PyTorch running the Engine's own generated PyTorch code for the
@@ -177,7 +177,8 @@ code export, write the exports with `test_oracle_train --write-exports
 <fixtures>/data_parity`), rerun the matching generator, then update the
 manifest. The generator rewrites every model, and PyTorch's results move in
 the last bits with its thread count: keep the committed records of the
-models you did not change. The folder's `README.md` lists every current test
+models you did not change (`generate_train_trajectory_fixtures.py --only
+<model> ...` keeps them for you). The folder's `README.md` lists every current test
 and case.
 
 ## Related

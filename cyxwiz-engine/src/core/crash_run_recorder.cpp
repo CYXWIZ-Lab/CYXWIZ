@@ -218,7 +218,7 @@ void CrashRunRecorder::StartTrainingRun(const TrainingConfiguration& config,
     batch_size_ = batch_size;
     sample_count_ = sample_count;
     loss_ = 0.0f;
-    accuracy_ = 0.0f;
+    accuracy_ = kNoAccuracy;
     metric_ = RunMetric::Unknown;
     last_train_ = {};
     domain_ = DomainName(config.preprocessing_domain);
@@ -429,7 +429,7 @@ std::optional<CrashRunSummary> CrashRunRecorder::LoadLastRun() {
         summary.batch_size = j.value("batch_size", 0);
         summary.sample_count = j.value("sample_count", static_cast<size_t>(0));
         summary.loss = j.value("loss", 0.0f);
-        summary.accuracy = j.value("accuracy", 0.0f);
+        summary.accuracy = j.value("accuracy", kNoAccuracy);
         summary.metric = ParseRunMetric(j.value("metric", ""));
         summary.last_train = j.value("last_train", RunScore{});
         summary.file_path = PathText(path);
@@ -498,7 +498,6 @@ void CrashRunRecorder::WriteLocked() {
             {"batch_size", batch_size_},
             {"sample_count", sample_count_},
             {"loss", loss_},
-            {"accuracy", accuracy_},
             {"metric", MetricKey(metric_)},
             {"last_train", last_train_},
             {"failure_reason", failure_reason_},
@@ -509,6 +508,7 @@ void CrashRunRecorder::WriteLocked() {
             {"active_model_provenance", active_model_provenance_},
             {"panel_events", panel_events_}
         };
+        if (IsAccuracy(accuracy_)) j["accuracy"] = accuracy_;
 
         // Atomic replace: LoadLastRun() may read concurrently and must
         // never see a truncated document (tofix94). If the replace fails

@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 #include <vector>
@@ -71,7 +72,7 @@ ClassPartCounts CountRecordings(const TrainingConfiguration& config, const Audio
 
 ClassPartCounts CountImages(const TrainingConfiguration& config) {
     ClassPartCounts counts;
-    const auto images = GraphImageSplit(config.dataset_name, ImageSplitOf(config), config.image_excluded_files);
+    const auto images = GraphImageSplit(config.dataset_name, ImageSplitOf(config), config.excluded_files);
     if (!images || !images->known) {
         counts.reason = images && !images->reason.empty() ? images->reason : NotLoaded(config);
         return counts;
@@ -137,43 +138,87 @@ ClassPartCounts CountTable(const TrainingConfiguration& config, const std::share
     return counts;
 }
 
-// The live compile runs at every edit: a table's column is read once per
-// loaded table, label column and split.
-ClassPartCounts KeptTableCounts(const TrainingConfiguration& config, const std::string& label) {
+// The live compile runs at every edit: a table's columns are read once per
+// loaded table, columns and split. `count` may throw the reason, which `refused`
+// makes the counts of. Nothing when the table is not loaded.
+template <typename Counts, typename Count, typename Refused>
+std::optional<Counts> KeptForTable(const TrainingConfiguration& config, const std::string& label, const std::string& group, Count count, Refused refused) {
     const auto arrow = GraphArrowDataset(config.dataset_name);
     const auto parquet = GraphParquetDataset(config.dataset_name);
     const bool in_memory = arrow && arrow->GetArrowTable();
-    if (!in_memory && !parquet) {
-        ClassPartCounts counts;
-        counts.reason = NotLoaded(config);
-        return counts;
-    }
+    if (!in_memory && !parquet) return std::nullopt;
     const std::shared_ptr<const void> identity = GraphTableIdentity(config.dataset_name);
     struct Kept {
         std::weak_ptr<const void> table;
-        ClassPartCounts counts;
+        Counts counts;
     };
-    using Key = std::tuple<const void*, std::string, float, float, float, uint32_t, bool, bool>;
+    using Key = std::tuple<const void*, std::string, std::string, float, float, float, uint32_t, bool, bool>;
     static std::mutex mutex;
     static std::map<Key, Kept> kept;
     const SampleSplitSettings split = TableSplitOf(config);
-    const Key key{identity.get(), label,      split.train,   split.val,
+    const Key key{identity.get(), label,      group,         split.train,        split.val,
                   split.test,     split.seed, split.shuffle, split.whole_classes};
     {
         std::lock_guard<std::mutex> lock(mutex);
         const auto found = kept.find(key);
         if (found != kept.end() && found->second.table.lock() == identity) return found->second.counts;
     }
-    ClassPartCounts counts;
+    Counts counts;
     try {
-        counts = CountTable(config, in_memory ? arrow : nullptr, parquet, label);
+        counts = count(in_memory ? arrow : nullptr, parquet);
     } catch (const std::exception& e) {
-        counts = {};
-        counts.reason = e.what();
+        counts = refused(e.what());
     }
     std::lock_guard<std::mutex> lock(mutex);
     for (auto it = kept.begin(); it != kept.end();) it = it->second.table.expired() ? kept.erase(it) : std::next(it);
     kept[key] = Kept{identity, counts};
+    return counts;
+}
+
+ClassPartCounts KeptTableCounts(const TrainingConfiguration& config, const std::string& label) {
+    const auto refused = [&](std::string reason) {
+        ClassPartCounts counts;
+        counts.reason = std::move(reason);
+        return counts;
+    };
+    const auto counts = KeptForTable<ClassPartCounts>(
+        config, label, {}, [&](const auto& arrow, const auto& parquet) { return CountTable(config, arrow, parquet, label); }, refused);
+    return counts ? *counts : refused(NotLoaded(config));
+}
+
+GroupPartCounts CountTableGroups(const TrainingConfiguration& config, const std::shared_ptr<ArrowDataset>& arrow,
+                                 const std::shared_ptr<ParquetBackedDataset>& parquet, const std::string& label, const std::string& group) {
+    GroupPartCounts counts;
+    const auto schema = arrow ? arrow->GetSchema() : parquet->GetSchema();
+    if (schema && schema->GetFieldIndex(kSplitPartitionColumn) >= 0) return counts;
+    const SampleSplitSettings split = TableSplitOf(config);
+    if (split.whole_classes) {
+        if (arrow) {
+            const auto made = AddSplitPartitionColumn(arrow->GetArrowTable(), SharedSplitOptions(config, label, "Data Split", schema));
+            if (!made.ok()) throw std::runtime_error(made.status().message());
+        } else if (const std::string apart = GroupsAcrossClasses(*parquet, label, group); !apart.empty()) {
+            throw std::runtime_error(apart);
+        }
+        counts.known = true;
+        return counts;
+    }
+    if (arrow) {
+        const auto made = GroupedSplitOfColumn(*arrow->GetArrowTable(), group, split.train, split.val, split.test, split.shuffle, split.seed);
+        if (!made.ok()) throw std::runtime_error(made.status().message());
+        if (std::string refusal = GroupsRefusal(group, made->group_count, made->asked); !refusal.empty() && !made->partitions.empty())
+            throw std::runtime_error(refusal);
+        counts.groups = made->group_count;
+        for (size_t p = 0; p < 3; ++p) counts.rows[p] = made->rows[p];
+    } else {
+        std::string error;
+        const auto made = BuildParquetGroupSplit(*parquet, group, std::array<double, 3>{split.train, split.val, split.test}, split.shuffle, split.seed, error);
+        if (!made) throw std::runtime_error(error);
+        for (size_t p = 0; p < 3; ++p) {
+            counts.rows[p] = made->counts[p];
+            counts.groups += made->classes[p];
+        }
+    }
+    counts.known = counts.groups > 0;
     return counts;
 }
 
@@ -203,6 +248,23 @@ ClassPartCounts CountClassParts(const TrainingConfiguration& config, bool steps_
     }
     counts.whole_classes = config.dataset_roles.policy.whole_classes;
     return counts;
+}
+
+GroupPartCounts CountGroupParts(const TrainingConfiguration& config) {
+    const auto& policy = config.dataset_roles.policy;
+    if (policy.group_column.empty() || config.dataset_name.empty()) return {};
+    // Whole classes without a label are refused on their own (CompileWholeClasses).
+    const std::string label = policy.whole_classes ? config.target.primary_column : std::string();
+    if (policy.whole_classes && label.empty()) return {};
+    const auto counts = KeptForTable<GroupPartCounts>(
+        config, label, policy.group_column,
+        [&](const auto& arrow, const auto& parquet) { return CountTableGroups(config, arrow, parquet, label, policy.group_column); },
+        [](std::string problem) {
+            GroupPartCounts refused;
+            refused.problem = std::move(problem);
+            return refused;
+        });
+    return counts.value_or(GroupPartCounts{});
 }
 
 ClassWords ClassWordsFor(bool recordings) {

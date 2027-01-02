@@ -100,6 +100,20 @@
       "validation_level": "automated_contract"
     },
     {
+      "id": "audio_matching_pairs_softmax",
+      "path": "examples/cyxgraph/matching_pairs/matching_pairs_softmax.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train a text encoder and a sound encoder to find each other's half of a pair with the Softmax form, judged by the mean recall.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_matching_pairs_sigmoid",
+      "path": "examples/cyxgraph/matching_pairs/matching_pairs_sigmoid.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train a text encoder and a sound encoder to find each other's half of a pair with the Sigmoid form, judged by the mean recall.",
+      "validation_level": "automated_contract"
+    },
+    {
       "id": "audio_mel_spectrogram_features",
       "path": "examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph",
       "workflow_lane": "audio",
@@ -167,6 +181,13 @@
       "path": "examples/cyxgraph/audio/test_14_noise_and_rooms.cyxgraph",
       "workflow_lane": "audio",
       "objective": "Train on clips put in recorded rooms and among recorded noises from two Data Inputs of their own.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_sound_recipe",
+      "path": "examples/cyxgraph/audio/test_15_sound_recipe.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train on recordings that two Row Filters choose and Even Out the Level brings to one level before their silence is taken out.",
       "validation_level": "automated_contract"
     },
     {

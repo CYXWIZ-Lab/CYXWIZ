@@ -4,6 +4,7 @@
 #include "dense_optimizer_node.h"
 #include "loss_ignore_index.h"
 #include "label_policy.h"
+#include "matching_pairs.h"
 #include "noise_removal.h"
 #include "frozen_layers.h"
 #include "dense_activation_configuration_policy.h"
@@ -28,6 +29,7 @@
 #include "sequence_pool_layers.h"
 #include "speaker_layers.h"
 #include <arrayfire.h>
+#include <cyxwiz/layers/paired_embeddings.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cctype>
@@ -426,6 +428,14 @@ struct LayerWalk {
 // Of dropped layers, before their memory goes back to the device.
 constexpr size_t kWalkKeepsBytes = size_t{64} << 20;
 
+// The values of a row of `steps` steps. 0 steps: their number is not known (a
+// sound model read back without its recordings), and Compile then lets only
+// layers follow that take any number of steps, so none of them reads this.
+size_t ValuesOfSteps(size_t steps, size_t width, const char* layer) {
+    const size_t values = attention_dimensions::Elements({steps ? steps : 1, width}, layer);
+    return steps ? values : 0;
+}
+
 // Populate `model` with modules per config.layers. Returns false if
 // config produced zero layers. Logging is identical to the pre-extraction
 // path so existing training regression tests still match on log output.
@@ -752,7 +762,7 @@ bool BuildSequential(
                                  embedding_dim);
                     current_input_size = embedding_dim;
                 } else {
-                    const size_t new_size = attention_dimensions::Elements({seq_len, embedding_dim}, "Embedding");
+                    const size_t new_size = ValuesOfSteps(seq_len, embedding_dim, "Embedding");
                     CYXWIZ_BUILDER_INFO("  [{}] Embedding({} x {}) — shape "
                                  "[seq_len={}] -> [seq_len={}, embed={}], "
                                  "next Flatten/Dense sees {} features",
@@ -871,7 +881,7 @@ bool BuildSequential(
                 }
 
                 const auto downstream_features =
-                    attention_dimensions::Elements({current_sequence_length, d_model}, "TransformerEncoder");
+                    ValuesOfSteps(current_sequence_length, d_model, "TransformerEncoder");
                 CYXWIZ_BUILDER_INFO("  [{}] TransformerEncoder(d_model={}, heads={}, "
                              "ff={}, dropout={}) - output [batch, {}, {}]",
                              i, d_model, transformer_configuration.num_heads,
@@ -984,6 +994,19 @@ bool BuildSequential(
                 break;
             }
 
+            case gui::NodeType::PairedEmbeddings: {
+                // The end of two encoders (TOFIX222); the graph runtime feeds
+                // A and B (PairedEmbeddings::ForwardInputs).
+                PairedEmbeddingsSettings settings;
+                if (const std::string error = ReadPairedEmbeddings(layer_cfg.parameters, settings); !error.empty())
+                    throw std::invalid_argument("Paired Embeddings '" + layer_cfg.name + "': " + error);
+                model.Add<PairedEmbeddings>(settings.form, settings.start_scale, settings.start_bias);
+                CYXWIZ_BUILDER_INFO("  [{}] PairedEmbeddings({}, start_scale={}, start_bias={})", i,
+                                    kPairFormWords[static_cast<size_t>(settings.form)], settings.start_scale,
+                                    settings.form == MatchingPairsForm::Sigmoid ? settings.start_bias : 0.0f);
+                break;
+            }
+
             case gui::NodeType::LinearAttention: {
                 // Kernel self-attention over [batch, length, embed_dim] (TOFIX140 Group C).
                 const auto param = [&](const char* key, const char* fallback) {
@@ -1029,7 +1052,7 @@ bool BuildSequential(
                                     "output [batch, {}, {}]",
                                     i, embed_dim, heads, feature_map, causal, current_sequence_length, embed_dim);
                 current_input_size = next_is_sequence_layer ? embed_dim :
-                    attention_dimensions::Elements({current_sequence_length, embed_dim}, "LinearAttention");
+                    ValuesOfSteps(current_sequence_length, embed_dim, "LinearAttention");
                 break;
             }
 
@@ -1068,7 +1091,7 @@ bool BuildSequential(
                 }
 
                 const auto downstream_features =
-                    attention_dimensions::Elements({current_sequence_length, embed_dim}, "MultiHeadAttention");
+                    ValuesOfSteps(current_sequence_length, embed_dim, "MultiHeadAttention");
                 CYXWIZ_BUILDER_INFO("  [{}] MultiHeadAttention(embed_dim={}, heads={}, "
                              "dropout={}) - self-attention output [batch, {}, {}]",
                              i, embed_dim, transformer_configuration.num_heads,
@@ -1145,7 +1168,7 @@ bool BuildSequential(
                 }
 
                 const auto downstream_features =
-                    attention_dimensions::Elements({current_sequence_length, d_model}, "TransformerDecoder");
+                    ValuesOfSteps(current_sequence_length, d_model, "TransformerDecoder");
                 CYXWIZ_BUILDER_INFO("  [{}] {}(d_model={}, heads={}, "
                              "ff={}, dropout={}, repeat={}, step_signal={}) - output [batch, {}, {}]",
                              i, layer_cfg.type == gui::NodeType::CyxTransformerDecoder
@@ -1256,7 +1279,7 @@ bool BuildSequential(
                 const int slopes = prelu.slopes;
                 const float init = prelu.initial;
                 if (slopes > 1 && current_input_size != 0 && static_cast<size_t>(slopes) != current_input_size &&
-                    !(spatial_head && i < spatial_head->input_shapes.size())) {
+                    !(spatial_head && spatial_head->Inside(i))) {
                     throw std::runtime_error("invalid layer configuration at index " + std::to_string(i) +
                                              ": PReLU has " + std::to_string(slopes) + " slopes but its input has " +
                                              std::to_string(current_input_size) + " features");
@@ -1356,12 +1379,12 @@ bool BuildSequential(
                     current_input_size = step_channels;
                     break;
                 }
-                if (!spatial_head || i >= spatial_head->input_shapes.size()) {
+                if (!spatial_head || !spatial_head->Inside(i)) {
                     throw std::runtime_error(
                         "spatial layer at index " + std::to_string(i) +
                         " is outside the spatial head (Flatten before Dense)");
                 }
-                const auto& in_shape = spatial_head->input_shapes[i];
+                const auto& in_shape = spatial_head->layers[i].sample;
                 if (in_shape.size() != 3) {
                     throw std::runtime_error(
                         "spatial layer at index " + std::to_string(i) +
@@ -1453,7 +1476,7 @@ bool BuildSequential(
             // the input rows or after an Embedding (sequence_conv_section.h).
             // Adaptive Avg Pool: [H,W,C,N] -> [s,s,C,N] (torch AdaptiveAvgPool2d).
             case gui::NodeType::AdaptiveAvgPool: {
-                if (!spatial_head || i >= spatial_head->input_shapes.size()) {
+                if (!spatial_head || !spatial_head->Inside(i)) {
                     throw std::runtime_error("Adaptive Avg Pool at index " + std::to_string(i) +
                                              " is outside the spatial section (Flatten before Dense)");
                 }
@@ -1543,9 +1566,9 @@ bool BuildSequential(
                     add_length_reader(i, std::make_unique<SequenceStepsFlattenModule>());
                     if (layer_cfg.output_shape.size() == 1) current_input_size = layer_cfg.output_shape[0];
                     CYXWIZ_BUILDER_INFO("  [{}] SequenceFlatten [N,L,C] -> [N,{}]", i, current_input_size);
-                } else if (spatial_head && spatial_head->flatten_index == i) {
-                    model.Add<SpatialFlattenModule>(spatial_head->sample_shape);
-                    current_input_size = spatial_head->features;
+                } else if (spatial_head && spatial_head->Ends(i)) {
+                    model.Add<SpatialFlattenModule>(spatial_head->layers[i].sample);
+                    current_input_size = spatial_head->layers[i].features;
                     CYXWIZ_BUILDER_INFO("  [{}] SpatialFlatten [H,W,C,N] -> [N,{}]",
                                  i, current_input_size);
                 } else {
@@ -1771,8 +1794,8 @@ bool BuildSequential(
                 }
                 // Before Flatten / a global pool it normalises each channel of
                 // [H,W,C,N] (torch BatchNorm2d); after it, each feature (BatchNorm1d).
-                if (spatial_head && i < spatial_head->input_shapes.size()) {
-                    const auto& in_shape = spatial_head->input_shapes[i];
+                if (spatial_head && spatial_head->Inside(i)) {
+                    const auto& in_shape = spatial_head->layers[i].sample;
                     if (in_shape.size() != 3) {
                         throw std::runtime_error(
                             "BatchNorm at index " + std::to_string(i) +
@@ -1839,8 +1862,7 @@ bool BuildSequential(
                 }
                 if (config.preprocessing_domain == PreprocessingDomain::Text &&
                     !next_is_sequence_layer) {
-                    current_input_size = attention_dimensions::Elements({current_sequence_length, current_input_size},
-                                                                        "LayerNorm");
+                    current_input_size = ValuesOfSteps(current_sequence_length, current_input_size, "LayerNorm");
                 }
                 break;
             }
@@ -1876,6 +1898,7 @@ bool BuildSequential(
             case gui::NodeType::SISDRLoss:
             case gui::NodeType::MultiResolutionStftLoss:
             case gui::NodeType::AngularMarginLoss:
+            case gui::NodeType::MatchingPairsLoss:
             // Optimizers
             case gui::NodeType::SGD:
             case gui::NodeType::Adam:
@@ -1904,13 +1927,13 @@ bool BuildSequential(
                                                                               kSequencePoolStdEpsilon));
                     current_input_size =
                         widths * (layer_cfg.input_shape.empty() ? current_input_size : layer_cfg.input_shape.back());
-                } else if (spatial_head && spatial_head->flatten_index == i && widths == 1) {
+                } else if (spatial_head && spatial_head->Ends(i) && widths == 1) {
                     if (average) {
                         model.Add<GlobalAvgPool2DModule>();
                     } else {
                         model.Add<GlobalMaxPool2DModule>();
                     }
-                    current_input_size = spatial_head->features;
+                    current_input_size = spatial_head->layers[i].features;
                 } else {
                     throw std::runtime_error(
                         std::string(average ? "Global Avg Pool" : "Global Max Pool") + " at index " +
@@ -2267,6 +2290,9 @@ ResolvedLossConfiguration ResolveLossConfigurationImpl(
             out.reduction = Reduction::Mean;
             out.margin = ResolveAngularMargin(config.loss_params).margin;
             break;
+        case gui::NodeType::MatchingPairsLoss:
+            out.reduction = Reduction::Mean;
+            break;
         default:
             break;
     }
@@ -2406,6 +2432,18 @@ std::unique_ptr<Loss> BuildLossFromConfigImpl(const TrainingConfiguration& confi
             CYXWIZ_BUILDER_INFO("TrainingExecutor: Using Angular Margin loss (margin={}, scale={})",
                                 resolved.margin.value(), value);
             return std::make_unique<AngularMarginLoss>(value, resolved.margin.value(), Reduction::Mean);
+        }
+        case gui::NodeType::MatchingPairsLoss: {
+            // The form is the Paired Embeddings', which the compiler wrote here.
+            if (config.loss_params.count(kPairFormParameter) == 0)
+                throw std::runtime_error("Matching Pairs Loss has no form: it takes the form of the Paired Embeddings "
+                                         "before it");
+            PairedEmbeddingsSettings pairs;
+            if (const std::string error = ReadPairedEmbeddings(config.loss_params, pairs); !error.empty())
+                throw std::invalid_argument("Matching Pairs Loss: " + error);
+            CYXWIZ_BUILDER_INFO("TrainingExecutor: Using Matching Pairs loss ({}, mean over the rows)",
+                                kPairFormWords[static_cast<size_t>(pairs.form)]);
+            return std::make_unique<MatchingPairsLoss>(pairs.form, reduction);
         }
         case gui::NodeType::CoxLoss:
             // Breslow's partial likelihood over the batch, mean over its

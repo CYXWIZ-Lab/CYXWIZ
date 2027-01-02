@@ -1,22 +1,44 @@
 #pragma once
 
+#include <arrow/array.h>
+#include <arrow/array/builder_binary.h>
 #include <arrow/buffer.h>
 #include <arrow/csv/options.h>
 #include <arrow/csv/reader.h>
 #include <arrow/io/api.h>
+#include <arrow/record_batch.h>
 #include <arrow/type.h>
 
 #include <algorithm>
 #include <cctype>
 #include <functional>
 #include <fstream>
+#include <memory>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
 
 using CsvProgressCallback =
     std::function<bool(float, const std::string&)>;
+
+// What Arrow says of the line or the cell it could not read ("Row #17: Expected
+// 4 columns, got 5: ..."), on one line; empty when it names none.
+inline std::string CsvProblemText(const std::string& arrow_error) {
+    constexpr size_t kMost = 240;
+    constexpr std::string_view kLine = "CSV parse error: ";
+    size_t from = arrow_error.find(kLine);
+    if (from != std::string::npos) from += kLine.size();
+    else from = arrow_error.find("In CSV column");
+    if (from == std::string::npos) return {};
+    std::string text = arrow_error.substr(from, arrow_error.find_first_of("\r\n", from) - from);
+    if (text.size() <= kMost) return text;
+    size_t end = kMost;  // not inside a character
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end;
+    return text.substr(0, end) + "...";
+}
 
 inline const std::vector<std::string>& DefaultTabularMissingValueTokens() {
     // Arrow already recognizes common NULL spellings. Lowercase "na" is a
@@ -67,11 +89,23 @@ inline char QuoteCharFromParameter(const std::string* value) {
     return value->empty() ? '\0' : value->front();
 }
 
-inline arrow::csv::ConvertOptions MakeTabularCsvConvertOptions(
+// Arrow has one list of the words for a missing value, and a column of texts may
+// hold one of them as a text ("nan", "NA"). A column in `as_written`, whose type
+// on the Data Input reads texts (TypeOfData::as_written), is a text column whatever
+// its cells look like ("007"), and only an empty cell and the words of the Data
+// Input's own list are missing in it.
+struct TabularConvertOptions : arrow::csv::ConvertOptions {
+    std::vector<std::string> as_written;
+    std::vector<std::string> own_missing;
+};
+
+inline TabularConvertOptions MakeTabularCsvConvertOptions(
     const std::vector<std::string>& additional_null_values =
         DefaultTabularMissingValueTokens(),
-    char decimal_point = '.') {
-    auto options = arrow::csv::ConvertOptions::Defaults();
+    char decimal_point = '.',
+    const std::vector<std::string>& as_written = {}) {
+    TabularConvertOptions options{arrow::csv::ConvertOptions::Defaults(), as_written, additional_null_values};
+    options.own_missing.emplace_back();
     options.decimal_point = decimal_point;
     for (const auto& value : additional_null_values) {
         if (!value.empty() &&
@@ -81,8 +115,10 @@ inline arrow::csv::ConvertOptions MakeTabularCsvConvertOptions(
         }
     }
     // If inference legitimately chooses string, configured missing tokens
-    // still become null rather than surviving as literal sentinel values.
-    options.strings_can_be_null = true;
+    // still become null rather than surviving as literal sentinel values. With
+    // columns as written the reader does that, a column at a time.
+    options.strings_can_be_null = as_written.empty();
+    for (const std::string& column : as_written) options.column_types[column] = arrow::utf8();
     return options;
 }
 
@@ -189,12 +225,61 @@ inline std::shared_ptr<arrow::io::InputStream> ObservedCsvSource(std::shared_ptr
     return std::make_shared<ObservedInputStream>(std::move(file), observer);
 }
 
-inline arrow::Result<std::shared_ptr<arrow::csv::StreamingReader>>
+// A table's text columns with their missing cells, each by its own list.
+class MissingTextReader final : public arrow::RecordBatchReader {
+public:
+    MissingTextReader(std::shared_ptr<arrow::RecordBatchReader> reader, TabularConvertOptions options)
+        : reader_(std::move(reader)), options_(std::move(options)) {}
+    std::shared_ptr<arrow::Schema> schema() const override { return reader_->schema(); }
+    arrow::Status ReadNext(std::shared_ptr<arrow::RecordBatch>* out) override {
+        ARROW_RETURN_NOT_OK(reader_->ReadNext(out));
+        if (!*out) return arrow::Status::OK();
+        arrow::ArrayVector columns = (*out)->columns();
+        for (int c = 0; c < (*out)->num_columns(); ++c) {
+            const auto& written = options_.as_written;
+            const bool own = std::find(written.begin(), written.end(), (*out)->column_name(c)) != written.end();
+            const auto& missing = own ? options_.own_missing : options_.null_values;
+            auto& column = columns[static_cast<size_t>(c)];
+            if (column->type_id() == arrow::Type::STRING) {
+                ARROW_ASSIGN_OR_RAISE(column, WithMissing<arrow::StringBuilder>(column, missing));
+            } else if (column->type_id() == arrow::Type::BINARY) {
+                ARROW_ASSIGN_OR_RAISE(column, WithMissing<arrow::BinaryBuilder>(column, missing));
+            }
+        }
+        *out = arrow::RecordBatch::Make((*out)->schema(), (*out)->num_rows(), std::move(columns));
+        return arrow::Status::OK();
+    }
+
+private:
+    template <class Builder>
+    static arrow::Result<std::shared_ptr<arrow::Array>> WithMissing(const std::shared_ptr<arrow::Array>& column, const std::vector<std::string>& missing) {
+        const auto& cells = static_cast<const arrow::BinaryArray&>(*column);
+        const auto is_missing = [&](int64_t row) { return std::find(missing.begin(), missing.end(), cells.GetView(row)) != missing.end(); };
+        int64_t first = 0;
+        while (first < cells.length() && !is_missing(first)) ++first;
+        if (first == cells.length()) return column;
+        Builder builder;
+        ARROW_RETURN_NOT_OK(builder.Reserve(cells.length()));
+        ARROW_RETURN_NOT_OK(builder.ReserveData(cells.total_values_length()));
+        for (int64_t row = 0; row < cells.length(); ++row) {
+            if (row >= first && is_missing(row))
+                builder.UnsafeAppendNull();
+            else
+                builder.UnsafeAppend(cells.GetView(row));
+        }
+        return builder.Finish();
+    }
+
+    std::shared_ptr<arrow::RecordBatchReader> reader_;
+    TabularConvertOptions options_;
+};
+
+inline arrow::Result<std::shared_ptr<arrow::RecordBatchReader>>
 MakeStableCsvStreamingReader(
     const std::string& path,
     const arrow::csv::ReadOptions& read_options,
     const arrow::csv::ParseOptions& parse_options,
-    arrow::csv::ConvertOptions convert_options,
+    TabularConvertOptions convert_options,
     size_t* promoted_integer_columns = nullptr,
     bool promote_inferred_integers = false,
     std::shared_ptr<arrow::io::ReadableFile>* input_source = nullptr,
@@ -215,15 +300,18 @@ MakeStableCsvStreamingReader(
         convert_options);
     if (!reader_result.ok()) return reader_result.status();
 
+    const auto with_missing = [&convert_options](std::shared_ptr<arrow::RecordBatchReader> reader) {
+        return convert_options.as_written.empty() ? reader : std::make_shared<MissingTextReader>(std::move(reader), convert_options);
+    };
     auto reader = reader_result.ValueOrDie();
-    if (!promote_inferred_integers) return reader;
+    if (!promote_inferred_integers) return with_missing(std::move(reader));
 
     const size_t promoted = PromoteInferredCsvIntegersToDouble(
         reader->schema(), convert_options);
     if (promoted_integer_columns) {
         *promoted_integer_columns = promoted;
     }
-    if (promoted == 0) return reader;
+    if (promoted == 0) return with_missing(std::move(reader));
 
     // Reopen after the bounded inference block and parse the complete source
     // against the stable numeric schema. This prevents a column that starts
@@ -232,12 +320,13 @@ MakeStableCsvStreamingReader(
     if (!input_result.ok()) return input_result.status();
     input = input_result.ValueOrDie();
     if (input_source) *input_source = input;
-    return arrow::csv::StreamingReader::Make(
+    ARROW_ASSIGN_OR_RAISE(reader, arrow::csv::StreamingReader::Make(
         arrow::io::default_io_context(),
         ObservedCsvSource(input, observer),
         read_options,
         parse_options,
-        convert_options);
+        convert_options));
+    return with_missing(std::move(reader));
 }
 
 inline std::string MissingValueTokensSignature(

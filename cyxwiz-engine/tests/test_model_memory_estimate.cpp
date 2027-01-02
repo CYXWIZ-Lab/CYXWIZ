@@ -151,7 +151,10 @@ std::string Differences(const TrainingConfiguration& config, BuiltExecutableMode
     same("optimizer tensors", estimate.optimizer_tensors_per_parameter, built.optimizer->StateTensorsPerParameter());
 
     uint64_t outputs = config.input_shape.empty() ? config.input_size : Count(config.input_shape);
-    uint64_t caches = 0, working = 0, largest = 0;
+    uint64_t parts = 0, caches = 0, working = 0, largest = 0;
+    if (!config.loader_pins.Empty())  // the batch's columns, beside an input that is none
+        for (const CompiledFieldPin& field : config.fields)
+            if (field.role != FieldRole::Unwired) parts += (std::max<uint64_t>)(1, Count(field.sample_shape));
     std::map<size_t, uint64_t> backward, layer_working;  // each layer's two gradients, its modules' own values
     std::set<size_t> seen;
     same("modules", layers.provenance.size(), built.module_provenance.size());
@@ -182,7 +185,7 @@ std::string Differences(const TrainingConfiguration& config, BuiltExecutableMode
     same("gradient bytes", estimate.gradient_bytes, (trained + frozen) * 4);
     same("outputs", estimate.output_elements_per_sample, outputs);
     if (!RunsOnProvider(config)) {
-        same("activations", estimate.activation_elements_per_sample, outputs + caches);
+        same("activations", estimate.activation_elements_per_sample, outputs + parts + caches);
         same("backward", estimate.backward_elements_per_sample,
              config.RunsOnGraphRuntime() ? outputs + working : largest);
     }
@@ -406,6 +409,10 @@ void CheckStepSettings() {
           "the total is what is held and the larger moment");
 
     auto changed = config;
+    changed.prefetch_factor = 3;
+    Check(EstimateTrainingMemory(changed).total_bytes == plain.total_bytes + 3 * 2 * 1000 * 4,
+          "three batches of 2 rows made ahead wait on the device beside the one trained on");
+    changed.prefetch_factor = 0;
     changed.optimizer_type = T::Adam;
     const auto adam = EstimateTrainingMemory(changed);
     auto reduced = config;
@@ -763,6 +770,13 @@ void CheckProviderLayers() {
     const Layer lstm{T::LSTM, {{"hidden_size", "16"}, {"return_sequences", "false"}}}, head{T::Dense, {{"units", "2"}}};
     auto config = Chain("[32, 8]", {lstm, head});
     config.batch_size = 4;
+    config.loader.views_per_row = 3;
+    const auto views = both(config).first;
+    config.loader.views_per_row = 1;
+    config.batch_size = 12;
+    Check(views.batch_size == 12 && views.total_bytes == both(config).first.total_bytes,
+          "three views of 4 rows are a batch of 12 rows to the memory");
+    config.batch_size = 4;
     const auto [lstm_arrayfire, lstm_provider] = both(config);
     // Its output's and input's, and the largest tensor's
     const uint64_t gradients = (16 + 32 * 8) * 4 * 4 + 64 * 16 * 4;
@@ -881,6 +895,40 @@ void CheckSounds() {
 
 }  // namespace
 
+// A Matching Pairs Loss compares every row of the batch with every other. A large
+// batch's tables are more than the encoders' own backward pass, so the estimate's
+// backward pass is the loss's.
+void CheckMatchingPairs() {
+    namespace paired = test::paired_graph;
+    paired::InstallPairedSpeechSet("matching pairs", 48);
+    const bool cpu = af::getActiveBackend() == AF_BACKEND_CPU;
+    constexpr size_t kBatch = 2048;
+    for (const char* form : {"softmax", "sigmoid"}) {
+        const std::string name = std::string("matching pairs, ") + form;
+        const auto config =
+            paired::Compile(paired::MatchingPairsGraph({{"form", form}}, {{"batch_size", std::to_string(kBatch)}}).g);
+        CheckAgrees(name, config);
+        const auto estimate = EstimateTrainingMemory(config);
+        const auto loss = BuildLossFromConfig(config);
+        const Tensor rows = Tensor::Ones({kBatch, 2, std::string(form) == "sigmoid" ? size_t{7} : size_t{6}});
+        const Tensor items = Tensor::Zeros({kBatch, 14}, DataType::Int64);
+        loss->Backward(rows, items);  // both are on the device from here on
+        const DeviceBytes before = HeldBytes();
+        InUseWatch watch;
+        for (int pass = 0; pass < 3; ++pass) {
+            loss->Backward(rows, items);
+            af::sync();
+        }
+        const double seen = static_cast<double>(watch.Stop()) - static_cast<double>(before.in_use);
+        const double ratio = static_cast<double>(estimate.backward_bytes) / seen;
+        std::printf("  %-46s %8.1f MiB counted, %8.1f MiB in use: %.2f\n", name.c_str(), estimate.backward_bytes / kMiB,
+                    seen / kMiB, ratio);
+        const double at_least = cpu ? 0.9 : 0.6, at_most = cpu ? 1.1 : 1.6;
+        if (!cpu || !cpu_queue)
+            Check(ratio > at_least && ratio < at_most, name + ": the estimate is " + std::to_string(ratio) + " of the peak");
+    }
+}
+
 int main() {
     const char* const synchronous = std::getenv("AF_SYNCHRONOUS_CALLS");  // read by ArrayFire as it loads
     cpu_queue = !synchronous || std::string(synchronous) != "1";
@@ -904,7 +952,8 @@ int main() {
     run("measured steps", CheckMeasured);
     run("every layer", CheckFamilies);
     run("examples", CheckExamples);
-    run("sounds", CheckSounds);  // last: it tells the compiler of recordings under every name
+    run("sounds", CheckSounds);  // from here on the compiler is told of recordings under every name
+    run("matching pairs", CheckMatchingPairs);
     std::cout << checks << " checks, " << failures << " failed\n";
     return failures == 0 ? 0 : 1;
 }

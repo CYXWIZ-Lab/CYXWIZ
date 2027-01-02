@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-27
 related:
   - train-and-watch.md
   - class-imbalance.md
@@ -58,11 +58,13 @@ at training start.
 | Two classes or several yes/no labels | **BCE with Logits** | One logit per label |
 | Same, from probabilities | **BCE Loss** | Probabilities in 0 to 1 |
 | Numbers (regression) | **MSE Loss**; **L1 Loss** or **Smooth L1 Loss** / **Huber Loss** when outliers would dominate | One value per target |
+| The model's own input, without a label | **MSE**, **L1**, **Smooth L1** or **Huber Loss**; **BCE Loss** or **BCE with Logits** when every value is between 0 and 1 | As many values as a row. See [Train a model to give its own input back](learn-the-input-itself.md) |
 | Masks (segmentation) | **Soft Dice Loss**, **Tversky Loss**, **Jaccard / IoU Loss** | Probability masks, same shape as the targets |
 | A label per token (tagging, language models) | **CrossEntropy / Token CE** | Token logits |
 | Embeddings, pairs and triplets | **Contrastive Loss**, **Cosine Embedding Loss**, **Triplet Loss** | See [Metric learning](metric-learning.md) |
 | Classes that are to be compared, not only named (people by their voice) | **Angular Margin Loss** | The output of a **Cosine Dense**. See [Tell people apart by voice](tell-people-apart-by-voice.md) |
 | Time to event (a time and an event column; also called survival analysis) | **Cox Loss** | One log risk per row, no activation. See [Train a time-to-event model](time-to-event.md) |
+| Two parts of a row that belong together, such as recordings and their texts | **Matching Pairs Loss** | The output of a **Paired Embeddings**, which ends the two encoders |
 | Clean sound from noisy recordings | **SI-SDR Loss** with **Multi-Resolution STFT Loss** | Sound, from **Apply Mask**. See [Remove noise from recordings](remove-noise.md) |
 
 CrossEntropy and Focal Loss apply the softmax themselves, and BCE with
@@ -75,10 +77,11 @@ label column becomes each loss's targets is in [How training reads the
 label](labels-and-targets.md).
 
 Most losses have **Reduction**: `mean` (default), `sum` or `none`. The
-Preference Loss, the Cox Loss, the Angular Margin Loss and the two losses on
-sound have none: the Cox Loss is the mean over its batch's events, the Angular
-Margin Loss the mean over its batch's rows, the SI-SDR and Multi-Resolution STFT
-Losses the mean over the clips. The settings that matter most:
+Preference Loss, the Cox Loss, the Angular Margin Loss, the Matching Pairs Loss
+and the two losses on sound have none: the Cox Loss is the mean over its batch's
+events, the Angular Margin Loss and the Matching Pairs Loss the mean over their
+batch's rows, the SI-SDR and Multi-Resolution STFT Losses the mean over the
+clips. The settings that matter most:
 
 | Loss | Setting | Default | Effect |
 | --- | --- | --- | --- |
@@ -89,7 +92,7 @@ Losses the mean over the clips. The settings that matter most:
 | BCE with Logits | **Pos Weight** | 1.0 | Weight of the positive class. |
 | BCE with Logits | **Label Smoothing** | 0 | Targets become `t x (1 - e) + e / 2`. |
 | Smooth L1, Huber | `beta` | 1.0 | Where the loss changes from squared to linear. |
-| MSE, L1, Smooth L1, Huber | **Targets** | as they are | log(1 + target) compares the predictions with the log of the targets; for a paired speech set's durations only. See [Padded targets](#padded-targets). |
+| MSE, L1, Smooth L1, Huber | **Targets** | as they are | log(1 + target) compares the predictions with the log of the targets; only for frames counted for each character. See [Padded targets](#padded-targets). |
 | Tversky | `alpha`, `beta` | 0.5, 0.5 | Penalty of false positives and false negatives. |
 | Angular Margin Loss | **Margin**, **Grow over (epochs)** | 0.2, 10 | The angle (radians) the right class has to win by, and the epoch it has grown to that value by, from 0 in the first. Validation always reads the whole margin. The scale is the Cosine Dense's. |
 | Cox Loss | **Ties**, **Strata column** | Breslow, none | Breslow's approximation for tied times; the strata column scores the C-index inside each group (the loss is unchanged). |
@@ -97,9 +100,39 @@ Losses the mean over the clips. The settings that matter most:
 | Multi-Resolution STFT Loss | **Shape of the spectrum**, **Log magnitude** | 1, 1 | How much each of its two terms counts; 0 leaves one out. |
 | Multi-Resolution STFT Loss | **Window (ms)**, **Hop (ms)** | 10 and 2, 25 and 5, 50 and 10 | The three resolutions, in milliseconds. |
 
+## Matching pairs
+
+The [Matching Pairs Loss](../../reference/nodes/training/matching-pairs-loss.md)
+teaches two encoders which rows belong together: each row has to find its
+partner among the rows of its batch. No answer is right or wrong on its own, so
+such a run has no accuracy. It has its loss and its **mean recall**:
+
+- The mean recall says how often a row finds its own item among the first 1, 5
+  and 10 rows of the other side, over the whole Validation or Test part. The best
+  checkpoint and early stopping follow the highest validation value. Read it
+  beside the number of rows and what luck gives: see
+  [Read the recall of matching pairs](recall-of-matching-pairs.md).
+- The **Form** is set on the **Paired Embeddings** before the loss. **Sigmoid**, the
+  default, asks of each pair on its own whether it matches. **Softmax** lets each
+  row pick its partner among the rows of the batch, and gains more from large
+  batches. On 5,024 recordings of a real voice, in batches of 32, Sigmoid found
+  more partners in each of three runs
+  (`examples/cyxgraph/matching_pairs/README.md`, "A real voice").
+- In the Softmax form a model that guesses has a loss of ln(batch size), 2.08 for
+  a batch of 8. The loss depends on the batch size in both forms, so compare the
+  losses of runs with the same one.
+- With **Drop last** on, the Train part needs at least one full batch; Compile
+  refuses the graph otherwise.
+- **Run Test** gives the recalls and the loss over the test rows and keeps no
+  per-row results.
+- Rows with the same text count as the same item in training, validation and
+  Run Test.
+- **Code** exports the graph for PyTorch only: see
+  [Export the graph's code](speech-data.md#export-the-graphs-code).
+
 ## Padded targets
 
-A paired speech set's **audio** or **durations** pin can be the target of
+A **Sound** or a **Number list** pin of the Data Loader can be the target of
 MSE, L1, Smooth L1 or Huber Loss. Its rows are padded after their own
 frames or characters; these four losses read each row's length and count
 its real steps only, as a masked mean in PyTorch. With **Reduction** mean,
@@ -133,7 +166,7 @@ optimizer's **Loss** input, which takes any number of links.
 - **Run Test** shows the total and each loss with its weight.
 - Once the graph compiles, each loss's Properties card shows its **Weight**
   and the **Prediction** it reads (the head and its shape a sample); a loss
-  on a paired speech set's part adds its **Reduction** and **Target**. One
+  on one of several pins adds its **Reduction** and **Target**. One
   loss at weight 1 shows the card as before.
 - The [Training Dashboard](../../main-window/training-dashboard.md#a-graph-with-several-losses)
   shows the total and each loss: a card each, the loss chart's lines
@@ -147,7 +180,7 @@ optimizer's **Loss** input, which takes any number of links.
   when both compare it with the clean clips of a [noise removal
   graph](remove-noise.md)), and two losses that read the labels in different
   ways.
-- On a [paired speech set](speech-data.md), a loss's **Targets** come from
+- On [recordings with their texts](speech-data.md), a loss's **Targets** come from
   the Data Loader's pins, a **Monotonic Alignment** node's **Durations** or a
   **Duration Average**. Compile refuses targets made by another node of the
   model, such as a second encoder's output.
@@ -229,7 +262,7 @@ The settings shared by every optimizer, under **Schedule** in Properties:
 | `warmup_ratio` | 0.02 | The share of the updates spent warming up (with `one_cycle`, the share spent rising; 0.3 is usual). |
 | `min_lr_ratio` | 0.1 | Where the decay ends, as a fraction of the learning rate. |
 | `grad_clip_norm` | 0 (off) | Clips the gradients by their global norm before each update; see [Gradient clipping](../../reference/nodes/categories/training.md#gradient-clipping). |
-| `weight_decay_exclude` | `none` | AdamW and SGD: parameters that skip weight decay (`norms_and_biases`; AdamW also `norms_biases_embeddings`). |
+| `weight_decay_exclude` | `none` | AdamW and SGD: parameters that skip weight decay (`norms_and_biases`; AdamW also `norms_biases_embeddings`). The learned scale and bias of a **Paired Embeddings** never decay, whatever it says. |
 
 An optimizer's `lr_schedule` and a scheduler node both set the learning
 rate, so Compile refuses the pair: set `lr_schedule` to `none` or remove the
@@ -257,6 +290,8 @@ To find a good learning rate or other values automatically, see
 - Added in 1.0.8: the **SI-SDR Loss** and the **Multi-Resolution STFT Loss**
   for models that take noise out of recordings.
 - Added in 1.0.8: the **Angular Margin Loss** for embeddings learned from classes.
+- Added in 1.0.8: the **Matching Pairs Loss** for two encoders that learn which
+  rows belong together.
 
 ## Related
 
@@ -264,6 +299,7 @@ To find a good learning rate or other values automatically, see
 - [Train on unbalanced classes](class-imbalance.md)
 - [Train a time-to-event model](time-to-event.md)
 - [Remove noise from recordings](remove-noise.md)
+- [Read the recall of matching pairs](recall-of-matching-pairs.md)
 - [Checkpoints, early stopping and resume](checkpoints-and-early-stopping.md)
 - [Learning-rate schedulers](../../reference/nodes/categories/training.md#learning-rate-schedulers)
 - [Regularization nodes](../../reference/nodes/categories/regularization.md)

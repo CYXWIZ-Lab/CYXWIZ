@@ -27,8 +27,6 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `void Step(std::map<std::string, Tensor>& parameters, const std::map<std::string, Tensor>& gradients) override`
 - `void ZeroGrad() override`
 - `size_t StateTensorsPerParameter() const override`: velocity
-- `void SetNoDecayParameters(std::set<std::string> names)`: Parameters that take no weight decay (biases and normalization scales, by name).
-- `const std::set<std::string>& GetNoDecayParameters() const`
 - `double GetWeightDecay() const`
 - `bool IsNesterov() const`
 - `bool ExportState(OptimizerState& state, std::string& error) const override`: Export complete state required for the next optimizer step.

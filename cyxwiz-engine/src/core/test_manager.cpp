@@ -66,7 +66,8 @@ bool TestManager::StartTesting(
     std::shared_ptr<IExecutableModel> model,
     TestCompleteCallback on_complete,
     std::optional<ProcessDeviceSelection> model_device,
-    std::optional<TrainedRun> trained)
+    std::optional<TrainedRun> trained,
+    TestedWords tested)
 {
     // Check if already testing
     if (is_testing_.load()) {
@@ -146,7 +147,7 @@ bool TestManager::StartTesting(
     // Start testing thread
     testing_thread_ = std::make_unique<std::thread>(
         &TestManager::TestingThreadFunc, this,
-        std::move(executor), batch_size, on_complete
+        std::move(executor), batch_size, on_complete, std::move(tested)
     );
 
     spdlog::info("TestManager: Started testing (batch_size={})", batch_size);
@@ -179,7 +180,8 @@ void TestManager::StopTesting() {
 void TestManager::TestingThreadFunc(
     std::unique_ptr<TestExecutor> executor,
     int batch_size,
-    TestCompleteCallback on_complete)
+    TestCompleteCallback on_complete,
+    TestedWords tested)
 {
     spdlog::info("TestManager: Testing thread started");
 
@@ -243,6 +245,8 @@ void TestManager::TestingThreadFunc(
         result.status_message = "Testing stopped";
     }
     result.is_testing = false;
+    result.tested_model = std::move(tested.model);
+    result.tested_dataset = std::move(tested.dataset);
     const auto snapshot = std::make_shared<const TestingMetrics>(std::move(result));
     const auto& final_metrics = *snapshot;
     const bool success = final_metrics.is_complete;

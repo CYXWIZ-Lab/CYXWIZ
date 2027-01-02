@@ -19,6 +19,7 @@
 #include "../core/audio_input_presentation.h"
 #include "../core/fitted_step.h"
 #include "../core/training_manager.h"
+#include "../core/data_loader_facts.h"
 #include "../core/data_registry.h"
 #include "../core/extension_node_metadata.h"
 #include "../core/file_dialogs.h"
@@ -41,10 +42,12 @@
 #include "ui_fonts.h"
 #include "ui_tokens.h"
 #include "ui_widgets.h"
+#include "data_loader_dialog.h"
 #include "node_editor.h"
 #include "node_config_dialog.h"
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <imgui_stdlib.h>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -132,10 +135,9 @@ properties_truth::DatasetTruthFact BuildDatasetTruthFact(const MLNode& node) {
 
     if (const auto audio = registry.CopyAudioDatasetEntry(fact.dataset_name)) {
         fact.found = true;
-        fact.backing_store = audio->paired ? "PairedSpeech" : "AudioDataset";
+        fact.backing_store = "AudioDataset";
         fact.rows = audio->num_samples;
-        // Paired speech gives text per recording, no classes.
-        fact.has_labels = !audio->paired && (audio->labeled_subdirs || !audio->label_col.empty());
+        fact.has_labels = audio->labeled_subdirs || !audio->label_col.empty();
         fact.has_label_column_metadata = !audio->label_col.empty();
         fact.label_column = audio->label_col;
         fact.has_class_count = !audio->Unlabeled();
@@ -216,6 +218,7 @@ bool Properties::ConfigureNode(MLNode* node) {
     if (auto* workbench = dynamic_cast<SqlWorkbenchDialog*>(active_dialog_.get())) {
         workbench->SetOpenTableCallback(open_table_);
     }
+    if (auto* loader = dynamic_cast<DataLoaderDialog*>(active_dialog_.get())) loader->SetRunHooks(loader_hooks_);
     active_dialog_->Open();
     return true;
 }
@@ -281,6 +284,7 @@ void Properties::RefreshDatasetFacts() {
 
 void Properties::RefreshView(MLNode& node) {
     RefreshDatasetFacts();
+    RefreshLoaderFacts(node);
     cyxwiz::properties_view::Key key;
     key.node_id = node.id;
     key.graph_revision = live_compile_ ? live_compile_->GraphRevision() : 0;
@@ -331,7 +335,8 @@ void Properties::BuildView(MLNode& node, std::optional<cyxwiz::NodeMetadata>& me
     in.node = &node;
     in.metadata = metadata;
     in.nodes = node_editor_ ? &node_editor_->GetNodes() : nullptr;
-    in.links = node_editor_ ? &node_editor_->GetLinks() : nullptr;
+    std::vector<NodeLink> links;
+    in.links = node_editor_ ? &node_editor_->LinksOn(node.id, links) : nullptr;
     in.truth = properties_truth::ResolveNodeTruth(node, truth_context);
     const std::string dataset_name = ParamOrEmpty(node, "dataset_name").empty() ? ParamOrEmpty(node, "dataset") : ParamOrEmpty(node, "dataset_name");
     for (const auto& fact : dataset_facts_) {
@@ -340,6 +345,10 @@ void Properties::BuildView(MLNode& node, std::optional<cyxwiz::NodeMetadata>& me
     in.has_dialog = ShouldShowOpenDialogButton(node.type);
     in.custom_editor = properties_contract::IsCustomPropertiesNode(metadata);
     in.dialog_only = properties_contract::IsDialogOnlyPropertiesNode(metadata);
+
+    if (node.type == NodeType::DataLoader && loader_facts_ && loader_facts_node_ == node.id) {
+        in.loader_data = &loader_facts_->Facts();
+    }
 
     cyxwiz::CompiledNodeInputs compiled;
     if (node_editor_) {
@@ -731,10 +740,16 @@ void Properties::RenderSettings(MLNode& node) {
     const auto& t = cyxwiz::ui::CurrentTokens();
     if (!Section("Settings", section_settings_open_)) return;
 
+    const auto note = [&] {
+        if (!view_.settings_note.empty()) Wrapped(view_.settings_note_warns ? t.warning : t.text_dim, view_.settings_note);
+    };
+    // "Everything else ..." of a dialog-only node comes after its facts
+    if (view_.route != SettingsRoute::DialogOnly) note();
     switch (view_.route) {
         case SettingsRoute::Metadata:
             if (node.type == NodeType::PolicyHead || cyxwiz::IsRLLearnerNode(node.type))
                 properties_node_editors::RenderRlNodeFacts(node, {node_editor_, [this]() { NotifyEdited(); }});
+            RenderLoaderPins(node);
             RenderMetadataRows(node, view_);
             break;
         case SettingsRoute::Custom:
@@ -752,7 +767,7 @@ void Properties::RenderSettings(MLNode& node) {
     const bool any_loose = std::any_of(view_.loose_truths.begin(), view_.loose_truths.end(),
                                        [this](const cyxwiz::properties_view::Truth* tr) { return !shown_truth_keys_.count(tr->canonical_key); });
     if (view_.data || any_loose) RenderLooseTruths(node);
-    if (!view_.settings_note.empty()) Wrapped(view_.settings_note_warns ? t.warning : t.text_dim, view_.settings_note);
+    if (view_.route == SettingsRoute::DialogOnly) note();
 
     if (!view_.truths.empty()) {
         const bool open = settings_details_open_.count(node.id) > 0;
@@ -827,15 +842,17 @@ void Properties::RenderInsideLayer() {
 
 // "What it does" (mockup M1): what an audio feature node or Normalize
 // computes, gives, where and in which runs, and what it is checked against;
-// a paired speech Data Loader's named pins, one row each (mockup M2).
+// a Data Loader's pins, one row each (mockup M2).
 void Properties::RenderWhatItDoes(MLNode& node) {
-    const auto rows = cyxwiz::audio_input_view::WhatItDoes(node, live_compile_ ? live_compile_->Config() : nullptr,
-                                                           node_editor_ ? &node_editor_->GetNodes() : nullptr,
-                                                           node_editor_ ? &node_editor_->GetLinks() : nullptr);
-    if (rows.empty()) return;
-    if (!Section("What it does", section_what_open_)) return;
     std::vector<cyxwiz::ui::KeyValue> facts;
-    for (const auto& row : rows) facts.push_back({row.label, row.value});
+    for (const auto& row : cyxwiz::audio_input_view::WhatItDoes(node, live_compile_ ? live_compile_->Config() : nullptr,
+                                                                node_editor_ ? &node_editor_->GetNodes() : nullptr,
+                                                                node_editor_ ? &node_editor_->GetLinks() : nullptr))
+        facts.push_back({row.label, row.value});
+    if (facts.empty() && view_.loader_pins)
+        for (auto& [name, what] : cyxwiz::loader_view::PinFacts(view_.loader_pins->view)) facts.push_back({std::move(name), std::move(what)});
+    if (facts.empty()) return;
+    if (!Section("What it does", section_what_open_)) return;
     cyxwiz::ui::FactsTable("##what_it_does", facts);
     ImGui::Spacing();
 }
@@ -945,7 +962,10 @@ void Properties::RenderMetadataRows(MLNode& node, const View& view) {
                     properties_rows::Note(group.notes[note].text.c_str(),
                                           tone == Tone::Warning ? t.warning : tone == Tone::Muted ? t.text_dim : t.text);
                 }
-                if (row < group.rows.size()) RenderMetadataRow(node, group.rows[row]);
+                if (row == group.rows.size()) break;
+                const auto& setting = group.rows[row];
+                if (!setting.part.empty() && (row == 0 || setting.part != group.rows[row - 1].part)) properties_rows::Section(setting.part.c_str());
+                RenderMetadataRow(node, setting);
             }
         }
         ImGui::TreePop();
@@ -1102,6 +1122,13 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
         return;
     }
     ImGui::PushID(param.name.c_str());
+    if (node.type == NodeType::DataLoader && param.name == cyxwiz::loader_keys::kStopAfterSteps) {
+        RenderStopAfter(node, row);
+        ImGui::PopID();
+        return;
+    }
+    // A setting that does nothing for the data at hand is dimmed, with why.
+    if (row.locked) ImGui::BeginDisabled();
 
     std::string tip = param.description;
     // The full name first when the row shows a shortened one.
@@ -1257,7 +1284,8 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
     } else if (param.type == "column") {
         // A column of the data reaching the node (TOFIX178 S0-e); empty keeps
         // the Data Input's label, or means what the parameter says.
-        const auto columns = node_editor_ ? node_editor_->InputColumns(node.id) : std::vector<std::string>{};
+        const auto columns = !row.columns.empty() ? row.columns
+                             : node_editor_       ? node_editor_->InputColumns(node.id) : std::vector<std::string>{};
         const char* kSourceLabel = cyxwiz::ColumnParameterEmptyChoice(node.type, param.name);
         ImGui::SetNextItemWidth(editor_width);
         if (!columns.empty()) {
@@ -1332,19 +1360,10 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
     } else {
         const bool multiline = param.type == "multiline" || param.type == "text";
         const bool password = param.type == "password";
-        char buf[2048];
-        std::strncpy(buf, value.c_str(), sizeof(buf) - 1);
-        buf[sizeof(buf) - 1] = '\0';
         ImGui::SetNextItemWidth(editor_width);
-        if (multiline) {
-            if (ImGui::InputTextMultiline("##value", buf, sizeof(buf), ImVec2(editor_width, ImGui::GetTextLineHeight() * 4.0f))) {
-                value = buf;
-                changed = true;
-            }
-        } else if (ImGui::InputText("##value", buf, sizeof(buf), password ? ImGuiInputTextFlags_Password : 0)) {
-            value = buf;
-            changed = true;
-        }
+        // Of any length: a Row Filter can name hundreds of files.
+        changed |= multiline ? ImGui::InputTextMultiline("##value", &value, ImVec2(editor_width, ImGui::GetTextLineHeight() * 4.0f))
+                             : ImGui::InputText("##value", &value, password ? ImGuiInputTextFlags_Password : 0);
     }
 
     if (has_reset && !reset_in_label) {
@@ -1384,7 +1403,9 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
         NotifyEdited();
     }
     properties_rows::Status(param.name.c_str());
+    if (row.locked) ImGui::EndDisabled();
     if (!row.validation_error.empty()) properties_rows::Note(row.validation_error.c_str());
+    if (!row.meaningless.empty()) properties_rows::Note(row.meaningless.c_str());
     ImGui::PopID();
     // Normalize from the training rows: under Per, what the last run measured.
     if (node.type == NodeType::Normalize && param.name == "per") RenderNormalizeRun(node);

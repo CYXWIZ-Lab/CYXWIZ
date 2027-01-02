@@ -1,6 +1,7 @@
 #include "node_editor.h"
 #include "subgraph_presentation.h"
 #include "subgraph_document.h"
+#include "../core/data_parts.h"
 #include "../core/fitted_state_link.h"
 #include "../core/graph_node_factory.h"
 #include "../core/guided_sql.h"
@@ -18,6 +19,17 @@
 #include <set>
 
 namespace gui {
+
+namespace {
+
+// `output`, when it is one of the node's output pins, else its first.
+int OutputOrFirst(const MLNode& node, int output) {
+    const bool has = std::any_of(node.outputs.begin(), node.outputs.end(), [output](const NodePin& pin) { return pin.id == output; });
+    return has ? output : node.outputs.front().id;
+}
+
+}  // namespace
+
 // ===== Subgraph Encapsulation =====
 
 void NodeEditor::CreateSubgraphFromSelection(const std::string& name) {
@@ -670,7 +682,7 @@ void NodeEditor::InsertStepAfter(const PendingStepAfter& request) {
 
     SaveUndoState();
     if (properties_panel_) properties_panel_->ClearNodeReferences();
-    const int after_out = after->outputs.front().id;
+    const int after_out = OutputOrFirst(*after, request.output);
     // To the step's right, as far as the node after it already is (the
     // graph's own spacing); the nodes after it move right by as much, so the
     // links stay straight.
@@ -883,7 +895,7 @@ void NodeEditor::MoveOrRemoveStep(const PendingStepMove& move) {
         span = index_of(chain(source, source_pin), move.after);  // moving down
         if (span == 0) {                                          // moving up
             span_from = move.after;
-            span_pin = after->outputs.front().id;
+            span_pin = OutputOrFirst(*after, move.output);
             span = index_of(chain(span_from, span_pin), step_id);
         }
     }
@@ -908,7 +920,7 @@ void NodeEditor::MoveOrRemoveStep(const PendingStepMove& move) {
     } else {
         // Put it back after `after`: it takes over what read after's result.
         const MLNode* target = FindNodeById(move.after);
-        const int after_out = target->outputs.front().id;
+        const int after_out = OutputOrFirst(*target, move.output);
         for (auto& link : links_)
             if (link.from_node == move.after && link.from_pin == after_out) {
                 link.from_node = step_id;
@@ -985,7 +997,7 @@ void NodeEditor::ReplaceStep(const PendingReplacement& request) {
     spdlog::info("Replaced node {} with {} node {}", old_id, kind, step_id);
 }
 
-void NodeEditor::AddModelInputStepAfter(int input_id, NodeType type) {
+void NodeEditor::AddModelInputStepAfter(int input_id, NodeType type, const std::string& column) {
     if (!FindNodeById(input_id)) return;
     int after = input_id;
     std::set<int> seen{input_id};
@@ -1006,6 +1018,15 @@ void NodeEditor::AddModelInputStepAfter(int input_id, NodeType type) {
     }
     PendingStepAfter request{after, type, false, {}, {}, {}};
     request.open_dialog = true;
+    if (const MLNode* loader = FindNodeById(after); !column.empty() && HasSavedPins(*loader)) {
+        const auto pins = cyxwiz::ReadablePins(loader->parameters.at(cyxwiz::kPinsParameter));
+        for (size_t p = 0; p < pins.size() && p < loader->outputs.size(); ++p)
+            if (std::find(pins[p].columns.begin(), pins[p].columns.end(), column) != pins[p].columns.end()) {
+                request.output = loader->outputs[p].id;
+                break;
+            }
+        if (request.output < 0) return;  // not after another column's pin
+    }
     pending_steps_after_.push_back(std::move(request));
 }
 
@@ -1041,6 +1062,23 @@ SubgraphData* NodeEditor::GetSubgraphData(int node_id) {
         }
     }
     return nullptr;
+}
+
+void NodeEditor::DropGoneBoundaryPins(std::vector<std::string>& removed_links) {
+    auto dropped = detail::DropGoneBoundaryPins(nodes_, links_, subgraphs_);
+    removed_links.insert(removed_links.end(), std::make_move_iterator(dropped.begin()), std::make_move_iterator(dropped.end()));
+}
+
+const std::vector<NodeLink>& NodeEditor::LinksOn(int node_id, std::vector<NodeLink>& room) const {
+    const bool inside = std::any_of(subgraphs_.begin(), subgraphs_.end(), [node_id](const SubgraphData& data) {
+        return data.expanded && std::any_of(data.internal_nodes.begin(), data.internal_nodes.end(),
+                                            [node_id](const MLNode& node) { return node.id == node_id; });
+    });
+    if (!inside) return links_;
+    room.clear();
+    for (const NodeLink& link : links_)
+        if (auto shown = detail::DisplaySubgraphLink(link, nodes_, subgraphs_)) room.push_back(*shown);
+    return room;
 }
 
 bool NodeEditor::IsSubgraphMember(int node_id) const {

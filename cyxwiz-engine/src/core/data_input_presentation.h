@@ -1,10 +1,12 @@
 #pragma once
 
 // The Data Input dialog's data strip (TOFIX129 B-2): what the node loads and
-// how far it got, above the tabs, the same on every tab. Pure data in, words
-// out; the dialog draws it.
+// how far it got, above the tabs, the same on every tab; and what the first
+// line of a table's file says of how it is read. Pure data in, words out; the
+// dialog draws it.
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,7 +34,9 @@ struct StripInput {
     int64_t cols = 0;
     int64_t classes = -1;      // -1 = not known
     int64_t left_out = 0;      // recordings that cannot be used (the Audit tab names them)
-    bool paired_speech = false; // an audio set of recordings with their text: no classes
+    std::string usable;        // "358 of 360 rows usable", when Apply read the cells
+    bool all_usable = true;
+    bool checking = false;     // Apply loaded the table and reads its cells
     Backend backend = Backend::None;
     std::string time_column;   // a time series loaded in the order of this column
     uint64_t bytes = 0;
@@ -50,9 +54,6 @@ struct StripInput {
     // "Kaggle" or "Hugging Face" while files are chosen and downloaded there
     std::string hub;
     bool hub_downloading = false;
-    // The links the last Apply removed with the node's pins (a category
-    // change out of paired speech), one named line each.
-    std::vector<std::string> removed_links;
 };
 
 // A number and its word ("52,681" "samples"), drawn as one fact.
@@ -67,15 +68,31 @@ struct Strip {
     LoadTone tone = LoadTone::NotLoaded;
     std::string detail;        // "as sentiment_mental_health (text)", the error, ...
     std::vector<Fact> facts;
+    std::string usable;        // after the facts, when it is known
+    bool all_usable = true;
     std::string note;          // what to do next, or how it is held
     bool note_warns = false;   // the note says the last Apply failed
-    std::vector<std::string> removed_links;  // as given, after the note, in every state
 };
 
 Strip BuildStrip(const StripInput& in);
 
 // A failed Apply's reason when the set loaded before it stays in use.
 std::string WithKeptSet(std::string failure);
+
+// How the lines of a table's file are read.
+struct TableFormat {
+    char delimiter = ',';
+    bool has_header = true;
+    char quote = '"';  // '\0': quotes are ordinary characters
+    bool operator==(const TableFormat&) const = default;
+};
+struct FormatHint {
+    std::string words;   // what does not fit, and what does
+    TableFormat format;  // that does
+};
+// What the first line of a file shows to be read wrong with the chosen format.
+// Nothing when it fits, or cannot be told.
+std::optional<FormatHint> HintOfFormat(const std::string& first_line, const TableFormat& chosen);
 
 std::string FormatCount(int64_t value);     // 52681 -> "52,681"
 std::string FormatSize(uint64_t bytes);     // 31457280 -> "30.0 MB"

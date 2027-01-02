@@ -14,6 +14,10 @@
 #include <string>
 #include <vector>
 
+namespace cyxwiz {
+class AudioPlayer;
+}
+
 namespace cyxwiz::dashboard {
 
 struct DashboardTarget {
@@ -33,6 +37,8 @@ struct DashboardLinkHooks {
     // Adds the widget to that node (0: a new Dashboard node on the dataset's
     // Data Input) and opens the dashboard with it selected.
     std::function<void(int node_id, const std::string& dataset, const WidgetSpec& widget)> add;
+    // The Engine's one player, for the sounds of a Samples widget; it may go before the windows do.
+    std::weak_ptr<AudioPlayer> player;
 };
 
 DashboardLinkHooks& DashboardLinks();

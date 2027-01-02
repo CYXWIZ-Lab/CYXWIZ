@@ -17,7 +17,7 @@ related:
 
 Adds lambda x the sum of absolute parameter values to the loss.
 
-loss = loss + lambda x sum(|w|) over every trainable parameter (weights and biases), as in PyTorch's loss + lam \* sum(p.abs().sum() for p in model.parameters()). Its gradient lambda x sign(w) joins every optimizer step before gradient clipping. The reported training loss is the data loss without the penalty.
+loss = loss + lambda x sum(|w|) over every trainable parameter (weights and biases), as in PyTorch's loss + lam \* sum(p.abs().sum() for p in model.parameters()). A Paired Embeddings' learned scale and bias are left out. Its gradient lambda x sign(w) joins every optimizer step before gradient clipping. The reported training loss is the data loss without the penalty.
 
 | | |
 | --- | --- |
@@ -68,7 +68,7 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 ## Usage
 
 ```text
-loss = loss + lambda * sum(|w|) over every trainable parameter (weights and biases); the gradient lambda * sign(w) joins every optimizer step before gradient clipping, as PyTorch's loss + lam * sum(p.abs().sum() for p in model.parameters()).
+loss = loss + lambda * sum(|w|) over every trainable parameter (weights and biases; a Paired Embeddings' learned scale and bias are left out); the gradient lambda * sign(w) joins every optimizer step before gradient clipping, as PyTorch's loss + lam * sum(p.abs().sum() for p in model.parameters()).
 ```
 
 ## Tips

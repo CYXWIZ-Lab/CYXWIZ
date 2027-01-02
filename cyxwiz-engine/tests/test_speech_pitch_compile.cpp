@@ -6,7 +6,6 @@
 // on its node.
 #include "paired_speech_graph_test_util.h"
 
-#include "../src/core/audio_manifest.h"
 #include "../src/core/code_export.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
@@ -35,47 +34,9 @@ void Check(bool condition, const std::string& message) {
 
 bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
-const char* const kTexts[8] = {"the cat sat", "a dog ran", "we sing", "hello there",
-                               "red sky",     "blue sea",  "old tree", "my hat"};
-
-// A loaded paired set of 8 recordings at 8,000 Hz (the longest text 11
+// A loaded table of 8 recordings at 8,000 Hz (the longest text 11
 // characters), of two speakers in turn, or of none.
-void Install(bool speakers = true) {
-    auto manifest = std::make_shared<cyxwiz::AudioManifest>();
-    manifest->paired = true;
-    manifest->fingerprint = speakers ? "speech pitch, two speakers" : "speech pitch";
-    for (size_t i = 0; i < 8; ++i) {
-        cyxwiz::AudioManifestRow row;
-        row.path = "clip" + std::to_string(i) + ".wav";
-        row.sample_rate = 8000;
-        row.channels = 1;
-        row.frames = 1500 + 30 * static_cast<int64_t>(i);
-        row.rms = 0.1;
-        row.text = kTexts[i];
-        if (speakers) row.speaker = i % 2 == 0 ? "A" : "B";
-        row.line = i + 2;
-        manifest->rows.push_back(row);
-    }
-    cyxwiz::GraphCompilerDatasetHooks hooks;
-    hooks.is_dataset_registered = [](const std::string&) { return true; };
-    hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
-        return category == "paired_speech";
-    };
-    hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
-        if (category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
-        return std::nullopt;
-    };
-    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
-    cyxwiz::GraphDatasetCatalog catalog;
-    catalog.is_kind = [](const std::string&, cyxwiz::GraphDatasetKind kind) {
-        return kind == cyxwiz::GraphDatasetKind::Audio;
-    };
-    std::shared_ptr<const cyxwiz::AudioManifest> shared = manifest;
-    catalog.audio_clips = [shared](const std::string&) -> std::optional<cyxwiz::GraphAudioClips> {
-        return cyxwiz::GraphAudioClips{8000, 1710, cyxwiz::AudioClipMode::Whole, 1500, shared};
-    };
-    cyxwiz::SetGraphDatasetCatalog(catalog);
-}
+void Install(bool speakers = true) { InstallPairedSpeechSet("speech", 8, speakers); }
 
 struct Built {
     Aligner a;
@@ -208,6 +169,12 @@ void CheckPitchRefusals() {
     Refuses(PitchGraph({{"fmin", "0"}}).a.g, "Pitch", range);
     Refuses(PitchGraph({{"fmax", "2001"}}).a.g, "Pitch", range);
     Check(!Compile(PitchGraph({{"fmax", "2000"}}).a.g).HasErrors(), "a quarter of the sample rate is allowed");
+    MadeUpSounds::LengthsUnknown() = true;
+    cyxwiz::CountFilesRead();  // nothing that is kept of the rows answers
+    const std::string unread = ErrorsOf(Compile(PitchGraph({{"fmax", "2001"}}).a.g));
+    MadeUpSounds::LengthsUnknown() = false;
+    cyxwiz::CountFilesRead();
+    Check(Has(unread, range), "the rate is known before the recordings are read: " + unread);
     Refuses(PitchGraph({{"voicing_threshold", "1"}}).a.g, "Pitch",
             "Pitch 'Pitch': voicing_threshold must be above 0 and below 1, not '1'");
     Refuses(PitchGraph({{"normalization", "none"}}).a.g, "Pitch",
@@ -278,9 +245,8 @@ void CheckAverageRefusals() {
         Unlink(b.a.g, b.p.average, 2);
         b.a.g.Link(b.a.duration_head, b.p.average, 0, 2);
         Refuses(b.a.g, "Pitch average",
-                "Duration Average 'Pitch average' needs Durations of one whole number of frames per character: wire the "
-                "Data Loader's durations pin (durations From a column), or a Monotonic Alignment node's Durations "
-                "output.");
+                "Duration Average 'Pitch average' needs Durations of one whole number of frames per character: wire a pin "
+                "of number lists of the Data Loader, or a Monotonic Alignment node's Durations output.");
     }
     {
         Built b = PitchGraph();
@@ -334,8 +300,8 @@ void CheckMadeTarget() {
         Built b = PitchGraph();
         b.a.g.Node(b.p.loss).parameters["targets"] = "log1p";
         Refuses(b.a.g, "Pitch loss",
-                "'Pitch loss' takes log(1 + target) of a paired speech set's durations only, and its target is the pitch "
-                "per character: set Targets to as they are");
+                "'Pitch loss' takes log(1 + target) of durations only (a Number list, or a Monotonic Alignment's), and its "
+                "target is the pitch per character: set Targets to as they are");
     }
     {
         // The head after the Add reads its own target.
@@ -372,7 +338,37 @@ void CheckSpeakers() {
           "Whole set: no warning");
     Check(!Says(Compile(PitchGraph().a.g), cyxwiz::IssueLevel::Warning, "Pitch", warning), "the pin wired: no warning");
     Install(false);
-    Check(!Says(graph({}), cyxwiz::IssueLevel::Warning, "Pitch", warning), "a set without speakers: no warning");
+    Check(!Says(graph({}), cyxwiz::IssueLevel::Warning, "Pitch", warning), "a table without speakers: no warning");
+
+    // Another Category before the speaker: the measure takes the first.
+    std::vector<MadeUpRow> rows;
+    for (int i = 0; i < 8; ++i) rows.push_back({i % 2 ? "calm" : "loud", i % 4 < 2 ? "A" : "B", 1500 + 30 * i, {}});
+    InstallRows(rows);
+    const auto with_mood = [](bool first) {
+        Built b = PitchGraph();
+        Graph& g = b.a.g;
+        std::vector<cyxwiz::DataPin> pins;
+        std::string error;
+        cyxwiz::ParsePins(g.Node(g.loader).parameters.at(cyxwiz::kPinsParameter), pins, error);
+        cyxwiz::DataPin mood;
+        mood.name = "mood", mood.type = cyxwiz::kCategoryType, mood.columns = {"text"};
+        ::gui::ApplyPinsChange(g.Node(g.loader), cyxwiz::AddPin(pins, mood), g.nodes, g.links, g.next_pin);
+        cyxwiz::ParsePins(g.Node(g.loader).parameters.at(cyxwiz::kPinsParameter), pins, error);
+        if (first) ::gui::ApplyPinsChange(g.Node(g.loader), cyxwiz::MovePin(pins, pins.size() - 1, 0), g.nodes, g.links, g.next_pin);
+        const int row = NodeNamed(g, "Speaker row"), of_mood = g.Add(T::Embedding, "Mood embedding", {{"num_embeddings", "3"}, {"embedding_dim", "8"}});
+        const int mood_row = g.Add(T::Unsqueeze, "Mood row", {{"dim", "0"}}), sum = g.Add(T::Add, "Both");
+        InsertAfter(g, row, sum);
+        g.Field("mood", of_mood);
+        g.Link(of_mood, mood_row);
+        g.Link(mood_row, sum, 0, 1);
+        return Compile(g);
+    };
+    const auto taken = [](const std::string& pin) {
+        return "Pitch 'Pitch' is normalized per speaker, and takes each value of '" + pin + "' as one speaker: it is the first Category pin with a wire. Where another "
+               "pin gives the speaker, move that one above it on the Data Loader.";
+    };
+    Check(Says(with_mood(true), cyxwiz::IssueLevel::Warning, "Pitch", taken("mood")) && Says(with_mood(false), cyxwiz::IssueLevel::Warning, "Pitch", taken("speaker")),
+          "two Category pins with a wire: which one is the speaker is said" + IssuesOf(with_mood(true)));
     Install();
 }
 

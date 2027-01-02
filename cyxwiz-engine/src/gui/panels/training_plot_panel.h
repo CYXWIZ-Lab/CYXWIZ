@@ -143,7 +143,8 @@ public:
     void SetMeasureFacts(std::optional<training_dashboard::RunFacts::Measure> facts) {
         std::lock_guard<std::mutex> lock(data_mutex_);
         ++data_version_;
-        measure_ = std::move(facts);
+        scale_curve_ = facts ? training_dashboard::ScaleCurve(*facts) : training_dashboard::Series{};
+        measure_ = facts ? std::make_shared<const training_dashboard::RunFacts::Measure>(std::move(*facts)) : nullptr;
     }
     // An epoch's value on the measure's training or validation curve.
     void AddMeasurePoint(const RunMeasure& measure, bool validation, int epoch, double value) {
@@ -225,6 +226,9 @@ public:
     // and whether it replays exactly (the header says so; its time is the
     // resumed part's).
     void SetResumedRun(int resumed_after_epoch, bool exact, const std::string& not_exact_reason);
+    // What the run says about itself (run_notes.h): why its scores are not the
+    // model's, and how long its latest epoch waited for data.
+    void SetRunNotes(std::string try_note, std::string data_wait);
 
     // A run refused for missing values gets the fix under its outcome
     // (TOFIX223 0.3, mockup board 2); the main window adds the steps.
@@ -341,7 +345,7 @@ private:
         bool shown = true;          // its chip
     };
     std::vector<LossPart> loss_parts_;
-    std::optional<training_dashboard::RunFacts::Measure> measure_;
+    std::shared_ptr<const training_dashboard::RunFacts::Measure> measure_;
     // The measure whose curves have a chart of their own ("SI-SDR gain
     // (dB)"): it names one, and the run has no other custom metric.
     const RunMeasure* MeasureChart() const;
@@ -414,8 +418,11 @@ private:
     bool loss_window_open_ = false;
     bool accuracy_window_open_ = false;
     bool custom_window_open_ = false;
+    bool scale_window_open_ = false;
     bool show_accuracy_plot_ = true;
     bool show_custom_metrics_ = false;
+    bool show_scale_plot_ = false;
+    bool last_epoch_table_ = false;  // the measure's table: of the last epoch, not the best one
     bool log_loss_scale_ = false;
     bool auto_scale_ = true;
     bool follow_current_epoch_ = false;
@@ -454,6 +461,7 @@ private:
     int resumed_after_epoch_ = 0;  // > 0: the run continued a resume checkpoint
     bool resume_exact_ = false;
     std::string resume_not_exact_reason_;
+    std::string try_note_, data_wait_;  // SetRunNotes
     std::vector<MissingColumn> missing_columns_;  // a run refused for missing values
     int64_t missing_values_total_rows_ = -1;
     MissingValuesActions missing_values_actions_;
@@ -469,6 +477,9 @@ private:
     std::shared_ptr<const RunMeasure> checkpoint_measure_;  // a loaded checkpoint's run's own measure
     std::optional<float> checkpoint_val_measure_;  // the active checkpoint's validation value of its run's measure
     int checkpoint_epoch_ = 0;
+    // The epoch whose weights the run ended with; 0: its last one's. A
+    // checkpoint loaded for testing after it leaves this alone.
+    int run_restored_epoch_ = 0;
     int checkpoint_step_ = 0;
     std::string active_model_provenance_;
     bool active_checkpoint_loaded_ = false;
@@ -548,7 +559,7 @@ private:
         uint64_t build = ~0ull;
         bool log = false;
     };
-    ChartSlot chart_slots_[3][2];  // [loss, accuracy, custom][card, window]
+    ChartSlot chart_slots_[4][2];  // [loss, accuracy, custom, scale][card, window]
     plot::Series ToPlotSeries(const MetricSeries& full, const MetricSeries& drawn, const std::vector<double>& smooth_x,
                               const std::vector<double>& smooth_y, int colour, bool markers) const;
     plot::Prepared ChartData(int chart) const;
@@ -567,10 +578,14 @@ private:
     void RenderAccuracyPlot(float plot_height);
     void RenderCustomMetricsPlot(float plot_height);
     void RenderKpiCards();
+    // The run's own measure as a table, of the best or the last epoch.
+    void RenderMeasureTable();
+    void RenderScalePlot(float plot_height);
     // What the cards and the insights read (core/training_dashboard_presentation),
     // built once a frame into facts_.
     training_dashboard::RunFacts DashboardFacts() const;
     training_dashboard::RunFacts facts_;
+    training_dashboard::Series scale_curve_;  // of measure_; empty for a run without a scale
     void DrawLossPlot(const ImVec2& size, bool fit, bool in_window = false);
     void DrawAccuracyPlot(const ImVec2& size, bool fit, bool in_window = false);
     void DrawCustomMetricsPlot(const ImVec2& size, bool fit, bool in_window = false);

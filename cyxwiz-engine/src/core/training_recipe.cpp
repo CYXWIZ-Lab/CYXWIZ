@@ -1,17 +1,26 @@
 #include "training_recipe.h"
 
 #include "arrow_dataset.h"
+#include "audio_preparation.h"
+#include "graph_compiler_dataset_hooks.h"
+#include "input_as_answer.h"
 #include "label_column_resolver.h"
 #include "label_policy.h"
 #include "model_builder.h"
 #include "parquet_backed_dataset.h"
+#include "path_text.h"
+#include "pins_batcher.h"
+#include "prefetch_batcher.h"
 #include "role_transform.h"
+#include "run_pins.h"
 #include "sequence_arrow_batcher.h"
+#include "table_feature_order.h"
 #include "training_batcher_setup.h"
 #include "worker_defaults.h"
 
 #include <spdlog/spdlog.h>
 
+#include <cstdio>
 #include <stdexcept>
 #include <utility>
 
@@ -46,6 +55,15 @@ bool ResolveTableInputSize(TrainingConfiguration& config, const std::shared_ptr<
         return false;
     }
     config.input_size = input_resolution.input_size;
+    // The steps before the Data Split may have made more or fewer columns than
+    // Compile knew.
+    for (const CompiledLoss& loss : config.losses) {
+        if (config.HasFields() || !LearnsItsInput(config, loss) || loss.output_size == config.input_size) continue;
+        error = "the loss '" + loss.label + "' compares the model with the " + std::to_string(config.input_size) +
+                " numbers of a row, and the model gives " + std::to_string(loss.output_size) + ": set the last layer's units to " +
+                std::to_string(config.input_size);
+        return false;
+    }
     if (input_resolution.used_compiled_override) {
         spdlog::info("TrainingRecipe: {} dataset has {} rows, {} cols, input_size={} (from GraphCompiler's "
                      "TimeSeriesWindow override)", kind, rows, columns, config.input_size);
@@ -104,6 +122,66 @@ void RefuseOwnNumbering(const TestRoleBatcher& role, const std::string& table) {
                              std::to_string(policy->num_classes - 1));
 }
 
+// What a table gives a run whose Data Loader has pins with names: one batcher,
+// its Train, Validation and Test rows by phase.
+RoleBatchers PinsRoles(const TrainingConfiguration& run, const ArrowDataset& dataset, const std::string& label_column,
+                       int batch_size) {
+    RoleBatchers batchers;
+    std::shared_ptr<PinsBatcher> pins =
+        MakePinsBatcher(run, dataset.GetArrowTable(), label_column, batch_size, batchers.labels);
+    if (!pins->HasPhase(BatcherPhase::Train)) throw std::runtime_error("the Data Split leaves no rows to train on");
+    const bool dev = pins->HasPhase(BatcherPhase::Val), test = pins->HasPhase(BatcherPhase::Test);
+    // The files the table names are the run's data too: a resume compares them.
+    if (!run.loader_pins.pictures.empty() || !run.loader_pins.sounds.empty())
+        batchers.folder_fingerprints = [pins, name = run.loader_pins.set_name] {
+            return std::map<std::string, std::string>{{name, pins->FilesRead()}};
+        };
+    batchers.train = std::move(pins);
+    if (run.prefetch_factor > 0)
+        batchers.train = std::make_shared<PrefetchBatcher>(std::move(batchers.train),
+                                                           static_cast<size_t>(run.prefetch_factor), "pins");
+    if (dev) batchers.dev = batchers.train;
+    if (test) batchers.test = batchers.train;
+    return batchers;
+}
+
+// Rows kept together by another column are other Test rows: some of them were
+// trained on.
+void RequireTrainedGroups(const TrainingConfiguration& config, const TrainedRun* trained, bool whole) {
+    if (!trained || whole || config.test_ratio <= 0.0f) return;
+    const std::string change = SplitGroupChange(trained->config.dataset_roles.policy.group_column, config.dataset_roles.policy.group_column);
+    if (!change.empty()) throw std::runtime_error(change);
+}
+
+// The same run's test rows, or with `whole` every row, read with what the
+// trained run fitted on its Train rows (never fitted on the rows tested).
+TestRoleBatcher PinsTestRole(const TrainingConfiguration& config, const ArrowDataset& dataset,
+                             const std::string& label_column, int batch_size, bool whole, const TrainedRun* trained,
+                             const std::function<bool()>& stopped) {
+    TestRoleBatcher role;
+    TrainingConfiguration run = config;
+    // The files another table names lie beside that table, never beside the
+    // trained one: where its own file is not known it must name them in whole.
+    if (const auto file = whole ? GraphDatasetSourcePath(dataset.GetName()) : std::nullopt)
+        run.loader_pins.folder = PathText(PathFromText(*file).parent_path());
+    else if (whole && dataset.GetName() != run.loader_pins.set_name)
+        run.loader_pins.folder.clear();
+    const auto batcher = MakePinsBatcher(run, dataset.GetArrowTable(), label_column, batch_size, role.labels, whole,
+                                         whole ? WholeTableLabels(trained) : nullptr);
+    if (whole && !trained) RefuseOwnNumbering(role, dataset.GetName());
+    if (!batcher->HasPhase(BatcherPhase::Test))
+        throw std::runtime_error(whole ? "the test table has no rows" : "no test rows: the Data Split's Test ratio is 0");
+    batcher->PrepareFittedSteps(trained ? trained->config.fitted_steps : config.fitted_steps, false, stopped);
+    batcher->TellRun(run);
+    if (!run.loader_pins.sounds.empty()) CheckTrainedRecordings(trained, run);
+    batcher->SetPhase(BatcherPhase::Test);
+    batcher->Reset();
+    role.class_names = batcher->ClassNames();
+    role.source_dataset = dataset.GetName();
+    role.rows = batcher;
+    return role;
+}
+
 }  // namespace
 
 // The model's frozen vocabulary stays in the configuration: the caller
@@ -122,10 +200,13 @@ TestRoleBatcher SequenceTestRole(SequenceArrowBatcherBuildResult&& built, bool w
 
 TestRoleBuilder ArrowTestRole(std::shared_ptr<ArrowDataset> dataset, std::string label_column, TestDatasetScope scope) {
     return [dataset, label_column, scope](TrainingConfiguration& config, int batch_size, const TrainedRun* trained,
-                                          const std::function<bool()>& /*stopped*/) {
+                                          const std::function<bool()>& stopped) {
         if (!dataset) throw std::runtime_error("the test table is missing");
         const bool whole = scope == TestDatasetScope::EntireProvidedDataset;
+        RequireTrainedGroups(config, trained, whole);
         const TrainingConfiguration build = whole ? WholeTableConfig(config) : config;
+        if (!config.loader_pins.Empty())
+            return PinsTestRole(build, *dataset, label_column, batch_size, whole, trained, stopped);
         if (config.sequence_batch.enabled)
             return SequenceTestRole(BuildSequenceBatcherFromArrowDataset(dataset, build, batch_size), whole);
         auto role = RoleFromBatcherSet(BuildArrowTrainingBatchers(build, dataset, label_column, batch_size,
@@ -143,6 +224,7 @@ TestRoleBuilder ParquetTestRole(std::shared_ptr<ParquetBackedDataset> dataset, s
                                           const std::function<bool()>& /*stopped*/) {
         if (!dataset) throw std::runtime_error("the test file is missing");
         const bool whole = scope == TestDatasetScope::EntireProvidedDataset;
+        RequireTrainedGroups(config, trained, whole);
         const TrainingConfiguration build = whole ? WholeTableConfig(config) : config;
         if (config.sequence_batch.enabled) {
             SequenceWindowSource source;
@@ -191,6 +273,13 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
             return "the ignore_index is now " + std::to_string(is) + "; the model trained with " + std::to_string(was);
         return {};
     }
+    // A Data pin that lists its columns is read as the table's Data while the
+    // table has them in the list's order, and as a part by name when it has not:
+    // the same graph, compiled another way.
+    if (const auto& learned = TrainedFeatureNames(trained); !learned.empty() && !trained.HasFields() && now.HasFields())
+        for (const DataPin& pin : now.loader_pins.pins)
+            if (learned == pin.columns)
+                return "the table no longer has the columns of the pin '" + pin.name + "' in the order the pin lists them";
     // Every loss of the graph (TOFIX251 251.15), in the losses' order; one
     // loss is named "the loss" as before.
     const std::vector<CompiledLoss> trained_losses = RunLosses(trained);
@@ -209,6 +298,10 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
                        ? "the loss '" + is.label + "' is now a different loss; the model trained with '" + was.label +
                              "'"
                        : "the loss is now " + now.GetLossName() + "; the model trained with " + trained.GetLossName();
+        if (was.TargetPart() != is.TargetPart()) {
+            const auto named = [](const CompiledLoss& l) { return l.TargetPart().empty() ? std::string("the labels") : "the pin '" + l.TargetPart() + "'"; };
+            return loss + " targets are now " + named(is) + "; the model learned " + named(was);
+        }
         if (was.params == is.params) continue;
         for (const auto& [key, value] : was.params) {
             const auto it = is.params.find(key);
@@ -234,14 +327,88 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
     if (a.has_normalization != b.has_normalization || a.norm_mean != b.norm_mean || a.norm_std != b.norm_std ||
         a.norm_channel_mean != b.norm_channel_mean || a.norm_channel_std != b.norm_channel_std)
         return "the Normalize node's settings changed";
+    if (trained.HasFields() != now.HasFields() || PinsText(trained.loader_pins.pins) != PinsText(now.loader_pins.pins) ||
+        ColumnTypesText(trained.loader_pins.column_types) != ColumnTypesText(now.loader_pins.column_types))
+        return "the pins of the Data Loader, or the types of their columns, changed";
+    if (ColumnReadingText(trained.loader_pins.readings) != ColumnReadingText(now.loader_pins.readings))
+        return "how a column of the Data Input is read (a sample rate, lower case, what its numbers count) changed";
+    for (const auto& [pin, was] : trained.loader_pins.pictures) {
+        const PictureSteps* is = now.loader_pins.PicturesOf(pin);
+        if (!is || was.size.target_width != is->size.target_width || was.size.target_height != is->size.target_height ||
+            was.size.resize_mode != is->size.resize_mode ||
+            ImageChangesKey(was.changes, was.cv_steps) != ImageChangesKey(is->changes, is->cv_steps))
+            return "what is done to the pictures of the pin '" + pin + "' changed";
+    }
+    for (const auto& [pin, was] : trained.loader_pins.sounds) {
+        const SoundSteps* is = now.loader_pins.SoundsOf(pin);
+        if (!is) return "the sounds of the pin '" + pin + "' are no longer read";
+        const auto was_read = PinAudioPreparation(trained, pin), is_read = PinAudioPreparation(now, pin);
+        if (std::string change = AudioPreparationChange(*was_read, *is_read); !change.empty())
+            return (trained.loader_pins.sounds.size() > 1 ? "for the pin '" + pin + "', " : std::string()) + change;
+    }
     if (trained.excluded_feature_columns != now.excluded_feature_columns)
-        return "the columns kept out of the features (the Data Input's roles) changed";
+        return "the columns kept out of the features (the Data Input's roles, the Data Loader's Weight column) changed";
     const auto was_audio = RunAudioPreparation(trained), is_audio = RunAudioPreparation(now);
     if (was_audio && is_audio) return AudioPreparationChange(*was_audio, *is_audio);
     if (was_audio || is_audio)
         return was_audio ? "the model trained on audio, and this graph reads none"
                          : "this graph reads audio, and the model trained without it";
     return {};
+}
+
+void CheckTrainedRecordings(const TrainedRun* trained, const TrainingConfiguration& config) {
+    const std::string changed = trained ? TrainedGraphChange(trained->config, config) : std::string();
+    if (!changed.empty()) throw std::runtime_error("the recordings are not read as the model's were (" + changed + "); load them as they were, or train again");
+}
+
+std::string SplitGroupChange(const std::string& kept, const std::string& now) {
+    if (kept == now) return {};
+    const std::string was = kept.empty() ? "kept no column's rows together" : "kept each '" + kept + "' in one part";
+    const std::string is = now.empty() ? "has no group column" : "keeps each '" + now + "' in one part";
+    return "the model's Data Split " + was + ", and the Data Input now " + is +
+           ": its test part would not be the one the model was kept from. Set the group column back and Apply, or "
+           "train again";
+}
+
+std::string TakeTrainedSplit(const TrainingConfiguration& trained, TrainingConfiguration& config) {
+    const SplitPolicy& was = trained.dataset_roles.policy;
+    ResolvedDatasetPartitions& now = config.dataset_roles;
+    SplitPolicy& policy = now.policy;
+    // Stratified has no say where the rows of a group, or of a class, stay together.
+    const auto by_class = [](const TrainingConfiguration& run) {
+        return run.stratified && run.dataset_roles.policy.group_column.empty() && !run.dataset_roles.policy.whole_classes;
+    };
+    const bool other_groups = was.group_column != policy.group_column;
+    std::string said;
+    if (other_groups || trained.train_ratio != config.train_ratio || trained.val_ratio != config.val_ratio ||
+        trained.test_ratio != config.test_ratio || by_class(trained) != by_class(config) || trained.split_seed != config.split_seed ||
+        was.shuffle != policy.shuffle || was.whole_classes != policy.whole_classes || trained.excluded_files != config.excluded_files) {
+        char numbers[80];
+        std::snprintf(numbers, sizeof(numbers), "%.2f / %.2f / %.2f, seed %d", trained.train_ratio, trained.val_ratio, trained.test_ratio,
+                      trained.split_seed);
+        said = std::string("the Data Split changed since the model trained; testing the test part of the split it trained with (") + numbers +
+               (!other_groups              ? ")"
+                : was.group_column.empty() ? ", no rows kept together)"
+                                           : ", the rows of each '" + was.group_column + "' in one part)");
+    }
+    config.train_ratio = trained.train_ratio;
+    config.val_ratio = trained.val_ratio;
+    config.test_ratio = trained.test_ratio;
+    config.stratified = trained.stratified;
+    config.split_seed = trained.split_seed;
+    config.excluded_files = trained.excluded_files;
+    policy.shuffle = was.shuffle;
+    policy.whole_classes = was.whole_classes;
+    if (other_groups) {
+        policy.group_column.clear();
+        now.manifest.group_column.clear();
+        if (was.group_column.empty()) {  // as Compile has it without one
+            policy.stratified = now.manifest.stratified = by_class(config) && now.train.storage_kind != DatasetStorageKind::DiskBackedParquet;
+            policy.method = now.manifest.split_method = policy.stratified ? PartitionSplitMethod::Stratified : PartitionSplitMethod::Random;
+        }
+        SetSplitGroupColumn(now, was.group_column);
+    }
+    return said;
 }
 
 TrainingRecipe FailedTrainingRecipe(std::string error) {
@@ -278,6 +445,12 @@ TrainingRecipe ArrowTrainingRecipe(std::shared_ptr<ArrowDataset> dataset, std::s
         "Training Model (Arrow)", "Training from Arrow Dataset",
         [dataset, label_column](TrainingConfiguration config, int,
                                 std::string& error) -> std::unique_ptr<TrainingExecutor> {
+            if (!config.loader_pins.Empty())
+                return std::make_unique<TrainingExecutor>(
+                    std::move(config),
+                    RunBatchers::RolesFrom([dataset, label_column](const TrainingConfiguration& run, int batch_size) {
+                        return PinsRoles(run, *dataset, label_column, batch_size);
+                    }));
             if (!ResolveTableInputSize(config, dataset->GetSchema(), label_column, dataset->GetNumRows(),
                                        dataset->GetNumColumns(), "Arrow", error))
                 return nullptr;

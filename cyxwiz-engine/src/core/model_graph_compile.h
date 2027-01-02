@@ -14,10 +14,15 @@ namespace cyxwiz {
 // Compiles `graph_json` (the editor's graph JSON) for its model alone
 // (GraphCompiler::Purpose::ModelImport: a dataset that is not loaded is no
 // error). False with the reason. A table says how wide it is only when it is
-// loaded: for such a graph `trained_shape` is what its training fed the model,
-// as a package keeps it, and it is compiled as if typed into the Data Input.
+// loaded, and recordings how many frames they have: for such a graph
+// `trained_shape` is what its training fed the model, as a package keeps it,
+// and it is compiled as if typed into the Data Input.
 bool CompileModelGraph(const std::string& graph_json, TrainingConfiguration& config, std::string& error_message,
                        const std::vector<int64_t>& trained_shape = {});
+
+// The compile says every size of the model's input; false: none, or one is 0
+// (the frames of recordings that are not loaded).
+bool KnowsInputShape(const TrainingConfiguration& config);
 
 // The stored graph without the names of its datasets: a set loaded under the
 // same name in this Engine is another run's, and Compile would read it.

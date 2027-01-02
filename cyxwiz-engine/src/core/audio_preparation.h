@@ -54,10 +54,16 @@ struct AudioPreparation {
     // The silence taken out of every recording first (TOFIX251 251.21b); unset
     // when none is, as in every record written before it.
     std::optional<AudioVoiceActivity> voice_activity;
+    // The level every recording was brought to; unset when none was, as in
+    // every record written before it.
+    std::optional<AudioLevel> level;
 };
 
-// The run's; unset when it reads no audio (a graph whose data is not audio).
+// The run's; unset when it reads no audio (a graph whose data is not audio). Of
+// a table, that of the sound the run's own settings are (BindSounds).
 std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration& config);
+// That of a table's pin of sounds; unset when nothing reads its sounds.
+std::optional<AudioPreparation> PinAudioPreparation(const TrainingConfiguration& config, const std::string& pin);
 
 // The first setting that differs, as "the Mel Spectrogram's scale is now log;
 // the model trained with db"; empty when they are the same. The sample rate

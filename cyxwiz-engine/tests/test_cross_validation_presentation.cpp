@@ -77,6 +77,11 @@ void CheckCrossValidation() {
           "sentence: " + v.sentence);
     Check(v.rows.size() == 5 && v.rows[4].flagged && !v.rows[0].flagged && Has(v.note, "Fold 5's loss is high (0.245)"),
           "fold 5 stands out: " + v.note);
+    CrossValidationOutcome part = PenguinsFolds();
+    part.try_note = "A try on one batch.";
+    const std::string part_note = BuildCrossValidationView(part).note;
+    Check(Has(part_note, "Fold 5's loss is high") && Has(part_note, " A try on one batch.") && !Has(v.note, "try"),
+          "folds trained on part of the rows are marked: " + part_note);
     Check(v.headers.size() == 6 && v.headers[0] == "Fold" && v.headers[3] == "accuracy" && v.rows[0].cells[3] == "94.0%" &&
               v.rows[0].cells[1] == "266" && v.mean.cells[0] == "mean" && v.mean.cells[3] == "94.6%" && v.filters.empty() &&
               v.watch_column == 5,

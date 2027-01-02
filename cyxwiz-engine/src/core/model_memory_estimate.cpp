@@ -1,5 +1,7 @@
 #include "model_memory_estimate.h"
 
+#include "loss_node_types.h"
+#include "matching_pairs.h"
 #include "materialization_memory_guard.h"
 #include "model_builder.h"
 #include "optimizer_step.h"
@@ -81,6 +83,14 @@ Outputs OutputsOf(const TrainingConfiguration& config, const ModelLayers& layers
         for (const CompiledFieldPin& field : config.fields) out.parts = MemorySum(out.parts, ElementCount(field.sample_shape));
         out.unknown.push_back("the spectra that Apply Mask and the losses on the sound make for a moment, a few clips at a "
                               "time");
+    } else if (!config.loader_pins.Empty()) {
+        for (const CompiledFieldPin& field : config.fields) {
+            if (field.role == FieldRole::Unwired) continue;
+            out.parts += std::max<uint64_t>(1, ElementCount(field.sample_shape));
+            const SoundSteps* const sounds = config.loader_pins.SoundsOf(field.name);
+            if (field.lengths_padded && (field.sample_shape.empty() || (sounds && sounds->shortest == 0)))
+                out.unknown.push_back("how long the rows of '" + field.name + "' are");
+        }
     } else if (config.HasFields()) {
         out.unknown.push_back("the batch's named parts (" + std::to_string(config.fields.size()) + ")");
     }
@@ -169,6 +179,17 @@ uint64_t LargestBackward(const ModelLayers& layers, const Held& held) {
         largest = (std::max)(largest, MemorySum(gradients, working == held.working.end() ? 0 : working->second));
     }
     return largest;
+}
+
+// What a Matching Pairs Loss holds at once: two tables of every row of the
+// batch with every other, the scores and their gradient (measured by
+// test_model_memory_estimate).
+uint64_t PairTableBytes(const TrainingConfiguration& config, uint64_t batch) {
+    uint64_t bytes = 0;
+    for (const CompiledLoss& loss : config.losses) {
+        if (LossComparesPairs(loss.type)) bytes = MemorySum(bytes, MemoryProduct(MemoryProduct(2 * kFloat, batch), batch));
+    }
+    return bytes;
 }
 
 }  // namespace
@@ -308,7 +329,7 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
         return out;
     }
     const ModelCutContract& contract = *layers.contract;
-    out.batch_size = (std::max)(1, config.batch_size);
+    out.batch_size = (std::max)(1, config.batch_size) * config.loader.views_per_row;
     const uint64_t batch = static_cast<uint64_t>(out.batch_size);
 
     std::map<std::string, uint64_t> trained;  // bytes by name, in the step's order
@@ -382,7 +403,10 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     out.parameter_bytes = out.trained_elements * kFloat;
     out.gradient_bytes = (out.trained_elements + frozen_elements) * kFloat;
     out.state_bytes = out.state_elements * kFloat;
-    out.activation_bytes = MemoryProduct(MemoryProduct(out.activation_elements_per_sample, batch), kFloat);
+    // Token sequences are cut as they are read, never ahead.
+    out.batches_ahead = config.sequence_batch.enabled ? 0 : (std::max)(0, config.prefetch_factor);
+    const auto ahead = MemoryProduct(static_cast<uint64_t>(out.batches_ahead), MemorySum(outputs.input, outputs.parts));
+    out.activation_bytes = MemoryProduct(MemoryProduct(MemorySum(out.activation_elements_per_sample, ahead), batch), kFloat);
 
     // A tensor's new gradient is made beside its last one, a recurrent level's
     // from sums over its steps. A projection that shares an Embedding's table
@@ -397,6 +421,9 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
             for (const CutState& table : contract.units[*unit.tied_to].state)
                 if (table.shape)
                     out.backward_bytes = MemorySum(out.backward_bytes, MemoryProduct(ElementCount(*table.shape), kFloat));
+
+    // The loss's own tables are gone before the layers' backward begins.
+    out.backward_bytes = (std::max)(out.backward_bytes, PairTableBytes(config, batch));
 
     // The accumulated gradients, and at the step their average, are kept
     // beside the modules' own; a penalty makes new gradients.

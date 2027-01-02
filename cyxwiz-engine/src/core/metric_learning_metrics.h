@@ -45,9 +45,51 @@ ComputePairDistanceMetrics(const Tensor& embedding_a, const Tensor& embedding_b,
                            MetricLearningLabelConvention convention,
                            double threshold);
 
+// For each row, the rows of its class among all others, the nearest first
+// (SearchRows by distance, the row itself left out).
 RetrievalMetricResult ComputeRetrievalMetrics(const Tensor& embeddings,
                                               const Tensor& class_ids,
                                               size_t k);
+
+enum class SearchScore {
+    DotProduct,  // the highest first
+    Distance,    // the least Euclidean distance first
+};
+
+struct RowSearchSettings {
+    SearchScore score = SearchScore::DotProduct;
+    bool leave_out_self = false;  // the rows are the candidates; row i does not search itself
+    std::vector<size_t> ks;       // a right answer among the first k, for each of these
+    // The scores worked out at a time (one row's at the least). The result does
+    // not depend on it; the memory does.
+    size_t block_scores = size_t{4} << 20;
+};
+
+struct RowSearchResult {
+    size_t rows = 0;
+    std::vector<size_t> found;         // for each k, the rows with a right answer among their first k
+    double reciprocal_rank_sum = 0.0;  // 1 / the best right answer's rank, 0 for a row without one
+};
+
+// For each row, ranks every candidate by its score and finds the best of its
+// right answers: the candidates of the row's own item. On the device, a block of
+// rows at a time, so the memory grows with the block and not with rows x
+// candidates: 4 bytes a score, three such arrays at once at the most (48 MB for
+// 4 M scores), beside 4 bytes a row.
+//
+// Equal scores: the candidate with the lower number comes first, right or wrong.
+// So a model that gives every row the same numbers finds the candidates in their
+// own order for every row, and k of N rows of N different items among the first
+// k: what luck gives. Taking a right answer first would call that model perfect.
+//
+// A score that is not a number belongs to no rank: that candidate is no answer,
+// and a row that is not a number finds nothing.
+//
+// Rows and candidates: Float32 [N, ...features], up to 16777216 each. Item
+// numbers: [N] or [N, 1], Int64 or Int32, one type for both. Throws
+// std::invalid_argument for anything else.
+RowSearchResult SearchRows(const Tensor& rows, const Tensor& candidates, const Tensor& row_items,
+                           const Tensor& candidate_items, const RowSearchSettings& settings);
 
 // Per pair row of two [N, ...features] batches: the Euclidean distance and,
 // when asked, the cosine similarity (zero vectors refused), computed on the

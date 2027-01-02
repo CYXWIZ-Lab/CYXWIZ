@@ -467,6 +467,7 @@ bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error) 
             if (!e.val_detail.empty()) row["val_detail"] = e.val_detail;
             if (e.val_loss) row["val_loss"] = *e.val_loss;
             if (e.val_metric) row["val_metric"] = *e.val_metric;
+            if (e.data_wait) row["data_wait"] = *e.data_wait;
             epochs.push_back(std::move(row));
         }
         const nlohmann::json json = {{"schema", kTrainingSchema},
@@ -479,6 +480,8 @@ bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error) 
                                      {"total_epochs", record.total_epochs},
                                      {"regression", record.regression},
                                      {"run_scores", record.scores},
+                                     {"note", record.note},
+                                     {"ended", record.ended},
                                      {"epochs", std::move(epochs)},
                                      {"sample",
                                       {{"item_names", record.item_names},
@@ -522,6 +525,8 @@ std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id
         record.module_nodes = json.value("module_nodes", std::vector<int>{});
         record.checkpoint_folder = json.value("checkpoint_folder", "");
         record.graph_name = json.value("graph_name", std::string{});
+        record.note = json.value("note", std::string{});
+        record.ended = json.value("ended", std::string{});
         if (json.contains("sample_trace")) {
             try { record.trace = sample_trace::DecodeFacts(json.at("sample_trace")); }
             catch (const nlohmann::json::exception&) { record.trace = {}; }
@@ -541,6 +546,7 @@ std::optional<TrainingRunRecord> LoadTrainingRunRecord(const std::string& run_id
             e.train_metric = number("train_metric");
             e.val_loss = number("val_loss");
             e.val_metric = number("val_metric");
+            e.data_wait = number("data_wait");
             e.train_rmse = number("train_rmse");
             e.val_rmse = number("val_rmse");
             e.train_no_pairs = row.value("train_no_pairs", false);

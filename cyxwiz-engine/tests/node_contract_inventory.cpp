@@ -109,6 +109,7 @@ std::string OwningPart(const NodeMetadata& metadata) {
         case gui::NodeCategory::ModelIO:
         case gui::NodeCategory::MLServices:
         case gui::NodeCategory::RL:
+        case gui::NodeCategory::LanguageTraining:
         case gui::NodeCategory::Workflow:
         case gui::NodeCategory::Widgets:
         case gui::NodeCategory::Reporting:

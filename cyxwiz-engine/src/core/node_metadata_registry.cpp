@@ -1,12 +1,15 @@
 #include "node_metadata_registry.h"
 #include "language_node_types.h"
 #include "audio_features.h"
+#include "data_parts.h"
 #include "dense_optimizer_node.h"
 #include "global_pool_statistics.h"
 #include "user_folders.h"
 #include "frozen_layers.h"
+#include "loader_settings.h"
 #include "graph_topology_utils.h"
 #include "loss_node_types.h"
+#include "matching_pairs.h"
 #include "speaker_layers.h"
 #include "noise_removal.h"
 #include "data_convert_formats.h"
@@ -298,6 +301,8 @@ const char* ColumnParameterEmptyChoice(NodeType type, const std::string& paramet
         if (type == NodeType::CoxLoss) return "(none)";
         if (type == NodeType::CrossValidationNode) return "(the Cox Loss's strata column)";
     }
+    if (type == NodeType::DataSplit && parameter == kSplitGroupColumnParameter) return "(the Data Input's Group column)";
+    if (type == NodeType::DataLoader) return "None";  // the Weight column
     return "(the Data Input's label)";
 }
 
@@ -770,6 +775,11 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
         NodeType::AngularMarginLoss,
         "multiclass_classification",
         "Use after a Cosine Dense for an embedding that tells people, faces or products apart, also ones it never saw.");
+    apply_task_type_guidance(
+        NodeType::MatchingPairsLoss,
+        "matching_pairs",
+        "Use after a Paired Embeddings for two encoders that learn which rows of two parts belong together, such as "
+        "recordings and their texts.");
     apply_task_type_guidance(
         NodeType::BCELoss,
         "binary_classification",
@@ -1361,27 +1371,23 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "column roles, preview, and loading. The node emits one Dataset artifact. "
         "The source is a file or folder of this computer, a file in CyxCloud, or files that the dialog downloads "
         "from Kaggle or Hugging Face into the project's datasets folder, where the node then reads them. "
-        "A table file is used as a table, text, token tagging, a time series, or paired speech "
-        "(recordings with the text spoken in them, checked row by row). "
-        "Paired speech gives its parts on the Data Loader after it (through a Data Split, or linked straight), "
-        "on four pins in place of Data and Labels: text, speaker, audio and durations. They make a model with "
-        "several inputs: wire each part into its own branch or to the loss's Targets (the audio through a Mel "
-        "Spectrogram, Spectrogram or MFCC, with no Audio Augmentation). Compile refuses a paired speech Data "
-        "Input that no Data Loader reaches, binds each pin to what it reaches and names what a run cannot "
-        "read. Train fits the character vocabulary and speaker map on the Train rows and keeps them with the "
-        "model; Run Test reads them from the model and reports the loss and accuracy, no per-row results. "
-        "Durations in Align mode come from a Monotonic Alignment node in the graph, which finds them while "
-        "training: the Data Loader's durations label is greyed then, and Compile refuses the pin wired. Durations "
-        "From a column may count this Mel's frames, other frames, seconds or milliseconds. Properties "
-        "has a Parts row naming "
-        "the Data Loader. Switching the node to another kind remakes the pins of each Data Loader it reaches "
-        "and removes their links, each link named.",
+        "Its Columns tab lists every column with a few of its values, its type of data (numbers, category, text, number "
+        "list, picture, sound, or one a plugin adds) and why it was chosen, and what the column is used for. "
+        "A table file is used as a table, text, token tagging or a time series. "
+        "A chosen column shows the settings of its type: the sample rate of a Sound column and what the graph makes of "
+        "it, the lower case of a Text column, and what the numbers of a Number list count in a sound (Mel frames, other "
+        "frames, seconds or milliseconds; only numbers to begin with). "
+        "Where a Sound column or a counted Number list is in use, Apply reads every row and opens the files the cells name: "
+        "the strip says how many rows can be used, and each column what was found in it, with its first row that cannot be read. "
+        "Train learns the texts' characters and the categories from the Train rows and keeps them with the model.",
         "",
         {}, {{"Dataset", PinType::Dataset, true,
               "Loaded dataset with source, schema, column-role, row-count, and backing-store metadata."}},
         {{"file_path", "file", "", "The file it reads, chosen in the dialog: one on this computer, or one downloaded into the project from Kaggle or Hugging Face", {}, "*.csv;*.tsv;*.parquet;*.feather;*.fea;*.arrow;*.ipc;*.zip;*.txt"},
          {"file_type", "enum", "auto", "Input format", {"auto", "csv", "tsv", "parquet", "feather", "arrow", "ipc", "zip_text", "txt"}, ""},
          {"archive_member", "string", "", "ZIP text: exact member paths, one per line; original UTF-8 rows in selection order with SHA-256 provenance; up to 4096 selections / 64 MiB combined text. Text file in a ZIP: the one file to read (empty = the ZIP's only file)", {}, ""},
+         {"column_types", "string", "", "The types of data chosen by hand on the dialog's Columns tab, as JSON: {\"code\": \"category\"}. Types: numbers, category, text, number_list, picture, sound, or one a plugin adds. A column that is not named has the type its values say (empty = all of them). The Data Loader's pins follow the types; a type that cannot read its column's values is not offered", {}, ""},
+         {cyxwiz::kColumnReadingParameter, "string", "", "How the values of a column are read, set on the dialog's Columns tab, as JSON: {\"text\": {\"lower_case\": \"false\"}}. Only what was changed is there (empty = nothing). Sound: sample_rate in Hz (none = the files' own). Text: lower_case, false keeps the capital letters. Number list: counted_in, what its numbers count in a sound: mel_frames, frames (with hop in samples and rate in Hz), seconds or milliseconds (none = they are only numbers); sound and text name the columns it counts in and for, where there are several", {}, ""},
          {"configured", "bool", "false", "Whether the dialog has applied a source contract", {}, "", "", "", false, false,
           ParameterConsumption::UiOnly}},
         NodeImplementationStatus::Implemented}, NodePropertiesEditor::Dialog));
@@ -1397,30 +1403,50 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
           ParameterConsumption::UiOnly}},
         NodeImplementationStatus::Implemented}, NodePropertiesEditor::Dialog));
 
+    ParameterDefinition rows_to_use{loader_keys::kRowsToUse, "enum", "all",
+        "The Train rows a run reads. A share: the same rows every epoch, drawn from the seed, for a quick try. One batch: "
+        "the same batch again and again, to see that the model can learn at all. Validation and Test keep their rows",
+        {"all", "share", "one_batch"}, "", LoaderSettingName(loader_keys::kRowsToUse), "Training", false, true};
+    rows_to_use.enum_labels = {"All", "A share", "One batch"};
+    ParameterDefinition similar_lengths{loader_keys::kSimilarLengths, "bool", "true",
+        "Rows of about the same length share a batch, so less of it is filler. For sounds, texts and number lists; "
+        "nothing changes for rows of one size. The batches are still drawn in a new order every epoch",
+        {}, "", LoaderSettingName(loader_keys::kSimilarLengths), "Training", false, true};
+    similar_lengths.absent_value = "false";  // graphs saved before the setting
+    ParameterDefinition batch_by{loader_keys::kBatchBy, "enum", "rows",
+        "What fills a batch. Rows: batch_size of them. Length: rows until their padded length (rows x the longest one) "
+        "would pass batch_length, and never more than batch_size rows",
+        {"rows", "length"}, "", LoaderSettingName(loader_keys::kBatchBy), "Training", false, true};
+    batch_by.enum_labels = {"Rows", "Length"};
+    ParameterDefinition prefetch{"prefetch_factor", "int", "2",
+        "Batches prepared ahead while the model trains, for all data but rows with an answer for each token. More of them even out slow files, and take "
+        "memory. 0: each batch is made when the model asks for it",
+        {}, "0-64", "Prefetch", "Runtime", false, true};
+    prefetch.absent_value = "0";  // a graph that lacks it queues none
     RegisterNode({NodeType::DataLoader, NodeCategory::DataPipeline, "Data Loader", ICON_FA_DATABASE,
-        {"batch", "loader", "dataloader", "shuffle", "epoch", "training"}, 0, false,
-        "Creates runtime batchers from resolved dataset partitions",
-        "Gives Data and Labels. Under a paired speech Data Input it gives the set's parts instead, on four "
-        "pins each labelled inside the node: text (Int64 [batch, tokens] + lengths), speaker (Int64 [batch]), "
-        "audio (Float32 [batch, frames, bins] + lengths, from the Mel node after it) and durations (Int32 "
-        "[batch, tokens]). The text, audio and durations carry each row's length, read only by the layers "
-        "their own pin feeds; a layer two padded pins reach is refused (a layer masks by one). While none of "
-        "its pins is wired the node follows the Data Input upstream; the pins stay when a link upstream is "
-        "removed, and Compile names a Data Loader whose pins do not fit its source (Properties says the same). "
-        "Properties has a row per part pin: its type and shape, what it is wired to, and the layers that read "
-        "its lengths.",
+        {"batch", "loader", "dataloader", "shuffle", "epoch", "training", "pins", "columns", "filler"}, 0, false,
+        "Gives the model its batches: a pin for each column it uses",
+        "Gives one pin for each column a model uses, so a wire says what a column is for: an input of the model, "
+        "or an answer for the loss. The data says the type of a pin: numbers (every number column in one pin), a "
+        "category, a text, a list of numbers, a picture or a sound. A Picture pin reads the files its column names, and "
+        "the picture steps behind it (Resize first) change what that pin gives. Rows of their own length are filled up to the "
+        "longest of the batch, and carry their lengths to the layers their pin feeds. The pins are a list saved with "
+        "the graph: a new one goes to the end, and a wire stays on its pin when the list changes. Properties shows "
+        "each pin with its type and what it is wired to; the dialog's Pins tab adds, removes, renames and orders them, "
+        "sets how shorter rows are filled and where longer ones are cut, and Match to the data again fits them to "
+        "changed data, after saying what it would do. A node without a saved list gives Data and Labels. A pin may go to "
+        "the model and to a loss's Targets at the same time: the model then learns to give its own input back, as the "
+        "steps on the pin and Normalize leave it, and the run needs no label. See a batch "
+        "shows the rows a run would read, and how much of a batch is filler.",
         "",
         {{"Partitions", PinType::Dataset, true, "Resolved partition set from Data Split"}},
-        {{"Data", PinType::Tensor, true, "Batched training features (not for paired speech: its parts have their own pins)"},
+        {{"Data", PinType::Tensor, true, "The columns the model learns from, a batch at a time. Wired to a loss's Targets too, they are also what it learns to give back: numbers and pictures, not texts or sounds"},
          {"Labels", PinType::Labels, false,
-          "Batched training labels, for a loss's targets or a metric (Compile refuses them wired into the model; "
-          "not for paired speech)"}},
+          "The label column, a batch at a time, for a loss's targets or a metric (Compile refuses them wired into the model)"}},
         {{"epochs", "int", "10", "Training epochs", {}, "1-10000", "", "Training", false, false},
          {"batch_size", "int", "32", "Samples per batch", {}, "1-100000", "", "Training", false, false},
          {"shuffle", "bool", "true", "Shuffle the Train rows every epoch, from the seed; a table kept on disk draws each batch from several row groups at once (as many as a quarter of the data budget holds, at least 4). It orders the batches only: which rows are training, validation and test is the Data Split's own Shuffle", {}, "", "", "Training", false, false},
          {"drop_last", "bool", "false", "Drop incomplete final batch", {}, "", "", "Training", false, false},
-         {"num_workers", "int", "0", "Worker count for batch preparation", {}, "0-128", "", "Runtime", false, true},
-         {"prefetch_factor", "int", "2", "Prefetch factor when workers are active", {}, "0-64", "", "Runtime", false, true},
          {"log_interval", "int", "10", "Batches between training loss and metric reports; the loss and metrics are read from the device there, and a NaN or infinite loss stops the run at the next one; the trace's full events and the Health gradient sizes are taken there too (0: each epoch's first and last batch)", {}, "0-100000", "", "Training", false, true},
          {"validation_freq", "int", "1", "Validation frequency in epochs", {}, "1-10000", "", "Training", false, true},
          {"seed", "int", "42", "DataLoader seed: each epoch's batch order, class balancing draw and image / audio augmentation (the Data Split's seed decides the split)", {}, "0-2147483647", "", "Training", false, true},
@@ -1435,20 +1461,34 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
           "Training",
           false,
           true},
+         {loader_keys::kBatchesPerEpoch, "int", "0", "Batches in an epoch; each epoch draws its own rows. 0: every row once", {}, "0-2147483647", LoaderSettingName(loader_keys::kBatchesPerEpoch), "Training", false, true},
+         {loader_keys::kStopAfterSteps, "int", "0", "End the run after this many optimizer steps of the whole run, those before a resume too, with its last validation and checkpoint. The optimizer's schedule ends with them. 0: no limit", {}, "0-2147483647", LoaderSettingName(loader_keys::kStopAfterSteps), "Training", false, true},
+         {loader_keys::kStopAfterMinutes, "int", "0", "End the run after this many minutes of training, with its last validation and checkpoint. Pauses, breakpoints, preparing the data and waiting for the GPU do not count; a resumed run goes on counting. 0: no limit", {}, "0-525600", LoaderSettingName(loader_keys::kStopAfterMinutes), "Training", false, true},
+         rows_to_use,
+         {loader_keys::kRowsShare, "float", "0.1", "With Rows to use: A share, how much of the Train rows (0.1 is one in ten)", {}, "0-1", LoaderSettingName(loader_keys::kRowsShare), "Training", false, true},
+         {loader_keys::kViewsPerRow, "int", "1", "Each row this many times in a batch, changed differently by the graph's random steps, for learning without labels. batch_size counts the rows", {}, "1-64", LoaderSettingName(loader_keys::kViewsPerRow), "Training", false, true},
+         similar_lengths,
+         batch_by,
+         {loader_keys::kBatchLength, "float", "0", "With Count by: Length, the most a batch holds, filler included: seconds for sounds, tokens for texts", {}, "", LoaderSettingName(loader_keys::kBatchLength), "Training", false, true},
+         {loader_keys::kRowsPerClass, "int", "0", "So many rows of each class in a batch, for losses that compare rows of a class; batch_size / rows_per_class classes in a batch. 0: as they come", {}, "0-100000", LoaderSettingName(loader_keys::kRowsPerClass), "Training", false, true},
+         {loader_keys::kValidationBatchSize, "int", "0", "Rows in a batch of Validation and Test. No gradients are kept there, so more rows fit. 0: the same as batch_size", {}, "0-100000", LoaderSettingName(loader_keys::kValidationBatchSize), "Training", false, true},
+         {"num_workers", "int", "0", "Tables: threads that share the columns of each batch (0 or 1: none beside the one that asks). Pictures and sounds: threads that decode the files once, when they are prepared (0: every CPU core)", {}, "0-128", "", "Runtime", false, true},
+         prefetch,
          {"generation_preview_enabled", "bool", "false", "Generate samples while training. Prompts, chat template, stop texts and decoding are on the Data Loader's Generation tab.", {}, "", "", "Generation previews", false, false},
          {"generation_preview_mode", "enum", "continuation", "continuation for a base model; chat for an instruction-tuned one (uses the chat template)", {"continuation", "chat"}, "", "", "Generation previews", false, false},
          {"generation_preview_max_new_tokens", "int", "64", "Maximum generated tokens per prompt", {}, "1-1024", "", "Generation previews", false, false},
          {"generation_preview_every", "int", "1", "Generate every N epochs or optimizer steps", {}, "1-1000000", "", "Generation previews", false, false},
          {"generation_preview_every_unit", "enum", "epochs", "What Every counts", {"epochs", "steps"}, "", "", "Generation previews", false, false},
-         {"balance_classes", "bool", "false", "Apply training-only class balancing", {}, "", "", "Balancing", false, true},
+         {"balance_classes", "bool", "false", "Balance the Train rows only: by the label's class, or by a Category pin such as the speaker when no label is wired", {}, "", "", "Balancing", false, true},
          {"balance_mode", "enum", "none", "Class balancing mode", {"none", "oversample", "undersample", "weighted_sampler"}, "", "", "Balancing", false, true},
          {"balance_target", "string", "max", "Class balancing target", {}, "", "", "Balancing", false, true},
          {"balance_seed", "int", "42", "Class balancing seed", {}, "0-2147483647", "", "Balancing", false, true},
-         {"save_best_checkpoint", "bool", "true", "Save best validation checkpoint: each better validation loss saves best-<epoch> in the run's folder with the weights, the optimizer and the learning rate schedule of that epoch (the older best goes), and the run ends on it, all three put back", {}, "", "", "Checkpoint", false, true},
+         {loader_keys::kWeightColumn, "column", "", "A number column that says how often a row is drawn, against the others: 2 twice as often as 1, 0 never. The epoch keeps its length. Empty: none", {}, "", LoaderSettingName(loader_keys::kWeightColumn), "Balancing", false, true},
+         {"save_best_checkpoint", "bool", "true", "Save best validation checkpoint: each better validation loss, or a better value of the measure the run is judged by (the C-index, the mean recall), saves best-<epoch> in the run's folder with the weights, the optimizer and the learning rate schedule of that epoch (the older best goes), and the run ends on it, all three put back", {}, "", "", "Checkpoint", false, true},
          {"early_stopping_patience", "int", "5", "Early stopping patience in validation checks", {}, "0-10000", "", "Checkpoint", false, true},
-         {"checkpoint_dir", "directory", "", "Checkpoint output directory: each run writes its checkpoints into <this folder>/<run>/ (best-<epoch>, resume checkpoints); empty = the project's checkpoints folder, or with no project open the Engine's own checkpoints cache", {}, "", "", "Checkpoint", false, true},
          {"keep_resume_checkpoints", "int", "1", "Resume checkpoints kept in the run's folder: one is written at each epoch end (resume-<next epoch>-0000000: the weights, the optimizer, the learning rate schedule, the seeds and where the run is) and the newest this many stay; Stop and keep a checkpoint writes one where the run stops, and a long epoch keeps one inside it (Checkpoint every). Train > Resume a run... lists each one kept and continues the one you pick. 0 = none: a stopped run cannot be continued. A new Data Loader starts with Preferences > Training > Resume checkpoints", {}, "0-100", "Keep resume checkpoints", "Checkpoint", false, true},
          {"resume_checkpoint_every_minutes", "int", "15", "With resume checkpoints kept, also write one inside an epoch once this many minutes have passed since the last one, at the next finished optimizer step: a crash or a power cut in a long epoch then costs minutes, not the epoch. The next checkpoint replaces it, so it takes no place among the epoch ends Keep resume checkpoints counts. 0 = only at epoch ends", {}, "0-1440", "Checkpoint every (minutes)", "Checkpoint", false, true},
+         {"checkpoint_dir", "directory", "", "Checkpoint output directory: each run writes its checkpoints into <this folder>/<run>/ (best-<epoch>, resume checkpoints); empty = the project's checkpoints folder, or with no project open the Engine's own checkpoints cache", {}, "", "", "Checkpoint", false, true},
          {"initialize_from_checkpoint", "directory", "",
           "A checkpoint folder from an earlier run (for example checkpoints/train-<id>/best-0007), or the run's folder (its best). Its weights become this model's starting point (warm start): every layer starts from the trained values and keeps training on this run's data (full fine-tuning; no layers are frozen). Only the weights are loaded: the optimizer, learning-rate schedule, epochs and random seed start fresh. Layer names and shapes, and for language models the tokenizer, must match the checkpoint exactly, or the run stops with the reason and the model is left untouched. New checkpoints record this folder as initialized_from. Empty = start from random weights.",
           {}, "", "Start from", "Checkpoint", false, true},
@@ -1483,11 +1523,12 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
          {"val_ratio", "float", "0.1", "Validation fraction", {}, "0-1", "Validation", "Split", false, false},
          {"test_ratio", "float", "0.1", "Held-out test fraction", {}, "0-1", "Test", "Split", false, false},
          parts_of,
-         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class); the Data Input's rows with an empty label are a group of their own, so a Row Filter or Missing Value step after it can drop or fill them. With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk. With a Cox Loss (time to event): keep the share of events (1) and censored rows (0) of the Event column in every part, the same for a table in memory and on disk; rows with no event value are a group of their own, so a step after the Data Input can drop or fill them. So does a graph that trains nothing whose Data Split's rows come through a time-to-event model step (a Cox Model, Gradient Boosting with that objective, or a Combine Predictions of them), by the model's Event column (the Data Input's Event column when a data step makes the model's), unless the Data Split names its own Event column (then by it) or its own Label Column other than the model's time and event columns (then by that label's classes, for a classifier after the Split). When that model step learns classes or numbers and neither the Data Split nor the Data Input names a label: by the model's target column, a number by its quantile bins. A model's column that the Data Input's rows cannot be grouped by (a data step makes it, or turns its text into numbers) leaves the split unstratified, with a warning in the log. An audio Data Input with a group column (a labels CSV's speaker, say) keeps every row of a group in one part instead, and the split is then not by class: each group goes to the part furthest below its share, so with few groups the parts' shares can differ from the ratios (Compile warns past 5 points, and refuses fewer groups than parts)", {}, "", "", "Split", false, false},
+         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class); the Data Input's rows with an empty label are a group of their own, so a Row Filter or Missing Value step after it can drop or fill them. With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk. With a Cox Loss (time to event): keep the share of events (1) and censored rows (0) of the Event column in every part, the same for a table in memory and on disk; rows with no event value are a group of their own, so a step after the Data Input can drop or fill them. So does a graph that trains nothing whose Data Split's rows come through a time-to-event model step (a Cox Model, Gradient Boosting with that objective, or a Combine Predictions of them), by the model's Event column (the Data Input's Event column when a data step makes the model's), unless the Data Split names its own Event column (then by it) or its own Label Column other than the model's time and event columns (then by that label's classes, for a classifier after the Split). When that model step learns classes or numbers and neither the Data Split nor the Data Input names a label: by the model's target column, a number by its quantile bins. A model's column that the Data Input's rows cannot be grouped by (a data step makes it, or turns its text into numbers) leaves the split unstratified, with a warning in the log. An audio Data Input with a group column (a labels CSV's speaker, say) keeps every row of a group in one part instead, as Keep together and the use Group on the Data Input do for a table, and the split is then not by class: each group goes to the part furthest below its share, so with few groups the parts' shares can differ from the ratios (Compile warns past 5 points, and refuses fewer groups than parts)", {}, "", "", "Split", false, false},
          {"shuffle", "bool", "true", "Shuffle the rows before splitting them into training, validation and test (seeded). Off: the rows are cut in file order. Time series are always cut in time order. The Data Loader's Shuffle orders the batches and does not change the split", {}, "", "", "Split", false, false},
          {"seed", "int", "42", "Deterministic split seed", {}, "0-2147483647", "", "Split", false, false},
          {"label_column", "column", "", "Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label. A label is never picked by a column's name: a graph with a loss and no label here or on the Data Input does not compile. Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows; with class numbers 0 to K-1 such a number is a class of the model, kept with a warning in the run log. A table loaded in memory with no step before the Split is checked when the graph compiles (every row: a fraction, more values than outputs), and an image folder's classes against the outputs; a regression loss on one label column needs one output", {}, "", "", "Split", false, false},
-         {"event_column", "column", "", "Event column for a time-to-event loss (Cox Loss); empty uses the Data Input's Event column. 1 = the event happened, 0 = censored (followed up to the time in the Label column, no event yet). Set it when a step before the Split makes or renames it", {}, "", "Event column", "Split", false, false}},
+         {"event_column", "column", "", "Event column for a time-to-event loss (Cox Loss); empty uses the Data Input's Event column. 1 = the event happened, 0 = censored (followed up to the time in the Label column, no event yet). Set it when a step before the Split makes or renames it", {}, "", "Event column", "Split", false, false},
+         {kSplitGroupColumnParameter, "column", "", "The rows of one value of this column stay in one part: all rows of a speaker, a patient or a session train, or all of them are held out, so Validation and Test are about ones the model never met. Empty uses the Data Input's column with the use Group; without one, each row is divided on its own. The column may be read by a pin as well. Each group goes to the part furthest below its share of the rows (seeded), so with few groups the parts' shares can differ from the ratios (Compile warns past 5 points), and Stratified does not apply. Refused: a row with no value in the column, fewer groups than parts, a group with rows of two classes when Parts are made of is Whole classes, and cross-validation, whose folds are drawn from the rows. For tables in memory and on disk; recordings with a labels file choose the column on the Data Input", {}, "", "Keep together", "Split", false, false}},
         NodeImplementationStatus::Implemented});
     RegisterNode({NodeType::DeployToNodeEditorNode, NodeCategory::DataSources, "Deploy to Node Editor", ICON_FA_FILE_EXPORT,
         {"deploy", "node", "editor", "handoff", "dataset"}, 0, false,
@@ -1712,10 +1753,16 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
 // =============================================================================
 void NodeMetadataRegistry::InitializeDataTransformNodes() {
     RegisterNode({NodeType::FilterRows, NodeCategory::DataTransform, "Row Filter", ICON_FA_FILTER,
-        {"filter", "where", "condition"}, 0, false, "Filter rows by condition", "", "",
+        {"filter", "where", "condition"}, 0, false, "Keeps the rows a condition is true for",
+        "Of a table, the rows. Between a Data Input of recordings or pictures and the Data Split, the files, by the columns of "
+        "their index (length, level, speaker, width ...): the others stay on disk and are in no part, and Compile says how "
+        "many there are.", "",
         {{"Table", PinType::Dataset, true, "Input"}},
         {{"Filtered", PinType::Dataset, true, "Filtered"}},
-        {{"condition", "string", "", "Comparison expression, for example: amount >= 100", {}, "", "Condition", "Filter", true}},
+        {{"condition", "string", "", "The rows to keep: amount >= 100, or city in ('Paris', 'Rome') and age is not empty. Over "
+          "recordings or pictures it is about their index, a row for each file, and the files it does not keep are in no "
+          "part of the split: level_db > -35, speaker != 'theo'. \"path\" is the file's path inside the set's folder", {},
+          "", "Condition", "Filter", true}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::SelectColumns, NodeCategory::DataTransform, "Column Filter", ICON_FA_TABLE_COLUMNS,
@@ -1912,9 +1959,10 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
         "Every image is decoded once at this width and height when training starts (mode: exact "
         "stretches, fit pads, fill crops, center cuts out the middle unscaled) and kept in the "
         "project's cache/images; the compiler takes the model's input shape [H, W, C] from it, so "
-        "the convolution layers after it know their sizes. Required for an image Data Input.",
+        "the convolution layers after it know their sizes. Required for an image Data Input, and behind "
+        "each Picture pin of a Data Loader, where it and the picture steps after it change that pin alone.",
         "Data Input (images) -> Resize -> Conv2D -> ... -> Flatten -> Dense",
-        {{"Input", PinType::Tensor, true, "Images from the Data Input"}},
+        {{"Input", PinType::Tensor, true, "Images from the Data Loader, or a Picture pin of it"}},
         {{"Output", PinType::Tensor, true, "Images resized to [height, width, channels]"}},
         {{"width", "int", "224", "Positive output width in pixels", {}, ">0", "Width", "Output shape", true},
          {"height", "int", "224", "Positive output height in pixels", {}, ">0", "Height", "Output shape", true},
@@ -3190,6 +3238,44 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
             {classes, count, scale}, NodeImplementationStatus::Implemented});
     }
 
+    {
+        ParameterDefinition form{kPairFormParameter, "enum",
+                                 kPairFormWords[static_cast<size_t>(PairedEmbeddingsSettings{}.form)],
+                                 "How a pair is told from the others. Sigmoid (SigLIP): each pair matches or not on its own, "
+                                 "with a learned bias. Softmax (CLIP): each row picks its partner among all the rows of the "
+                                 "batch, in both directions; it gains more from large batches. The Matching Pairs Loss after "
+                                 "this layer takes the form from here",
+                                 {kPairFormWords.begin(), kPairFormWords.end()}, "", "Form", "Layer", false, false};
+        form.enum_labels = {"Softmax", "Sigmoid"};
+        ParameterDefinition scale{kPairStartScaleParameter, "float", "10.0",
+                                  "The scale training starts from. It says how sharply the best partner is told from the "
+                                  "others, and it is learned; it never goes above 100. Usual: 10 for Sigmoid, 14.29 "
+                                  "(1 / 0.07) for Softmax",
+                                  {}, "0.000001-100", "Start scale", "Layer", false, false};
+        ParameterDefinition bias{kPairStartBiasParameter, "float", "-10.0",
+                                 "The bias training starts from, for Sigmoid only; it is learned. A batch has far more "
+                                 "wrong pairs than right ones, so the usual start of -10 says no to every pair",
+                                 {}, "", "Start bias", "Layer", false, false};
+        RegisterNode({NodeType::PairedEmbeddings, NodeCategory::Layers, "Paired Embeddings", ICON_FA_LINK,
+            {"paired", "embeddings", "pairs", "two encoders", "contrastive", "clip", "siglip", "clap", "temperature",
+             "scale", "matching", "search"}, 0, false,
+            "Ends two encoders, so that a Matching Pairs Loss can compare every row of one with every row of the other",
+            "Scales each row of A and of B to length 1, so only its direction counts, and holds the learned scale of "
+            "their scores: score = scale x cos(A, B), plus a learned bias in the Sigmoid form. Weight decay and a "
+            "regularization node leave the scale and the bias alone. Both sides leave "
+            "together by one output, which only a Matching Pairs Loss reads. A and B need the same size: end both "
+            "encoders with a Dense of that size. Each side has to be made from its own part of the row (the text, the "
+            "audio); a part that reaches both would give the answer away.",
+            "text -> Embedding -> GRU -> Dense(128) -> A; audio -> Mel Spectrogram -> GRU -> Dense(128) -> B; Paired "
+            "Embeddings -> Matching Pairs Loss",
+            {{"A", PinType::Tensor, true, "[numbers] per row: what the first encoder makes of its part, usually a Dense's "
+                                          "output"},
+             {"B", PinType::Tensor, true, "[numbers] per row, as many as A: what the second encoder makes of its part"}},
+            {{"Pairs", PinType::Tensor, true, "[2, numbers] per row, A's and B's, for a Matching Pairs Loss; one number "
+                                              "more in the Sigmoid form"}},
+            {form, scale, bias}, NodeImplementationStatus::Implemented});
+    }
+
     RegisterNode({NodeType::Conv2D, NodeCategory::Layers, "Conv2D", ICON_FA_BORDER_ALL,
         {"conv", "convolution", "cnn"}, 0, false,
         "2D convolution over an image feature map",
@@ -3829,8 +3915,8 @@ void NodeMetadataRegistry::InitializeMoreLayerNodes() {
         {"monotonic_alignment", "monotonic alignment", "aligner", "align", "mas", "durations", "speech", "tts",
          "glow-tts", "vits"}, 0, false,
         "Finds each character's frames while training: Means [characters, F] and Frames [frames, F] -> Durations",
-        "Monotonic alignment search (Glow-TTS, VITS, Grad-TTS), for a paired speech set in Align mode (no durations "
-        "column). It scores every recording frame under every character's Mel mean (a unit-variance Gaussian) and "
+        "Monotonic alignment search (Glow-TTS, VITS, Grad-TTS), for a table of texts and their recordings "
+        "without a column of durations. It scores every recording frame under every character's Mel mean (a unit-variance Gaussian) and "
         "finds the path through the characters in order with the highest total score: every character gets at "
         "least one frame, and each row's durations sum to its frames. No gradient flows through it; the Means learn "
         "through the prior loss, a Length Regulator of the same Means by these Durations into an MSE Loss on the "
@@ -4192,7 +4278,7 @@ void NodeMetadataRegistry::InitializeMoreLayerNodes() {
          {"Output 2", PinType::Tensor, false, "The remaining entries along dim (may stay unconnected)"}},
         {{"split_size", "int", "2", "Entries in Output 1; Output 2 takes the rest", {}, "1-1048576",
           "Split size", "Split", true, false},
-         {"dim", "int", "1", "Batched dimension to split (1 = features; 0, the batch, is refused)", {}, "",
+         {"dim", "int", "1", "Batched dimension to split (1 = features; 3 = the channels of [batch, height, width, channel] pictures; 0, the batch, is refused)", {}, "",
           "Dimension", "Split", true, false}},
         NodeImplementationStatus::Implemented});
 
@@ -4203,14 +4289,15 @@ void NodeMetadataRegistry::InitializeMoreLayerNodes() {
         "Input's Sequence columns, train as one fused word + POS layer. Any other Concatenate that an Embedding feeds "
         "directly, with no layer between them, is refused, and Properties says what to rewire. "
         "Branches of Conv1D layers join after their global pools or Flatten with dim = 1, or before them with dim = 2 "
-        "(the channels side by side, when every branch keeps the same steps of every row).",
+        "(the channels side by side, when every branch keeps the same steps of every row). Branches of Conv2D layers join "
+        "their channels with dim = 3.",
         "Embedding -> three branches of Conv1D (kernel 3, 4 or 5) -> ReLU -> Global Max Pool -> Concatenate -> Dense",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Concatenated"}},
         {{"dim", "int", "1", "Batched dimension the inputs are joined on; they must agree on every other one. 1: the "
-          "values of [batch, features] rows, or the steps of [batch, steps, channels]; 2: the channels of steps; -1: "
-          "the last dimension", {}, ""}},
+          "values of [batch, features] rows, or the steps of [batch, steps, channels]; 2: the channels of steps; 3: the "
+          "channels of [batch, height, width, channel] pictures; -1: the last dimension", {}, ""}},
         NodeImplementationStatus::Implemented});
 
     // Add, Multiply and Average of branches on steps (sequence_paths.cpp
@@ -4559,15 +4646,16 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     // 251.14): their reduction over a padded target, and log(1 + target).
     ParameterDefinition regression_reduction{
         "reduction", "enum", "mean",
-        "mean: the average of every value; on a padded target (a paired speech set's audio or durations) the "
+        "mean: the average of every value; on a padded target (a Sound or a Number list pin) the "
         "average over each row's real steps only, as PyTorch's masked mean. sum: the sum of the same values. none: "
         "a value each, which training refuses (it needs one number)",
         {"mean", "sum", "none"}, ""};
     ParameterDefinition regression_targets{
         cyxwiz::kLossTargetsParameter, "enum", "as_is",
         "What the loss compares the predictions with: the targets as they are, or log(1 + target), taken on the "
-        "device when each batch is read. log(1 + target) is for a paired speech set's durations only (the "
-        "durations as log frames, so long and short sounds weigh alike); Compile refuses it on any other target. "
+        "device when each batch is read. log(1 + target) is only for frames counted for each character: a Number "
+        "list counted in a sound, or a Monotonic Alignment's Durations (as log frames long and short ones weigh "
+        "alike); Compile refuses it on any other target. "
         "MAE and RMSE are then in the same log units",
         {"as_is", cyxwiz::kLossTargetsLog1p}, ""};
     regression_targets.display_name = "Targets";
@@ -4575,9 +4663,9 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
 
     RegisterNode({NodeType::MSELoss, NodeCategory::Training, "MSE Loss", ICON_FA_CHART_LINE,
         {"mse", "loss", "regression", "criterion", "objective", "optimization"},
-        0, false, "Squared-error loss for same-shaped numeric predictions and targets. On images or audio the targets are the numbers of the labels CSV, or of class folders named by numbers (7, 21); folders named by words are refused. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
+        0, false, "Squared-error loss for same-shaped numeric predictions and targets. On images or audio the targets are the numbers of the labels CSV, or of class folders named by numbers (7, 21); folders named by words are refused. A padded target (a Sound or a Number list pin of the Data Loader) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A Sound or a Number list pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {regression_reduction, regression_targets},
         NodeImplementationStatus::Implemented});
@@ -4654,8 +4742,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {"bce", "binary", "binary cross entropy", "classification", "criterion",
          "objective", "optimization", "loss"},
         0, false, "Binary cross-entropy loss for probability predictions", "", "",
-        {{"Predictions", PinType::Tensor, true, "Probabilities 0..1, one per row: put a Sigmoid right before the loss. Raw scores (a layer, Tanh, ReLU) and log-probabilities are refused when the graph compiles; for raw scores use BCE with Logits"},
-         {"Targets", PinType::Labels, true, "Binary targets, one per row: a label column of 0 / 1 (or probabilities between 0 and 1) is read as it is; exactly two other whole values (1 / 2, -1 / +1) are numbered 0 and 1 in number order; two texts (no / yes) in sorted order. Anything else (a third value, a value outside 0..1 that is not one of two whole values) stops the run naming the values (PyTorch's BCE refuses a target outside [0, 1])"}},
+        {{"Predictions", PinType::Tensor, true, "Probabilities 0..1, one per row, or one for each value of the targets: put a Sigmoid right before the loss. Raw scores (a layer, Tanh, ReLU) and log-probabilities are refused when the graph compiles; for raw scores use BCE with Logits"},
+         {"Targets", PinType::Labels, true, "A row of numbers or a picture of the Data Loader with every value between 0 and 1, the model's own input too, compared value by value; or binary targets, one per row: a label column of 0 / 1 (or probabilities between 0 and 1) is read as it is; exactly two other whole values (1 / 2, -1 / +1) are numbered 0 and 1 in number order; two texts (no / yes) in sorted order. Anything else (a third value, a value outside 0..1 that is not one of two whole values) stops the run naming the values (PyTorch's BCE refuses a target outside [0, 1])"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""}},
         NodeImplementationStatus::Implemented});
@@ -4665,8 +4753,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          "classification", "criterion", "objective", "optimization", "loss"},
         0, false,
         "Numerically stable binary cross-entropy loss for logits", "", "",
-        {{"Logits", PinType::Tensor, true, "Raw scores (logits), one per row. BCE with Logits applies the sigmoid itself: a Sigmoid or Hardsigmoid right before it is left out of the trained model (the compile report says so on that node); Softmax then Tensor Log is refused"},
-         {"Targets", PinType::Labels, true, "Binary targets, one per row: a label column of 0 / 1 (or probabilities between 0 and 1) is read as it is; exactly two other whole values (1 / 2, -1 / +1) are numbered 0 and 1 in number order; two texts (no / yes) in sorted order. Anything else (a third value, a value outside 0..1 that is not one of two whole values) stops the run naming the values"}},
+        {{"Logits", PinType::Tensor, true, "Raw scores (logits), one per row, or one for each value of the targets. BCE with Logits applies the sigmoid itself: a Sigmoid or Hardsigmoid right before it is left out of the trained model (the compile report says so on that node); Softmax then Tensor Log is refused"},
+         {"Targets", PinType::Labels, true, "A row of numbers or a picture of the Data Loader with every value between 0 and 1, the model's own input too, compared value by value; or binary targets, one per row: a label column of 0 / 1 (or probabilities between 0 and 1) is read as it is; exactly two other whole values (1 / 2, -1 / +1) are numbered 0 and 1 in number order; two texts (no / yes) in sorted order. Anything else (a third value, a value outside 0..1 that is not one of two whole values) stops the run naming the values"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
          {"pos_weight", "float", "1.0", "Positive-class weight", {}, ""},
@@ -4676,9 +4764,9 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::L1Loss, NodeCategory::Training, "L1 Loss", ICON_FA_CHART_LINE,
         {"l1", "mae", "mean absolute error", "absolute", "regression",
          "criterion", "objective", "optimization", "loss"},
-        0, false, "Absolute-error loss for same-shaped regression values. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
+        0, false, "Absolute-error loss for same-shaped regression values. A padded target (a Sound or a Number list pin of the Data Loader) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A Sound or a Number list pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {regression_reduction, regression_targets},
         NodeImplementationStatus::Implemented});
@@ -4686,9 +4774,9 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::SmoothL1Loss, NodeCategory::Training, "Smooth L1 Loss", ICON_FA_CHART_LINE,
         {"smooth l1", "smoothl1", "huber", "regression", "robust",
          "criterion", "objective", "optimization", "loss"},
-        0, false, "Smooth L1 loss for robust regression. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
+        0, false, "Smooth L1 loss for robust regression. A padded target (a Sound or a Number list pin of the Data Loader) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A Sound or a Number list pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {regression_reduction, regression_targets,
          {"beta", "float", "1.0", "Quadratic-to-linear transition width", {}, ""}},
@@ -4697,9 +4785,9 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::HuberLoss, NodeCategory::Training, "Huber Loss", ICON_FA_CHART_LINE,
         {"huber", "smooth l1", "smoothl1", "regression", "robust",
          "criterion", "objective", "optimization", "loss"},
-        0, false, "Huber loss implemented by the equivalent Smooth L1 objective. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
+        0, false, "Huber loss implemented by the equivalent Smooth L1 objective. A padded target (a Sound or a Number list pin of the Data Loader) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A pin of the Data Loader that the model reads too (the Data of a table or a picture set, a Numbers or a Picture pin) makes the model learn its own input: no label is needed, and Run Test gives each row its error. A Sound or a Number list pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {regression_reduction, regression_targets,
          {"beta", "float", "1.0", "Huber delta / Smooth L1 transition width", {}, ""}},
@@ -4856,7 +4944,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          {"weight_decay", "float", "0", "L2 weight decay added to the gradient (weight_decay x weight); 0.0001 to 0.0005 "
           "is usual for CNNs. 0 = off.", {}, "", "Weight Decay"},
          {"weight_decay_exclude", "enum", "none", "Parameters that skip weight decay. norms_and_biases: every 1-D tensor - "
-          "biases and normalization scales. none: decay everything (torch.optim.SGD's default).",
+          "biases and normalization scales. none: decay everything (torch.optim.SGD's default). A Paired Embeddings' "
+          "learned scale and bias never decay.",
           {"none", "norms_and_biases"}, "", "Weight Decay Exclude", "Schedule", false, false},
          {"lr_schedule", "enum", "none", "Learning-rate schedule over optimizer updates. none: constant learning_rate. warmup_cosine (the usual LLM recipe): rise linearly from 0 to learning_rate over warmup_ratio of the updates, then follow a cosine down to min_lr_ratio x learning_rate. warmup_linear: linear decay instead. warmup_constant: warmup, then constant. one_cycle (torch OneCycleLR, the usual CNN recipe with SGD): a cosine from learning_rate / 25 up to learning_rate over warmup_ratio of the updates (0.3 is usual), then a cosine down to learning_rate / 250,000; min_lr_ratio is not used.", {"none", "warmup_cosine", "warmup_linear", "warmup_constant", "one_cycle"}, "",
           "LR Schedule", "Schedule", false, false},
@@ -4886,7 +4975,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
           "Minimum LR Ratio", "Schedule", false, false},
          {"grad_clip_norm", "float", "0", "Clip gradients by their global L2 norm before each update (1.0 is the usual LLM value); 0 = off. Language-model (sequence) training shows the norm in its training log.", {}, "0.0-1000000.0",
           "Gradient Clip Norm", "Schedule", false, false},
-         {"weight_decay_exclude", "enum", "none", "Parameters that skip weight decay. norms_and_biases (standard for transformers): every 1-D tensor - biases and normalization scales. norms_biases_embeddings: also token and learned-position embedding tables and a Cyx Transformer Decoder's step embedding. none: decay everything (previous behaviour).", {"none", "norms_and_biases", "norms_biases_embeddings"}, "",
+         {"weight_decay_exclude", "enum", "none", "Parameters that skip weight decay. norms_and_biases (standard for transformers): every 1-D tensor - biases and normalization scales. norms_biases_embeddings: also token and learned-position embedding tables and a Cyx Transformer Decoder's step embedding. none: decay everything (previous behaviour). A Paired Embeddings' learned scale and bias never decay.", {"none", "norms_and_biases", "norms_biases_embeddings"}, "",
           "Weight Decay Exclude", "Schedule", false, false}},
         NodeImplementationStatus::Implemented});
 
@@ -5043,7 +5132,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {"l1", "lasso", "penalty", "regularization"}, 0, false,
         "Adds lambda x the sum of absolute parameter values to the loss",
         "loss = loss + lambda x sum(|w|) over every trainable parameter (weights and biases), as in PyTorch's "
-        "loss + lam * sum(p.abs().sum() for p in model.parameters()). Its gradient lambda x sign(w) joins every "
+        "loss + lam * sum(p.abs().sum() for p in model.parameters()). A Paired Embeddings' learned scale and bias are "
+        "left out. Its gradient lambda x sign(w) joins every "
         "optimizer step before gradient clipping. The reported training loss is the data loss without the penalty.", "",
         {penalty_input}, {penalty_output},
         {{"lambda", "float", "0.01", "Penalty strength", {}, "0.0-1000000.0", "Lambda", "Penalty"}},
@@ -5053,7 +5143,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {"l2", "ridge", "penalty", "regularization"}, 0, false,
         "Adds lambda x the sum of squared parameter values to the loss",
         "loss = loss + lambda x sum(w^2) over every trainable parameter (weights and biases), as in PyTorch's "
-        "loss + lam * sum(p.pow(2).sum() for p in model.parameters()). Its gradient 2 x lambda x w joins every "
+        "loss + lam * sum(p.pow(2).sum() for p in model.parameters()). A Paired Embeddings' learned scale and bias are "
+        "left out. Its gradient 2 x lambda x w joins every "
         "optimizer step before gradient clipping. With SGD this equals the optimizer's weight_decay = 2 x lambda; "
         "with Adam the penalty passes through the moment estimates, and AdamW's weight_decay is decoupled, so "
         "they differ. The reported training loss is the data loss without the penalty.", "",
@@ -5065,7 +5156,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {"elasticnet", "elastic net", "penalty", "regularization"}, 0, false,
         "Adds a mix of the L1 and L2 penalties to the loss",
         "loss = loss + lambda x (l1_ratio x sum(|w|) + (1 - l1_ratio) x sum(w^2)) over every trainable parameter "
-        "(weights and biases). l1_ratio 1 is L1 Regularization, 0 is L2 Regularization. The gradient joins every "
+        "(weights and biases; a Paired Embeddings' learned scale and bias are left out). l1_ratio 1 is L1 Regularization, "
+        "0 is L2 Regularization. The gradient joins every "
         "optimizer step before gradient clipping. The reported training loss is the data loss without the penalty.", "",
         {penalty_input}, {penalty_output},
         {{"lambda", "float", "0.01", "Penalty strength", {}, "0.0-1000000.0", "Lambda", "Penalty"},
@@ -5185,6 +5277,25 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
           "The epoch the margin has grown to its value by. The first epoch has none, so a new model learns the classes "
           "first. 0 or 1: the whole margin from the start", {}, "0-1000000", "Grow over (epochs)", "Loss"}},
         NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::MatchingPairsLoss, NodeCategory::Training, "Matching Pairs Loss", ICON_FA_SCALE_BALANCED,
+        {"matching", "pairs", "contrastive", "clip", "siglip", "clap", "infonce", "two encoders", "search", "retrieval",
+         "text", "audio", "criterion", "objective", "loss"}, 0, false,
+        "Teaches two encoders which rows belong together: each row against every other row of its batch",
+        "Row i of A belongs to row i of B, and the other rows of the batch are its wrong answers. Softmax form (CLIP): "
+        "the mean of two cross entropies over the scores, each row of A finding its partner among the rows of B and "
+        "the other way round; a model that guesses has a loss of ln(batch size). Sigmoid form (SigLIP): every pair on "
+        "its own, matching or not. The form is the Paired Embeddings'. Rows with the same text are the same item: they "
+        "are no wrong answers for each other and are left out. A larger batch is a harder and better task, and its "
+        "memory grows with the square of the batch. It trains alone: a graph with this loss has no other. The run "
+        "has no accuracy. Its mean recall says how often a row finds its own item among the first 1, 5 and 10 of the "
+        "other side, over the whole Validation or Test part; the best epoch and early stopping follow it. Read it beside "
+        "the number of rows and what luck gives, which is more in a small part.",
+        "two encoders -> Paired Embeddings -> Matching Pairs Loss -> AdamW",
+        {{"Predictions", PinType::Tensor, true, "Both sides, from a Paired Embeddings"},
+         {"Same item", PinType::Labels, true, "The Data Loader's text: rows whose text is the same are the same item"}},
+        {{"Loss", PinType::Loss, true, "Loss value"}},
+        {}, NodeImplementationStatus::Implemented});
 
     // Where the metric-learning side nodes read from.
     constexpr const char* kEmbeddingsPinHelp =
@@ -5908,6 +6019,18 @@ std::vector<ParameterDefinition> VoiceActivityParameters() {
          "Range (dB)", silence}};
 }
 
+// ReadEvenLevelNode's.
+std::vector<ParameterDefinition> EvenLevelParameters() {
+    const char* level = "Level";
+    return {
+        {"level_db", "float", "-23", "The level every recording is brought to: the root mean square of its samples, in dB of "
+         "full scale", {}, "-60-0", "Level (dB)", level},
+        {"peak_db", "float", "-1", "No sample goes above this. A recording with loud peaks stays below the level for it, so "
+         "nothing is clipped", {}, "-60-0", "Peak limit (dB)", level},
+        {"most_gain_db", "float", "40", "No recording is raised by more than this, so one with nothing in it does not become "
+         "a loud hiss", {}, "0-120", "Most gain (dB)", level}};
+}
+
 }  // namespace
 
 void NodeMetadataRegistry::InitializeAudioNodes() {
@@ -5918,8 +6041,8 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation's gain, noise or echo), and read by Train, "
         "Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_fft / 2 + 1] per clip"
         " (2 or 3 times as many values with Deltas, one more for each of the Extra values per frame); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
-        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a paired speech set's audio pin with its output unlinked, "
-        "the model does not read it: its settings give the frames the durations are counted in", "", "",
+        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a Sound pin of a table with its output unlinked, "
+        "the model does not read it: its settings give the frames a Number list is counted in", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"Spectrogram", PinType::Tensor, true, "[batch, frames, n_fft / 2 + 1] (x 2 or x 3 with deltas, + extra values)"}},
         AudioFeatureParameters(NodeType::Spectrogram),
@@ -5932,8 +6055,8 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "starts into the project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation's gain, noise or echo), "
         "and read by Train, Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_mels] per clip"
         " (2 or 3 times as many values with Deltas, one more for each of the Extra values per frame); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
-        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a paired speech set's audio pin with its output unlinked, "
-        "the model does not read it: its settings give the frames the durations are counted in", "", "",
+        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a Sound pin of a table with its output unlinked, "
+        "the model does not read it: its settings give the frames a Number list is counted in", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"MelSpec", PinType::Tensor, true, "[batch, frames, n_mels] (x 2 or x 3 with deltas, + extra values)"}},
         AudioFeatureParameters(NodeType::MelSpectrogram),
@@ -5946,8 +6069,8 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "once when training starts into the project's prepared audio set (on every batch with Random (Train) or an "
         "Audio Augmentation's gain, noise or echo), and read by Train, Run Test and Local Debug; a pipeline run does not compute them. The model reads [frames, n_mfcc] per "
         "clip (2 or 3 times as many values with Deltas: 13 MFCCs with deltas and delta-deltas give 39; one more for each of the Extra values per frame); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
-        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a paired speech set's audio pin with its output unlinked, "
-        "the model does not read it: its settings give the frames the durations are counted in", "", "",
+        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a Sound pin of a table with its output unlinked, "
+        "the model does not read it: its settings give the frames a Number list is counted in", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"MFCC", PinType::Tensor, true, "[batch, frames, n_mfcc] (x 2 or x 3 with deltas, + extra values)"}},
         AudioFeatureParameters(NodeType::MFCC),
@@ -6025,7 +6148,7 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
     RegisterNode({NodeType::Pitch, NodeCategory::Audio, "Pitch", ICON_FA_WAVE_SQUARE,
         {"pitch", "f0", "fundamental frequency", "voiced", "melody", "speech", "tts", "yin", "fastpitch"}, 0, false,
         "Measures the pitch of the recordings, one value per Mel frame, and which frames have one",
-        "For a paired speech set. A text says neither the melody nor the voice's height, so a model without pitch "
+        "For a table of texts and their recordings. A text says neither the melody nor the voice's height, so a model without pitch "
         "learns the average of all the ways a sentence can be said, and its Mel is blurred. This node measures the "
         "recordings' fundamental frequency (YIN's difference function, then the likeliest path through each "
         "recording) on the frames of the Mel node on the same audio pin, once, on the training device, into the "
@@ -6093,12 +6216,30 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "whole recording is its background. A recording with nothing above its background is kept whole, and the "
         "Console says how many there were. Done once for every recording, Train, Validation and Test alike, on the "
         "training device, into the project's prepared audio set. Put it straight after the Data Loader, before an "
-        "Audio Augmentation and the feature node. A paired speech set whose durations come from a column refuses it: "
-        "they count the whole recordings.",
+        "Audio Augmentation and the feature node. A Number list counted in the recordings refuses it: it "
+        "counts the whole recordings.",
         "Data Loader -> Voice Activity -> Mel Spectrogram -> Normalize (Per bin) -> LSTM",
         {{"Waveform", PinType::Tensor, true, "The Data Loader's recordings."}},
         {{"Waveform", PinType::Tensor, true, "The recordings without their silence."}},
         VoiceActivityParameters(),
+        NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::EvenLevel, NodeCategory::Audio, "Even Out the Level", ICON_FA_WAVE_SQUARE,
+        {"level", "loudness", "volume", "gain", "normalize", "quiet", "rms", "peak", "recording", "audio"}, 0, false,
+        "Brings every recording to one level",
+        "Makes each recording louder or softer, by one gain of its own, until its level is the one set here: speakers "
+        "recorded at different distances or with other microphones then reach the model alike. The gain is the smallest of "
+        "three: what the level asks for, what keeps the loudest sample under the peak limit, and the most gain. So the "
+        "sound keeps its shape and nothing is clipped; digital silence stays as it is. The level is measured over the "
+        "whole recording, or, after a Voice Activity, over what that leaves of it: a recording that is half silence is "
+        "then not raised for its silence. Done once for every recording, Train, Validation and Test alike, on the training "
+        "device, into the project's prepared audio set, before a clip is cut from it. Put it straight after the Data "
+        "Loader or the Voice Activity, before an Audio Augmentation and the feature node. A gain of the Audio Augmentation "
+        "is then drawn around one level.",
+        "Data Loader -> Voice Activity -> Even Out the Level -> Mel Spectrogram -> Normalize (Per bin) -> LSTM",
+        {{"Waveform", PinType::Tensor, true, "The Data Loader's recordings, or a Voice Activity's."}},
+        {{"Waveform", PinType::Tensor, true, "The recordings at one level."}},
+        EvenLevelParameters(),
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::AudioAugmentation, NodeCategory::Audio, "Audio Augmentation", ICON_FA_WAND_MAGIC_SPARKLES,
@@ -7272,7 +7413,8 @@ void NodeMetadataRegistry::InitializeVisualizationNodes() {
         0, false,
         "A dashboard of the data at this point; double-click to open it.",
         "Connect any table. The dashboard starts with an automatic layout from the data's profile and "
-        "column roles (the target, a card per column, correlations); add, remove and arrange widgets, and "
+        "column roles (the target, a card per column, correlations, and the files themselves when a column names pictures or "
+        "sounds); add, remove and arrange widgets, and "
         "click a bar to filter every widget. The layout and filters are saved in the node; the data is read "
         "again, never saved in the graph.",
         "",

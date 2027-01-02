@@ -2,6 +2,7 @@
 
 #include "class_part_counts.h"
 #include "graph_compiler.h"
+#include "pair_recall_collector.h"
 #include "sound_gain.h"
 
 #include <cctype>
@@ -71,14 +72,13 @@ RunMeasure EqualErrorRateMeasure(const TrainingConfiguration& config) {
     m.held_out_classes =
         config.dataset_roles.policy.whole_classes && config.metric_sampling == MetricSampling::None;
     m.instead_of_accuracy = m.held_out_classes;
+    m.has_train_value = false;
     m.chart_title = "Equal error rate (%), lower is better";
     if (m.held_out_classes) m.val_curve = "Validation: " + many + " not in Train";
     const std::string what = "the rate at the threshold where the model mistakes two " + many +
                              " for one as often as it takes one " + one + " for two (0 % is perfect, 50 % is chance).";
     m.val_what = "The equal error rate over every pair of Validation " + std::string(words.items);
     m.val_about = what;
-    m.train_what = "The equal error rate of the training " + std::string(words.items);
-    m.train_about = what;
     m.test_about = "The equal error rate: " + what;
     m.none_card = "no pairs";
     m.none_test = "no pairs to compare";
@@ -91,15 +91,21 @@ std::optional<RunMeasure> RunMeasureByKey(std::string_view key) {
     if (key == kCIndexKey) return CIndexMeasure();
     if (key == kSiSdrGainKey) return SiSdrGainMeasure();
     if (key == kEqualErrorRateKey) return EqualErrorRateMeasure(TrainingConfiguration{});
+    if (key == kMeanRecallKey) return MeanRecallMeasure();
     return std::nullopt;
 }
 
 std::shared_ptr<const RunMeasure> RunMeasureOf(const TrainingConfiguration& config) {
     if (UsesTimeToEventTargets(config)) return std::make_shared<const RunMeasure>(CIndexMeasure());
     if (UsesSoundTargets(config)) return std::make_shared<const RunMeasure>(SiSdrGainMeasure());
+    if (UsesPairTargets(config)) return std::make_shared<const RunMeasure>(MeanRecallMeasure());
     if (config.pair_metrics && config.pair_every_pair)
         return std::make_shared<const RunMeasure>(EqualErrorRateMeasure(config));
     return nullptr;
+}
+
+bool HasAccuracy(const TrainingConfiguration& config) {
+    return !UsesContinuousTargetMetrics(config) && !TrainMeasuredOnly(RunMeasureOf(config));
 }
 
 std::string MeasureMidName(const RunMeasure& measure) {
@@ -127,7 +133,9 @@ std::string FineMeasureText(const RunMeasure& measure, double value) {
 }
 
 std::string MeasureChangeText(const RunMeasure& measure, double change) {
-    return Number(measure, std::abs(change), FineDecimals(measure), false);
+    const std::string text = Number(measure, std::abs(change), FineDecimals(measure), false);
+    // 95 % to 96 % is one point: "1 %" would read as a hundredth of it.
+    return measure.unit == "%" ? text.substr(0, text.size() - 1) + "points" : text;
 }
 
 const std::string& MeasureWords(const RunMeasure& measure, const RunMeasureValue& value) {

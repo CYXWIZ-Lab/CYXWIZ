@@ -3,7 +3,10 @@
 #include "panels/output_renderer.h"
 #include "ui_tokens.h"
 
+#include <stb_image_write.h>
+
 #include <algorithm>
+#include <fstream>
 
 namespace cyxwiz::model_images {
 
@@ -63,6 +66,30 @@ Rgba InputPicture(const std::vector<float>& values, size_t height, size_t width,
     if (height == 0 || width == 0 || values.size() < height * width * std::max<size_t>(1, channels)) return {};
     const int scale = std::max(1, side / static_cast<int>(std::max(height, width)));
     return Picture(height, width, scale, InputPixels(values, channels));
+}
+
+Rgba SideBySide(std::span<const Rgba> pictures, int gap, const ImVec4& between) {
+    int width = 0, height = 0;
+    for (const Rgba& picture : pictures) {
+        width += picture.width + (width > 0 ? gap : 0);
+        height = std::max(height, picture.height);
+    }
+    Rgba out = Picture(static_cast<size_t>(height), static_cast<size_t>(width), 1, [&between](size_t) { return between; });
+    int left = 0;
+    for (const Rgba& picture : pictures) {
+        const auto row = static_cast<size_t>(picture.width) * 4;
+        for (int y = 0; y < picture.height; ++y)
+            std::copy_n(picture.pixels.begin() + static_cast<std::ptrdiff_t>(row * static_cast<size_t>(y)), row,
+                        out.pixels.begin() + (static_cast<std::ptrdiff_t>(y) * width + left) * 4);
+        left += picture.width + gap;
+    }
+    return out;
+}
+
+bool SavePng(const Rgba& picture, const std::filesystem::path& path) {
+    std::ofstream file(path, std::ios::binary);
+    const auto write = [](void* to, void* data, int size) { static_cast<std::ofstream*>(to)->write(static_cast<const char*>(data), size); };
+    return file && stbi_write_png_to_func(write, &file, picture.width, picture.height, 4, picture.pixels.data(), picture.width * 4) != 0 && file.flush();
 }
 
 unsigned int Upload(const Rgba& picture) {

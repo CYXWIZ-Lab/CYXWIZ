@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: evaluation
-last_reviewed: 2026-12-16
+last_reviewed: 2027-01-02
 related:
   - test-results.md
   - threshold-and-calibration.md
@@ -45,10 +45,13 @@ What the results show, section by section, is in
 ## Which rows are tested
 
 The test part is the one the model trained without. The Data Split the
-model trained with (its ratios, **Stratified**, seed, and the images a
-Quality node left out) is kept with the model and in every checkpoint it
+model trained with (its ratios, **Stratified**, seed, the column whose rows
+stay together, and the images a Quality node left out) is kept with the model
+and in every checkpoint it
 saves. When the graph's Data Split changed since, the log says so and the
-test still reads the part the model never saw. A checkpoint from an older
+test still reads the part the model never saw. Recordings with a labels file
+are the exception: their **Group column** is refused when it is another one than
+the model trained with. A checkpoint from an older
 Engine that has no split recorded is tested with the graph's current split.
 
 Image and audio graphs test their Data Split's test part through the same
@@ -80,13 +83,17 @@ counts once, including those in a short final batch.
 A graph with branches (Split, Add, Concatenate) is tested like any other:
 the model it trained in this session is the one tested.
 
-A graph on the named pins of a paired speech set's Data Loader reads the Data Split's
-Test rows with the vocabulary and speaker map the model trained with, and
+A graph on the Data Loader's pins of a table of recordings and their texts reads the Data Split's
+Test rows with the vocabulary and speakers' numbers the model trained with, and
 reports the test loss and accuracy. It keeps no per-row results, so the
 Results view has no predictions or confusion matrix for it: *Per-row
 results are not kept for a graph that reads several inputs: the loss and
 accuracy cover every row.* See
 [Load recordings with their text](../training/speech-data.md#train-and-test).
+A model trained with a
+[Matching Pairs Loss](../training/losses-and-optimizers.md#matching-pairs)
+has the test loss and its [recalls](../training/recall-of-matching-pairs.md) in
+place of an accuracy.
 
 ## The trained run's classes and weights
 
@@ -109,11 +116,20 @@ mode, for example), the output width (the last layer's units, the One-Hot
 node's count), a batch mix (mixup, cutmix), the Normalize node's settings, the
 Data Input's column roles or, for recordings, the feature node's settings (or
 whether there is one: a model trained on the raw waveform reads no features)
-and the recordings' sample rate or length. The message names the change, for example
+and the recordings' sample rate or length, and the Data Loader's pins, or the pin
+a loss learns. The message names the change, for example
 *The graph changed since training (the loss is now NLL; the model trained
 with CrossEntropy). Train again, or load the matching checkpoint.* It also
 refuses when the training data's Train rows now give other classes than the
 model trained on (*the training data changed since training*), naming both.
+
+A table gives the model its number columns by their place, not by their names.
+Run Test therefore refuses a table whose columns were renamed, moved, added or
+removed since the model trained, a Test table of its own too, and names the
+first that differs (*feature column 1 is 'height', but the model trained on 'age'*).
+Where a pin that you added to the Data Loader lists its columns, it finds them by
+name, and their order may change. A model trained in an older Engine kept no
+names, and is tested without this check.
 
 A checkpoint keeps the run's classes, their numbering and its class weights
 (`preparation.json`, see [Checkpoints](../../reference/user-files.md#checkpoints)):

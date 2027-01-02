@@ -11,6 +11,13 @@
 
 namespace cyxwiz {
 
+// The node with this id; null when the graph has none.
+inline const gui::MLNode* NodeById(const std::vector<gui::MLNode>& nodes, int id) {
+    for (const auto& node : nodes)
+        if (node.id == id) return &node;
+    return nullptr;
+}
+
 std::unordered_set<int> CollectReachableNodeIds(
     int source_node_id,
     const std::vector<gui::NodeLink>& links);
@@ -87,5 +94,10 @@ std::vector<int> CollectDataInputsToLoad(
     const std::vector<gui::NodeLink>& links,
     const std::function<bool(const std::string& dataset_name)>& is_loaded,
     std::vector<int> readers = {});
+
+// Gives `to` the Data Inputs' settings as `from` has them (the same nodes, by
+// id). A load names its dataset anew, so a graph kept from before the load
+// still asks for a dataset nothing has.
+void TakeDataInputs(const std::vector<gui::MLNode>& from, std::vector<gui::MLNode>& to);
 
 } // namespace cyxwiz

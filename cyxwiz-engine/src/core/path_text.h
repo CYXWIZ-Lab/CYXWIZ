@@ -6,23 +6,37 @@
 // outside ASCII names another file there (or none), and path::string() throws
 // for a letter the code page lacks. These two go through UTF-8 instead.
 
+#include <cstdint>
+#include <algorithm>
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace cyxwiz {
 
+// Every character by its shortest bytes, no half of a UTF-16 pair and none past
+// U+10FFFF: what the JSON of a model's file takes.
 inline bool IsUtf8(std::string_view s) {
     size_t i = 0;
     while (i < s.size()) {
         const unsigned char c = static_cast<unsigned char>(s[i]);
         const size_t n = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : (c >> 3) == 0x1E ? 4 : 0;
         if (n == 0 || i + n > s.size()) return false;
-        for (size_t k = 1; k < n; ++k)
+        uint32_t character = n == 1 ? c : c & (0x7Fu >> n);
+        for (size_t k = 1; k < n; ++k) {
             if ((static_cast<unsigned char>(s[i + k]) >> 6) != 0x2) return false;
+            character = character << 6 | (static_cast<unsigned char>(s[i + k]) & 0x3Fu);
+        }
+        constexpr uint32_t kLeast[] = {0, 0, 0x80, 0x800, 0x10000};
+        if (character < kLeast[n] || (character >= 0xD800 && character < 0xE000) || character > 0x10FFFF) return false;
         i += n;
     }
     return true;
+}
+
+inline bool AllUtf8(const std::vector<std::string>& texts) {
+    return std::all_of(texts.begin(), texts.end(), [](const std::string& text) { return IsUtf8(text); });
 }
 
 // The path `text` names: UTF-8, or the platform's narrow encoding for text

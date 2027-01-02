@@ -139,6 +139,8 @@ inline float AngularMarginInEpoch(const AngularMarginSettings& settings, int epo
 // Data Split: what a part is made of. Rows (the default): every class is in
 // every part. Whole classes: a class is in one part only.
 inline constexpr const char* kSplitPartsOfParameter = "parts_of";
+// The Data Split's Keep together: the column whose rows stay in one part.
+inline constexpr const char* kSplitGroupColumnParameter = "group_column";
 inline constexpr const char* kSplitPartsOfRows = "rows";
 inline constexpr const char* kSplitPartsOfClasses = "classes";
 

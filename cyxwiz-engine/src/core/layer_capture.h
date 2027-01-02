@@ -37,7 +37,8 @@ struct LayerCaptureOptions {
     // The model takes rank-4 tensors batch first [N, H, W, C]: its first
     // layer is not spatial (a Flatten-first image MLP; UsesSpatialSequentialInput
     // false). The capture keeps every image as [H, W, C, N], as a spatial
-    // model takes it, so the debugger reads one layout (TOFIX207).
+    // model takes it, so the debugger reads one layout (TOFIX207). A graph's
+    // node that runs on pictures (CompiledGraphNode::on_pictures) has them so.
     bool images_batch_first = false;
     // What the model input's channels are (image models; empty otherwise):
     // the debugger draws an input that is neither grey nor RGB as a sheet.
@@ -117,8 +118,10 @@ public:
 
 private:
     CapturedLayer& LayerFor(size_t module_index, bool new_call = false, int node_id = -1);
-    void RecordPort(CapturedLayer& layer, bool output, int pin, size_t slot, const Tensor* tensor);
-    void Hold(CapturedLayer& layer, CapturedTensorRole role, std::string name, const Tensor& tensor, int pin = -1);
+    void RecordPort(CapturedLayer& layer, bool output, int pin, size_t slot, const Tensor* tensor,
+                    bool on_pictures = false);
+    void Hold(CapturedLayer& layer, CapturedTensorRole role, std::string name, const Tensor& tensor, int pin = -1,
+              bool images_batch_first = false);
 
     LayerCaptureOptions options_;
     struct LayerName {

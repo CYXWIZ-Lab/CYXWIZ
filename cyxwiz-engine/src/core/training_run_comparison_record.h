@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <string>
 
 namespace cyxwiz {
@@ -57,10 +58,15 @@ struct TrainingRunComparisonRecord {
     float final_train_accuracy = 0.0f;
     float final_test_loss = 0.0f;
     float final_test_accuracy = 0.0f;
-    // The run's own measure in words, for the parts that have it and no loss or
-    // accuracy ("equal error rate 9.4 % at epoch 22"); empty otherwise.
+    // The run's own measure in words where it stands in place of an accuracy
+    // ("equal error rate 9.4 % at epoch 22"); empty otherwise.
     std::string val_measure;
     std::string test_measure;
+    // The same for the table's order: which measure, and its values turned so
+    // that more is better.
+    std::string measure_key;
+    std::optional<double> val_rank;
+    std::optional<double> test_rank;
     float elapsed_seconds = 0.0f;
     // When the run ended, local time ("11:06"), and the epochs that ran.
     std::string finished_at;
@@ -69,6 +75,7 @@ struct TrainingRunComparisonRecord {
     std::string device_backend;  // "arrayfire_cpu"; empty when not recorded
     std::string device_name;     // "GeForce GTX 1050 Ti"
     bool device_fallback = false;  // the chosen device failed its check
+    std::string try_note;  // why the scores are not the model's (TryRunNote); empty for a whole run
 };
 
 // A CSV field: quoted when it holds a comma, a quote or a line break.

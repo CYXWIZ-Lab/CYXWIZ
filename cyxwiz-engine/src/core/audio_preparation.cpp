@@ -167,6 +167,13 @@ Settings VoiceActivitySettingsOf(const AudioVoiceActivity& a) {
             {"range", Shown(a.spec.range_db) + " dB"}};
 }
 
+Settings LevelSettingsOf(const AudioLevel& l) {
+    return {{"level", Shown(l.spec.target_db) + " dB"},
+            {"peak limit", Shown(l.spec.peak_db) + " dB"},
+            {"most gain", Shown(l.spec.most_gain_db) + " dB"},
+            {"place", l.after_voice_activity ? "after the silence is taken out" : "before the silence is taken out"}};
+}
+
 // A clip word as a sentence part.
 std::string ClipPart(const std::string& word) {
     if (word == "head") return "its start, cut at the length (head)";
@@ -189,13 +196,9 @@ std::string Scaling(const std::string& word) {
 
 }  // namespace
 
-std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration& config) {
-    const auto& audio = config.audio_preprocessing;
-    // A feature node in a graph whose data is not audio computes nothing.
-    // Audio without a feature node: the model reads the raw waveform.
-    if (config.preprocessing_domain != PreprocessingDomain::Audio && (!audio.has_feature_node || audio.clip_samples == 0))
-        return std::nullopt;
-    if (audio.has_feature_node && audio.feature_type == AudioFeatureType::None) return std::nullopt;
+namespace {
+
+AudioPreparation PreparationOf(const AudioPreprocessingConfig& audio, std::string normalization) {
     AudioPreparation preparation;
     preparation.feature = audio.has_feature_node ? audio.feature_type : AudioFeatureType::None;
     preparation.spec = audio.spec;
@@ -204,10 +207,35 @@ std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration&
     preparation.options = audio.options;
     preparation.clip_samples = audio.clip_samples;
     preparation.clip = AudioClipModeWord(audio.clip_mode);
-    preparation.normalization = config.preprocessing.has_normalization ? config.preprocessing.norm_statistics : "none";
+    preparation.normalization = std::move(normalization);
     preparation.pitch = audio.pitch;
     preparation.voice_activity = audio.voice_activity;
+    preparation.level = audio.level;
     return preparation;
+}
+
+std::string Normalization(const TrainingConfiguration& config) {
+    return config.preprocessing.has_normalization ? config.preprocessing.norm_statistics : "none";
+}
+
+}  // namespace
+
+std::optional<AudioPreparation> PinAudioPreparation(const TrainingConfiguration& config, const std::string& pin) {
+    const SoundSteps* const sounds = config.loader_pins.SoundsOf(pin);
+    if (!sounds) return std::nullopt;
+    return PreparationOf(sounds->features, config.preprocessing.norm_part == pin ? Normalization(config) : "none");
+}
+
+std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration& config) {
+    const auto& audio = config.audio_preprocessing;
+    for (const auto& [pin, sounds] : config.loader_pins.sounds)
+        if (sounds.features.feature_node_id == audio.feature_node_id) return PinAudioPreparation(config, pin);
+    // A feature node in a graph whose data is not audio computes nothing.
+    // Audio without a feature node: the model reads the raw waveform.
+    if (config.preprocessing_domain != PreprocessingDomain::Audio && (!audio.has_feature_node || audio.clip_samples == 0))
+        return std::nullopt;
+    if (audio.has_feature_node && audio.feature_type == AudioFeatureType::None) return std::nullopt;
+    return PreparationOf(audio, Normalization(config));
 }
 
 std::string AudioPreparationChange(const AudioPreparation& trained, const AudioPreparation& now) {
@@ -248,6 +276,15 @@ std::string AudioPreparationChange(const AudioPreparation& trained, const AudioP
         for (size_t i = 0; i < silence_was.size(); ++i)
             if (silence_was[i] != silence_is[i])
                 return Changed("Voice Activity's " + silence_is[i].first, silence_is[i].second, silence_was[i].second);
+    }
+    if (trained.level.has_value() != now.level.has_value())
+        return now.level ? "an Even Out the Level node now brings the recordings to one level; the model trained on them as they were"
+                         : "no Even Out the Level node brings the recordings to one level now; the model trained on them evened out";
+    if (now.level) {
+        const Settings level_was = LevelSettingsOf(*trained.level), level_is = LevelSettingsOf(*now.level);
+        for (size_t i = 0; i < level_was.size(); ++i)
+            if (level_was[i] != level_is[i] && (level_was[i].first != "place" || now.voice_activity))
+                return Changed("recordings' " + level_is[i].first, level_is[i].second, level_was[i].second);
     }
     if (trained.pitch.has_value() != now.pitch.has_value())
         return now.pitch ? "the graph now reads the recordings' pitch; the model trained without it"
@@ -415,6 +452,11 @@ nlohmann::json AudioPreparationToJson(const AudioPreparation& p) {
                                {"hold_ms", p.voice_activity->spec.hold_ms},
                                {"shortest_ms", p.voice_activity->spec.shortest_ms},
                                {"range_db", p.voice_activity->spec.range_db}};
+    if (p.level)
+        j["level"] = {{"level_db", p.level->spec.target_db},
+                      {"peak_db", p.level->spec.peak_db},
+                      {"most_gain_db", p.level->spec.most_gain_db},
+                      {"after_voice_activity", p.level->after_voice_activity}};
     return j;
 }
 
@@ -448,6 +490,15 @@ AudioPreparation AudioPreparationFromJson(const nlohmann::json& j) {
         read.spec.shortest_ms = silence.at("shortest_ms").get<float>();
         read.spec.range_db = silence.at("range_db").get<float>();
         p.voice_activity = read;
+    }
+    if (j.contains("level")) {
+        const auto& level = j.at("level");
+        AudioLevel read;
+        read.spec.target_db = level.at("level_db").get<float>();
+        read.spec.peak_db = level.at("peak_db").get<float>();
+        read.spec.most_gain_db = level.at("most_gain_db").get<float>();
+        read.after_voice_activity = level.at("after_voice_activity").get<bool>();
+        p.level = read;
     }
     if (type == kWaveformWord) return p;  // the raw waveform: no feature settings
     for (const auto known : {AudioFeatureType::Spectrogram, AudioFeatureType::MelSpectrogram, AudioFeatureType::MFCC,

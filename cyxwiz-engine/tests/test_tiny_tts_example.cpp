@@ -34,14 +34,12 @@
 
 #include "oracle/train_oracle_support.h"
 #include "oracle/training_oracle_test.h"
+#include "table_file_test_util.h"
 
 #include "../src/core/audio_features.h"
-#include "../src/core/audio_manifest.h"
 #include "../src/core/code_export.h"
-#include "../src/core/data_registry.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_document.h"
-#include "../src/core/media_training_recipe.h"
 #include "../src/core/paired_speech_text.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/sequence_length_readers.h"
@@ -76,7 +74,6 @@ namespace fs = std::filesystem;
 using json = nlohmann::json;
 using cyxwiz::test::Compare;
 using cyxwiz::test::Difference;
-using Entry = cyxwiz::DataRegistry::AudioDatasetEntry;
 
 namespace {
 
@@ -229,13 +226,13 @@ std::string Said(const Pitches& p) {
     return line + (p.wrong.empty() ? std::string() : ", wrong:" + p.wrong);
 }
 
-// --- The graph and its set ------------------------------------------------
+// --- The graph and its table ----------------------------------------------
 
 struct Example {
     cyxwiz::GraphDocument graph;
     std::string text;  // the file's
-    Entry entry;
-    std::string dataset;
+    fs::path file;     // of its Data Input's table
+    size_t rows = 0;  // in it
 };
 
 std::string Parameter(const gui::MLNode& node, const std::string& key) {
@@ -243,8 +240,8 @@ std::string Parameter(const gui::MLNode& node, const std::string& key) {
     return it == node.parameters.end() ? std::string() : it->second;
 }
 
-// The committed graph, and its Data Input's set loaded and registered as the
-// Studio's loader does.
+// The committed graph, and its Data Input's table loaded as the Studio's loader
+// does.
 Example Open() {
     Example example;
     example.text = cyxwiz::test::ReadText(kGraph);
@@ -255,21 +252,9 @@ Example Open() {
         if (node.type != gui::NodeType::DataInput) continue;
         const fs::path file = Parameter(node, "file_path");
         Check(file.is_relative() && fs::exists(kRoot / file), "the Data Input names a file of the repository");
-        Entry& entry = example.entry;
-        entry.paired = true;
-        entry.labeled_subdirs = false;
-        entry.csv_path = kRoot / file;
-        entry.folder_path = entry.csv_path.parent_path();
-        entry.target_sr = std::stoi(Parameter(node, "sample_rate"));
-        entry.clip_mode = cyxwiz::AudioClipMode::Whole;
-        Check(cyxwiz::ReadAudioDurationsMode(Parameter(node, "audio_durations"), entry.durations_mode),
-              "its durations are read from the file's column");
-        example.dataset = Parameter(node, "dataset_name");
-        node.parameters["data_loaded"] = "true";
-        node.parameters["configured"] = "true";
+        example.file = kRoot / file;
+        example.rows = static_cast<size_t>(cyxwiz::test::LoadTableOf(node, kRoot)->num_rows());
     }
-    cyxwiz::LoadAudioManifest(example.entry);
-    cyxwiz::DataRegistry::Instance().RegisterAudioDataset(example.dataset, example.entry);
     return example;
 }
 
@@ -311,9 +296,9 @@ std::vector<float> ReadWav(const fs::path& path) {
 
 [[maybe_unused]] void TestCorpus(const Example& example) {
     std::cout << "the corpus\n";
-    const fs::path folder = example.entry.folder_path;
-    const std::vector<Row> rows = ReadRows(example.entry.csv_path);
-    uintmax_t bytes = fs::file_size(example.entry.csv_path);
+    const fs::path folder = example.file.parent_path();
+    const std::vector<Row> rows = ReadRows(example.file);
+    uintmax_t bytes = fs::file_size(example.file);
     cyxwiz::audio::AudioFeatureSpec mel;
     mel.sample_rate = kRate;
     mel.n_fft = 256;
@@ -337,9 +322,9 @@ std::vector<float> ReadWav(const fs::path& path) {
         ++by_speaker[row.speaker];
         if (made) Measure(sound, row.text, row.durations, row.speaker, pitches);
     }
-    Check(rows.size() == 360 && example.entry.num_samples == 360 && texts.size() == 360 && by_speaker.size() == 3 &&
+    Check(rows.size() == 360 && example.rows == 360 && texts.size() == 360 && by_speaker.size() == 3 &&
               by_speaker["low"] == 120 && by_speaker["mid"] == 120 && by_speaker["high"] == 120,
-          "360 recordings, 120 of each of three speakers, no text twice, every one usable");
+          "360 recordings, 120 of each of three speakers, no text twice, every one in the table");
     Check(bytes < 3'000'000, "under 3 MB (" + std::to_string(bytes) + " bytes)");
     Check(exact == rows.size() && as_made == rows.size(),
           "every row's durations add up to its recording's Mel frames, with nothing left over (" +
@@ -399,8 +384,7 @@ std::vector<float> LessReach(std::vector<float> values, const std::vector<float>
     return values;
 }
 
-Trajectory TrainBeside(const Example& example, const cyxwiz::TrainingConfiguration& config, const json& fixture,
-                       bool print) {
+Trajectory TrainBeside(const cyxwiz::TrainingConfiguration& config, const json& fixture, bool print) {
     Trajectory out;
     const auto losses = fixture.at("running_losses").get<std::vector<float>>();
     const double atol = fixture.at("tolerance").at("atol"), rtol = fixture.at("tolerance").at("rtol");
@@ -409,7 +393,7 @@ Trajectory TrainBeside(const Example& example, const cyxwiz::TrainingConfigurati
     // moves them, at most the learning rate a step on either side.
     const double noise_atol = 2.0 * static_cast<double>(config.learning_rate) * static_cast<double>(losses.size());
     cyxwiz::test::PinTrainingDevice();
-    const auto recipe = cyxwiz::AudioTrainingRecipe(example.entry);
+    const auto recipe = cyxwiz::test::RecipeOf(config);
     if (!recipe) return {recipe.error};
     auto executor = recipe.make(config, config.batch_size, out.problem);
     if (!executor) return out;
@@ -475,7 +459,7 @@ void TestAgainstPyTorch(const Example& example, const fs::path& work) {
     const std::string committed = cyxwiz::test::ReadText(kFixtures / kExample / "export.py");
     Check(exported.code == committed && fixture.at("export_sha256") == cyxwiz::test::Sha256Text(committed),
           "the graph's PyTorch export is the one the fixture was made from (else: --write-export, then the generator)");
-    Check(fixture.at("corpus_sha256") == cyxwiz::test::Sha256Text(cyxwiz::test::ReadText(example.entry.csv_path)),
+    Check(fixture.at("corpus_sha256") == cyxwiz::test::Sha256Text(cyxwiz::test::ReadText(example.file)),
           "and the corpus is the one it was made from");
     // The parameter nodes take the export's module names, so the weights find them.
     Example named = example;
@@ -490,7 +474,7 @@ void TestAgainstPyTorch(const Example& example, const fs::path& work) {
     config.early_stopping_patience = 0;
     config.checkpoint_dir = (work / "checkpoints").string();
     config.initialize_from_weights_file = (kFixtures / kExample / "init.pth").string();
-    const Trajectory run = TrainBeside(named, config, fixture, true);
+    const Trajectory run = TrainBeside(config, fixture, true);
     Check(run.problem.empty() && run.steps == 20 && run.held == std::vector<int>{1, 10, 20} && run.values > 100'000,
           "20 steps compared, and " + std::to_string(run.values) + " parameter values at steps 1, 10 and 20 " +
               run.problem);
@@ -501,7 +485,7 @@ void TestAgainstPyTorch(const Example& example, const fs::path& work) {
     Check(run.jumped <= kJumps, "after steps 10 and 20 at most " + std::to_string(100.0 * kJumps) +
                                     "% of the parameters are not (" + std::to_string(100.0 * run.jumped) + "%)");
     config.learning_rate *= 1.1f;
-    const Trajectory miss = TrainBeside(named, config, fixture, false);
+    const Trajectory miss = TrainBeside(config, fixture, false);
     Check(miss.jumped > 10.0 * kJumps, "a learning rate 1.1 times as large misses (" +
                                            std::to_string(100.0 * miss.jumped) + "% of the parameters out)");
 }
@@ -556,7 +540,7 @@ Trained TrainAndSpeak(const Example& example, cyxwiz::TrainingConfiguration conf
     if (seed >= 0) config.model_seed = config.dataloader_seed = seed;
     config.checkpoint_dir = (run / "checkpoints").string();
     cyxwiz::test::PinTrainingDevice();
-    const auto recipe = cyxwiz::AudioTrainingRecipe(example.entry);
+    const auto recipe = cyxwiz::test::RecipeOf(config);
     if (!recipe) return {recipe.error};
     const auto start = std::chrono::steady_clock::now();
     auto executor = recipe.make(config, config.batch_size, out.problem);
@@ -640,7 +624,7 @@ void Print(const Trained& t, int seed) {
 void TestTrainedAndSpeaking(const Example& example, const fs::path& run) {
     std::cout << "trained as committed, then speaking\n";
     std::set<std::string> corpus;
-    for (const Row& row : ReadRows(example.entry.csv_path)) corpus.insert(row.text);
+    for (const Row& row : ReadRows(example.file)) corpus.insert(row.text);
     Check(std::none_of(kUnheard.begin(), kUnheard.end(), [&](const auto& text) { return corpus.count(text) > 0; }),
           "the texts to speak are not in the corpus");
     const auto config = CompileExample(example);

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-30
 related:
   - ../../main-window/training-dashboard.md
   - checkpoints-and-early-stopping.md
@@ -125,11 +125,14 @@ When the run ends, the dashboard's header says:
   no checkpoint, it is "the final state of the run".
 - **The held-out test**, when the Data Split has test rows: the accuracy
   and loss on rows the model never saw (the loss and mean absolute error
-  for a regression).
+  for a regression). A run you stop before its test has ended has no test
+  result.
 
 The run is added to **Runs**, the table of this session's runs, best
-held-out test accuracy first. **Export** saves the metrics or the runs as
-CSV files, in the project's `exports` folder unless you pick another.
+held-out test result first. Runs that have a measure of their own, such as
+a [mean recall](recall-of-matching-pairs.md), stand together and are sorted by
+it. **Export** saves the metrics or the runs as CSV files, in the project's
+`exports` folder unless you pick another.
 
 ## Next steps
 

@@ -16,6 +16,11 @@ std::vector<SubgraphData> RestoreSubgraphContents(const nlohmann::json& document
 // Expanded nodes are the editable version; refresh the stored copy before collapse.
 void CaptureExpandedSubgraph(SubgraphData& data,
     const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
+// A pin inside an expanded subgraph that was one of its boundary's went (a Data
+// Loader's list of pins changed): the wrapper's pin and its links go with it,
+// or the graph could not be saved. Returns those links, in words.
+std::vector<std::string> DropGoneBoundaryPins(std::vector<MLNode>& nodes, std::vector<NodeLink>& links,
+    std::vector<SubgraphData>& subgraphs);
 
 // The graph as the Data Pipeline runs it (BuildDataPipelineJson's lowering):
 // each Preparation Recipe replaced by its steps, the recipe's links moved to

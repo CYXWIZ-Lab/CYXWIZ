@@ -8,6 +8,7 @@
 // The loss itself is held to PyTorch at level 1
 // (test_computation_truth_tfidf_loss, masked_regression_loss_matrix_f32); the
 // references here are that formula worked on the host.
+#include "../src/core/data_parts.h"
 #include "../src/core/loss_node_types.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/training_executor.h"
@@ -114,6 +115,8 @@ cyxwiz::CompiledFieldPin Field(const char* name, int pin, cyxwiz::FieldRole role
                                cyxwiz::DataType dtype) {
     cyxwiz::CompiledFieldPin field;
     field.name = name;
+    const std::string part = name;
+    field.type = part == "text" ? cyxwiz::kTextType : part == "speaker" ? cyxwiz::kCategoryType : part == "audio" ? cyxwiz::kSoundType : cyxwiz::kNumberListType;
     field.pin_id = pin;
     field.role = role;
     field.lengths_padded = padded;

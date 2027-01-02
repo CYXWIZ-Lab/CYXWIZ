@@ -1,6 +1,6 @@
 #pragma once
 
-// Explore > Images > Viewer: one image at full size as 8-bit RGBA, its
+// Explore > Samples > Viewer: one image at full size as 8-bit RGBA, its
 // histograms and its single-channel views. Decoded with OpenCV, as the image
 // index and training read images (any type in image_formats.h).
 

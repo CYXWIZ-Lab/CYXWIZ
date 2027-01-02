@@ -822,7 +822,8 @@ TEST_CASE("JobExecutionService - StreamTrainingMetrics", "[p2p][streaming]") {
                     prog.progress_percentage() >= 0.0 &&
                     prog.progress_percentage() <= 1.0 &&
                     prog.metrics().count("loss") > 0 &&
-                    prog.metrics().count("accuracy") > 0 &&
+                    // The first report comes from the first batch: no epoch has an accuracy yet
+                    (progress_updates > 1 || prog.metrics().count("accuracy") == 0) &&
                     prog.gpu_usage() >= 0.0 &&
                     prog.gpu_usage() <= 1.0;
             }

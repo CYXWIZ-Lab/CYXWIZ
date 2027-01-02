@@ -3,6 +3,7 @@
 #include "training_plot_panel.h"
 #include "../missing_values_view.h"
 #include "../../core/training_dashboard_presentation.h"
+#include "../measure_table.h"
 #include "../separate_windows.h"
 #include "../../core/async_task_manager.h"
 #include "../../core/crash_run_recorder.h"
@@ -13,6 +14,7 @@
 #include "../../core/route_qualification_snapshot.h"
 #include "../icons.h"
 #include "../ui_buttons.h"
+#include "../ui_fonts.h"
 #include "../ui_widgets.h"
 #include <imgui.h>
 #include <implot.h>
@@ -471,8 +473,8 @@ namespace {
 // accuracy amber.
 constexpr int kTrainLossColour = 4;
 constexpr int kValLossColour = 1;
-constexpr int kTrainAccuracyColour = 3;
-constexpr int kValAccuracyColour = 2;
+using training_dashboard::kTrainAccuracyColour;
+using training_dashboard::kValAccuracyColour;
 
 // The series dots (metric cards, stats table) use the same theme colours as
 // the curves. Set every frame: the theme can change at any time.
@@ -621,6 +623,7 @@ void TrainingPlotPanel::RenderWindow() {
 
     // Metric cards: latest values, change and timing.
     RenderKpiCards();
+    RenderMeasureTable();
     if (health_notice_) {
         const HealthNotice notice = health_notice_();
         if (notice.show) {
@@ -640,18 +643,27 @@ void TrainingPlotPanel::RenderWindow() {
         const float available_width = ImGui::GetContentRegionAvail().x;
         const float available_height = ImGui::GetContentRegionAvail().y;
 
-        // Loss and accuracy side by side when there is room, so both curves
-        // stay visible together; stacked (each shrinking) otherwise.
-        if (loss_on && accuracy_on && available_width >= kTrainingPlotSideBySideWidth) {
+        // The chart of the run's own measure and the scale stand with the loss.
+        const bool measure_on = show_custom_metrics_ && !custom_metrics_.empty() && MeasureChart();
+        const bool scale_on = show_scale_plot_ && !scale_curve_.Empty();
+
+        // Side by side when there is room, so the curves stay visible
+        // together; stacked (each shrinking) otherwise.
+        if (loss_on + accuracy_on + measure_on + scale_on > 1 && available_width >= kTrainingPlotSideBySideWidth) {
             const float plot_height = std::clamp(
                 available_height - 70.0f, kTrainingPlotMinHeight, kTrainingPlotMaxHeight);
             if (ImGui::BeginTable("##dash_charts", 2,
                                   ImGuiTableFlags_SizingStretchSame |
                                       ImGuiTableFlags_NoPadOuterX)) {
-                ImGui::TableNextColumn();
-                RenderLossPlot(plot_height);
-                ImGui::TableNextColumn();
-                RenderAccuracyPlot(plot_height);
+                const auto next = [&](bool on, void (TrainingPlotPanel::*render)(float)) {
+                    if (!on) return;
+                    ImGui::TableNextColumn();
+                    (this->*render)(plot_height);
+                };
+                next(loss_on, &TrainingPlotPanel::RenderLossPlot);
+                next(accuracy_on, &TrainingPlotPanel::RenderAccuracyPlot);
+                next(measure_on, &TrainingPlotPanel::RenderCustomMetricsPlot);
+                next(scale_on, &TrainingPlotPanel::RenderScalePlot);
                 ImGui::EndTable();
             }
         } else {
@@ -669,9 +681,11 @@ void TrainingPlotPanel::RenderWindow() {
                     : std::max(kTrainingPlotMinHeight, available_height - 90.0f);
                 RenderAccuracyPlot(plot_height);
             }
+            if (measure_on) RenderCustomMetricsPlot(kTrainingPlotMinHeight);
+            if (scale_on) RenderScalePlot(kTrainingPlotMinHeight);
         }
 
-        if (show_custom_metrics_ && !custom_metrics_.empty()) {
+        if (show_custom_metrics_ && !custom_metrics_.empty() && !measure_on) {
             RenderCustomMetricsPlot(kTrainingPlotMinHeight);
         }
 
@@ -794,6 +808,35 @@ void TrainingPlotPanel::RenderKpiCards() {
     ImGui::PopStyleVar();
 }
 
+void TrainingPlotPanel::RenderMeasureTable() {
+    const ui::Tokens& c = ui::CurrentTokens();
+    const training_dashboard::MeasureTableView view = training_dashboard::BuildMeasureTable(facts_, last_epoch_table_);
+    if (view.title.empty()) return;
+    ui::BeginCard("##dash_measure_table");
+    {
+        ui::FontScope medium(ui::Font::Medium);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(c.text_bright, "%s", view.title.c_str());
+    }
+    std::vector<const char*> epochs;
+    for (const std::string& epoch : view.epochs) epochs.push_back(epoch.c_str());
+    const int count = static_cast<int>(epochs.size());
+    if (count > 1) {
+        ui::SameLineRight(ui::SegmentedControlWidth(epochs.data(), count));
+        int epoch = view.epoch;
+        if (ui::SegmentedControl("##measure_epoch", epochs.data(), count, &epoch)) last_epoch_table_ = epoch > 0;
+    } else if (count == 1) {
+        ui::SameLineRight(ImGui::CalcTextSize(epochs.front()).x);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(c.text_dim, "%s", epochs.front());
+    }
+    ui::MeasureTable("##measure_table", *view.table);
+    ImGui::PushStyleColor(ImGuiCol_Text, c.text_dim);
+    ImGui::TextWrapped("%s", view.about.c_str());
+    ImGui::PopStyleColor();
+    ui::EndCard();
+}
+
 training_dashboard::RunFacts TrainingPlotPanel::DashboardFacts() const {
     namespace td = training_dashboard;
     const auto series = [](const MetricSeries& s) {
@@ -838,6 +881,7 @@ training_dashboard::RunFacts TrainingPlotPanel::DashboardFacts() const {
         f.losses.push_back(std::move(loss));
     }
     f.measure = measure_;
+    f.restored_epoch = run_restored_epoch_;
     return f;
 }
 
@@ -1047,6 +1091,7 @@ void TrainingPlotPanel::ClearLocked() {
     custom_metrics_.clear();
     loss_parts_.clear();
     measure_.reset();
+    scale_curve_ = {};
     run_measure_.reset();
     test_measure_ = {};
     total_shown_ = true;
@@ -1082,9 +1127,12 @@ void TrainingPlotPanel::ClearLocked() {
     resumed_after_epoch_ = 0;
     resume_exact_ = false;
     resume_not_exact_reason_.clear();
+    try_note_.clear();
+    data_wait_.clear();
     ClearMissingValues();
     checkpoint_used_.clear();
     checkpoint_epoch_ = 0;
+    run_restored_epoch_ = 0;
     checkpoint_step_ = 0;
     active_model_provenance_.clear();
     has_checkpoint_validation_metrics_ = false;
@@ -1118,6 +1166,7 @@ void TrainingPlotPanel::SetTrainingState(bool is_training, int current_epoch, in
         last_executed_epoch_ = 0;
         checkpoint_used_.clear();
         checkpoint_epoch_ = 0;
+        run_restored_epoch_ = 0;
         checkpoint_step_ = 0;
         active_model_provenance_.clear();
         has_checkpoint_validation_metrics_ = false;
@@ -1165,7 +1214,7 @@ void TrainingPlotPanel::SetTrainingComplete(float total_time_seconds,
     checkpoint_val_loss_ = checkpoint_val_loss;
     checkpoint_val_accuracy_ = checkpoint_val_accuracy;
     checkpoint_val_measure_.reset();
-    checkpoint_epoch_ = checkpoint_epoch;
+    checkpoint_epoch_ = run_restored_epoch_ = checkpoint_epoch;
     checkpoint_step_ = 0;
     last_executed_epoch_ = checkpoint_epoch;
     active_model_provenance_ = checkpoint_used.empty()
@@ -1180,6 +1229,12 @@ void TrainingPlotPanel::SetResumedRun(int resumed_after_epoch, bool exact, const
     resumed_after_epoch_ = resumed_after_epoch;
     resume_exact_ = exact;
     resume_not_exact_reason_ = not_exact_reason;
+}
+
+void TrainingPlotPanel::SetRunNotes(std::string try_note, std::string data_wait) {
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    try_note_ = std::move(try_note);
+    data_wait_ = std::move(data_wait);
 }
 
 void TrainingPlotPanel::SetTrainingComplete(
@@ -1199,6 +1254,7 @@ void TrainingPlotPanel::SetTrainingComplete(
     resumed_after_epoch_ = metrics.resumed_after_epoch;
     resume_exact_ = metrics.resume_exact;
     resume_not_exact_reason_ = metrics.resume_not_exact_reason;
+    try_note_ = metrics.try_note;
     ClearMissingValues();
     missing_columns_ = metrics.missing_columns;
     missing_values_total_rows_ = metrics.missing_values_total_rows;
@@ -1209,7 +1265,7 @@ void TrainingPlotPanel::SetTrainingComplete(
         total_epochs_ = metrics.total_epochs;
     }
     checkpoint_used_ = metrics.checkpoint_used;
-    checkpoint_epoch_ = metrics.restored_checkpoint_epoch;
+    checkpoint_epoch_ = run_restored_epoch_ = metrics.restored_checkpoint_epoch;
     checkpoint_step_ = metrics.restored_checkpoint_step;
     active_model_provenance_ = metrics.active_model_provenance;
     has_checkpoint_validation_metrics_ = metrics.has_validation_metrics;
@@ -1335,6 +1391,10 @@ std::string TrainingPlotPanel::MetricsCsvLocked() const {
         column("TrainAccuracy", train_accuracy_), column("ValAccuracy", val_accuracy_),
         column("TrainLossEpoch", train_loss_epochs_), column("TrainAccuracyEpoch", train_accuracy_epochs_)};
     for (const auto& metric : custom_metrics_) columns.push_back(column(metric.name.c_str(), metric));
+    // What a Paired Embeddings learned: its value before the first epoch at 0.
+    if (measure_)
+        for (const LearnedNumber& number : measure_->learned)
+            columns.push_back({number.name, training_dashboard::LearnedCurve(number)});
     // Each loss of several (TOFIX251 251.15): its training and validation
     // points; the total is TrainLoss / ValLoss above.
     for (const auto& line : training_dashboard::LossLines(LossLabels()))
@@ -1404,6 +1464,7 @@ void TrainingPlotPanel::SetPreparationState(bool is_preparing,
         last_executed_epoch_ = 0;
         checkpoint_used_.clear();
         checkpoint_epoch_ = 0;
+        run_restored_epoch_ = 0;
         checkpoint_step_ = 0;
         active_model_provenance_.clear();
         active_checkpoint_loaded_ = false;
@@ -1715,6 +1776,25 @@ void TrainingPlotPanel::DrawCustomMetricsPlot(const ImVec2& size, bool fit, bool
     DrawChart(2, size, fit, in_window);
 }
 
+void TrainingPlotPanel::RenderScalePlot(float plot_height) {
+    ui::BeginCard("##dash_scale_card");
+    {
+        ui::CardTitle("Scale", "of the Paired Embeddings, after each epoch");
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),
+                                      ImGui::GetWindowContentRegionMax().x -
+                                          ImGui::CalcTextSize(ICON_FA_WINDOW_RESTORE).x - 12.0f));
+        if (ui::GhostButton(ICON_FA_WINDOW_RESTORE "##pop_scale", true, nullptr, scale_window_open_))
+            scale_window_open_ = !scale_window_open_;
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip(scale_window_open_ ? "Close the chart window"
+                                     : "Open this chart in its own window (dock it or make it full size)");
+        }
+        DrawChart(3, ImVec2(-1, plot_height), false, false);
+    }
+    ui::EndCard();
+}
+
 plot::Series TrainingPlotPanel::ToPlotSeries(const MetricSeries& full, const MetricSeries& drawn,
                                              const std::vector<double>& smooth_x, const std::vector<double>& smooth_y,
                                              int colour, bool markers) const {
@@ -1773,6 +1853,17 @@ plot::Prepared TrainingPlotPanel::ChartData(int chart) const {
         p.spec.y_label = "Accuracy (%)";
         add(train_accuracy_, d.train_accuracy, kTrainAccuracyColour, false);
         add(val_accuracy_, d.val_accuracy, kValAccuracyColour, true);
+    } else if (chart == 3) {
+        p.spec.title = "Scale";
+        p.spec.y_label = "Scale";
+        plot::Series curve;
+        curve.label = "Scale";
+        curve.x = scale_curve_.x;
+        curve.y = scale_curve_.y;
+        curve.x_sorted = true;
+        curve.colour = training_dashboard::kScaleColour;
+        shown = total = curve.x.size();
+        if (!curve.x.empty()) p.series.push_back(std::move(curve));
     } else {
         const char* title = nullptr;
         const char* y_label = nullptr;
@@ -1783,10 +1874,10 @@ plot::Prepared TrainingPlotPanel::ChartData(int chart) const {
         for (size_t i = 0; i < custom_metrics_.size() && i < d.custom.size(); ++i) {
             const MetricSeries& full = custom_metrics_[i];
             if (full.values.empty()) continue;
-            p.series.push_back(ToPlotSeries(full, d.custom[i], {}, {}, static_cast<int>(i % 6),
-                                            IsValidationMetricName(full.name)));
-            if (measure)
-                p.series.back().label = training_dashboard::MeasureCurveName(*measure, IsValidationMetricName(full.name));
+            const bool validation = IsValidationMetricName(full.name);
+            const int colour = !measure ? static_cast<int>(i % 6) : validation ? kValAccuracyColour : kTrainAccuracyColour;
+            p.series.push_back(ToPlotSeries(full, d.custom[i], {}, {}, colour, validation));
+            if (measure) p.series.back().label = training_dashboard::MeasureCurveName(*measure, validation);
             shown += d.custom[i].values.size();
             total += full.values.size();
         }
@@ -1801,7 +1892,7 @@ void TrainingPlotPanel::DrawChart(int chart, const ImVec2& size, bool fit, bool 
     const DrawnCache& d = Drawn();
     ChartSlot& slot = chart_slots_[chart][in_window ? 1 : 0];
     if (!slot.view) {
-        static const char* ids[3] = {"training_loss", "training_accuracy", "training_metrics"};
+        static const char* ids[4] = {"training_loss", "training_accuracy", "training_metrics", "training_scale"};
         slot.view = std::make_unique<plot::PlotView>(std::string(ids[chart]) + (in_window ? "_window" : "_card"));
     }
     if (slot.build != d.build || slot.log != log_loss_scale_) {
@@ -1812,7 +1903,7 @@ void TrainingPlotPanel::DrawChart(int chart, const ImVec2& size, bool fit, bool 
     if (fit) slot.view->RequestFit();
 
     plot::PlotView::Options o;
-    static const char* names[3] = {"training_loss", "training_accuracy", "training_metrics"};
+    static const char* names[4] = {"training_loss", "training_accuracy", "training_metrics", "training_scale"};
     o.export_name = names[chart];
     // The dashboard has its own Log loss axis, Fit (chart window) and
     // pop-out icon.
@@ -1821,6 +1912,12 @@ void TrainingPlotPanel::DrawChart(int chart, const ImVec2& size, bool fit, bool 
     o.own_window_button = false;
     // In the dashboard the wheel scrolls it; a chart window zooms with it.
     o.zoom_with_ctrl = !in_window;
+    // The measure's own chart: what luck gives, and the best epoch.
+    if (chart == 2 && measure_ && MeasureChart()) {
+        const training_dashboard::MeasureMarks marks = training_dashboard::BuildMeasureMarks(*measure_);
+        if (marks.chance) o.y_lines.push_back({*marks.chance, marks.chance_text, true});
+        if (marks.best) o.marks.push_back({marks.best->x, marks.best->y, marks.best_text, kValAccuracyColour});
+    }
     // Auto scale and Follow current epoch, as before: the epoch window and
     // the value range of what is visible.
     if (chart == 0 && auto_scale_ && !d.train_loss.line.epochs.empty()) {
@@ -1914,7 +2011,7 @@ void TrainingPlotPanel::RenderChartWindows() {
                 ImGui::SameLine();
                 ImGui::Checkbox("Log loss axis", &log_loss_scale_);
             }
-            if (kind != 2) {
+            if (kind < 2) {
                 ImGui::SameLine();
                 ImGui::Checkbox("Smooth", &show_smoothed_curves_);
                 if (show_smoothed_curves_) {
@@ -1941,17 +2038,22 @@ void TrainingPlotPanel::RenderChartWindows() {
 
             const bool has_series =
                 kind == 0 ? !train_loss_.values.empty()
-                          : (kind == 1 ? !train_accuracy_.values.empty() : !custom_metrics_.empty());
+                : kind == 1 ? !train_accuracy_.values.empty()
+                : kind == 3 ? !scale_curve_.Empty()
+                            : !custom_metrics_.empty();
             if (!has_series) {
                 ImGui::Spacing();
                 ImGui::TextColored(c.text_dim, "%s",
                                    kind == 0 ? "No loss data yet. Start training to see the curve."
                                    : kind == 1 ? "No accuracy data yet. Start training to see the curve."
+                                   : kind == 3 ? "No scale yet: a graph with a Paired Embeddings learns one."
                                                : "No custom metrics yet.");
             } else if (kind == 0) {
                 DrawLossPlot(ImVec2(-1, -1), fit, true);
             } else if (kind == 1) {
                 DrawAccuracyPlot(ImVec2(-1, -1), fit, true);
+            } else if (kind == 3) {
+                DrawChart(3, ImVec2(-1, -1), fit, true);
             } else {
                 DrawCustomMetricsPlot(ImVec2(-1, -1), fit, true);
             }
@@ -1962,6 +2064,7 @@ void TrainingPlotPanel::RenderChartWindows() {
     chart_window(ICON_FA_CHART_LINE " Training Loss###TrainingLossChart", &loss_window_open_, 0);
     chart_window(ICON_FA_CHART_LINE " Training Accuracy###TrainingAccuracyChart", &accuracy_window_open_, 1);
     chart_window(ICON_FA_CHART_LINE " Training Metrics###TrainingCustomChart", &custom_window_open_, 2);
+    chart_window(ICON_FA_CHART_LINE " Training Scale###TrainingScaleChart", &scale_window_open_, 3);
 }
 
 void TrainingPlotPanel::RenderControls() {
@@ -1994,7 +2097,9 @@ void TrainingPlotPanel::RenderControls() {
     }
     // A run that shows its own measure instead has no accuracy chart (its
     // curves are the metrics chart).
-    if (!(measure_ && TrainMeasuredOnly(measure_->what))) {
+    // Nor has one whose loss counts no right answers: it starts with the chart
+    // off and never has a point.
+    if (!(measure_ && TrainMeasuredOnly(measure_->what)) && (show_accuracy_plot_ || !train_accuracy_.values.empty())) {
         row.Next(ChipToggleWidth("Accuracy"));
         ChipToggle("Accuracy", &show_accuracy_plot_);
     }
@@ -2019,6 +2124,12 @@ void TrainingPlotPanel::RenderControls() {
             : "Custom metrics";
         row.Next(ChipToggleWidth(label));
         ChipToggle(label, &show_custom_metrics_);
+    }
+    if (!scale_curve_.Empty()) {
+        row.Next(ChipToggleWidth("Scale"));
+        ChipToggle("Scale", &show_scale_plot_);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Show or hide the scale the Paired Embeddings learns, after each epoch");
     }
 
     // Active view options, so a changed view is never a surprise.
@@ -2102,6 +2213,8 @@ void TrainingPlotPanel::RenderControls() {
         if (!custom_metrics_.empty()) {
             ImGui::MenuItem(ICON_FA_WINDOW_RESTORE " Metrics chart", nullptr, &custom_window_open_);
         }
+        if (!scale_curve_.Empty())
+            ImGui::MenuItem(ICON_FA_WINDOW_RESTORE " Scale chart", nullptr, &scale_window_open_);
         ImGui::EndPopup();
     }
     ImGui::Spacing();
@@ -2651,8 +2764,9 @@ void TrainingPlotPanel::RenderRunComparisonTable() {
     ui::BeginCard("##dash_runs");
     // The title, then the card's actions at the right (they wrap when narrow).
     ImGui::AlignTextToFramePadding();
-    ui::CardTitle("Runs", "this session, best test accuracy first");
-    ui::Tooltip("Ranked by test accuracy, then validation accuracy and loss, then time.");
+    ui::CardTitle("Runs", "this session, best test result first");
+    ui::Tooltip("Ranked by the test result, then the validation result and loss, then time. Runs judged by the same "
+                "measure stand together.");
     const bool has_runs = !runs.rows.empty();
     const char* columns_label = runs_all_columns_ ? "Key columns###runs_columns" : "All columns###runs_columns";
     const char* export_label = "Export " ICON_FA_CHEVRON_DOWN "###runs_export";
@@ -2846,6 +2960,8 @@ training_dashboard::HeaderFacts TrainingPlotPanel::HeaderFactsNow() const {
     h.resumed_after_epoch = resumed_after_epoch_;
     h.resume_exact = resume_exact_;
     h.resume_not_exact_reason = resume_not_exact_reason_;
+    h.try_note = try_note_;
+    h.data_wait = data_wait_;
     return h;
 }
 

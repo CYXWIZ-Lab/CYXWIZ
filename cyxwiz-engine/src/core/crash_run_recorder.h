@@ -1,6 +1,7 @@
 #pragma once
 
 #include "graph_compiler.h"
+#include "run_measure.h"
 #include "training_run_scores.h"
 #include <chrono>
 #include <cstdint>
@@ -50,7 +51,7 @@ struct CrashRunSummary {
     int batch_size = 0;
     size_t sample_count = 0;
     float loss = 0.0f;
-    float accuracy = 0.0f;
+    float accuracy = kNoAccuracy;
     RunMetric metric = RunMetric::Unknown;
     RunScore last_train;
     std::string file_path;
@@ -86,7 +87,7 @@ public:
                    int batch,
                    int total_batches,
                    float loss = 0.0f,
-                   float accuracy = 0.0f);
+                   float accuracy = kNoAccuracy);
     void MarkPanelEvent(const std::string& action,
                         const std::string& detail = "");
     void MarkBackendEvent(const std::string& source,
@@ -153,7 +154,7 @@ private:
     int batch_size_ = 0;
     size_t sample_count_ = 0;
     float loss_ = 0.0f;
-    float accuracy_ = 0.0f;
+    float accuracy_ = kNoAccuracy;
     RunMetric metric_ = RunMetric::Unknown;
     RunScore last_train_;
     std::string domain_;

@@ -24,6 +24,7 @@
 #include "../src/core/training_trace_collector.h"
 #include "../src/core/training_run_comparison.h"
 #include "../src/core/run_measure.h"
+#include "../src/core/pair_recall_collector.h"
 #include "../src/gui/graph_training_launcher.h"
 #include "../src/gui/panels/training_plot_panel.h"
 
@@ -727,6 +728,7 @@ void TestTrainingRunComparisonRecord() {
     metrics.train_sample_count = 700;
     metrics.val_sample_count = 150;
     metrics.test_sample_count = 150;
+    metrics.validated_epochs = {1, 3, 4};
     metrics.val_loss_history = {0.9f, 0.7f, 0.8f};
     metrics.val_accuracy_history = {0.65f, 0.72f, 0.70f};
     metrics.has_validation_metrics = true;
@@ -734,7 +736,7 @@ void TestTrainingRunComparisonRecord() {
     metrics.test_accuracy = 0.71f;
     metrics.has_test_metrics = true;
     metrics.checkpoint_used = "runs/sentiment/best_checkpoint.cyxckpt";
-    metrics.last_executed_epoch = 3;
+    metrics.last_executed_epoch = 4;
 
     const auto record = cyxwiz::MakeTrainingRunComparisonRecord(
         "run-001", config, metrics, 12.5f,
@@ -896,9 +898,9 @@ void TestTrainingRunComparisonRecord() {
           "run comparison should compute best validation loss");
     Check(record.best_val_accuracy == 0.72f,
           "run comparison should compute best validation accuracy");
-    Check(record.best_val_loss_epoch == 2,
+    Check(record.best_val_loss_epoch == 3,
           "run comparison should report best validation loss epoch");
-    Check(record.best_val_accuracy_epoch == 2,
+    Check(record.best_val_accuracy_epoch == 3,
           "run comparison should report best validation accuracy epoch");
     Check(record.has_validation_metrics,
           "run comparison should mark validation metrics present");
@@ -909,20 +911,21 @@ void TestTrainingRunComparisonRecord() {
     Check(record.final_test_accuracy == 0.71f,
           "run comparison should keep final test accuracy");
 
-    Check(record.epochs_run == 3, "run comparison should keep the epochs that ran");
+    Check(record.epochs_run == 4, "run comparison should keep the epochs that ran");
     auto ended = record;
     ended.finished_at = "11:06";
     ended.device_backend = "arrayfire_cuda";
     ended.device_name = "GeForce GTX 1050 Ti";
     ended.device_fallback = true;
+    ended.try_note = "A try on one batch.";
     const std::string ended_csv = cyxwiz::TrainingRunComparisonTableSummary({ended});
-    const std::string ended_tail = ",11:06,3,arrayfire_cuda,GeForce GTX 1050 Ti,true,,";
+    const std::string ended_tail = ",11:06,4,arrayfire_cuda,GeForce GTX 1050 Ti,true,,,A try on one batch.";
     Check(ended_csv.find("elapsed_seconds,finished_at,epochs_run,device_backend,device_name,device_fallback,"
-                         "val_measure,test_measure\n") !=
+                         "val_measure,test_measure,note\n") !=
                   std::string::npos &&
               ended_csv.size() > ended_tail.size() &&
               ended_csv.compare(ended_csv.size() - ended_tail.size(), ended_tail.size(), ended_tail) == 0,
-          "run comparison CSV ends with the finish time, epochs run, device and no measure of its own");
+          "run comparison CSV ends with the finish time, epochs run, device, no measure of its own and the note of a try");
 
     // A run judged by its measure, whose Validation and Test classes are not in
     // Train: no loss and no accuracy, the measure instead.
@@ -945,10 +948,10 @@ void TestTrainingRunComparisonRecord() {
           "a run judged by its measure keeps it for the table of runs: " + held_out.val_measure + "; " +
               held_out.test_measure);
     const std::string held_out_csv = cyxwiz::TrainingRunComparisonTableSummary({held_out});
-    const std::string held_out_tail = ",equal error rate 9.8 % at epoch 2,equal error rate 12.5 %";
+    const std::string held_out_tail = ",equal error rate 9.8 % at epoch 2,equal error rate 12.5 %,";
     Check(held_out_csv.size() > held_out_tail.size() &&
               held_out_csv.compare(held_out_csv.size() - held_out_tail.size(), held_out_tail.size(), held_out_tail) == 0,
-          "and the CSV ends with it");
+          "and the CSV ends with it, and with no note for a run on every row");
     Check(held_out.partition_manifest_fingerprint != record.partition_manifest_fingerprint,
           "parts of whole classes are other parts than parts of rows");
     const std::string csv = cyxwiz::TrainingRunComparisonTableSummary({record});
@@ -988,6 +991,15 @@ void TestTrainingRunComparisonRecord() {
     Check(sorted.front().run_id == "run-001",
           "run comparison sort should prefer higher test accuracy");
 
+    auto tried = record;
+    tried.run_id = "run-a-try";
+    tried.final_test_accuracy = 0.99f;
+    tried.try_note = "A try on one batch.";
+    Check(cyxwiz::SortTrainingRunComparisonsByBestMetric({tried, weaker, record}).back().run_id == "run-a-try",
+          "a try on part of the rows comes last, however high its score");
+    const std::string tried_csv = cyxwiz::TrainingRunComparisonTableSummary({tried});
+    Check(tried_csv.find(",A try on one batch.") != std::string::npos, "and the CSV says it is a try");
+
     auto tie_b = record;
     tie_b.run_id = "run-tie-b";
     auto tie_a = record;
@@ -996,6 +1008,34 @@ void TestTrainingRunComparisonRecord() {
         cyxwiz::SortTrainingRunComparisonsByBestMetric({tie_b, tie_a});
     Check(tied_sorted.front().run_id == "run-tie-a",
           "run comparison sort should use run id as deterministic final tie-breaker");
+
+    // Runs with a measure of their own go by it, whatever their losses say, and
+    // stand together. An equal error rate is better when it is lower, and the
+    // runs that have it in place of an accuracy have no loss at all.
+    const auto measured = [&](const char* id, const std::shared_ptr<const cyxwiz::RunMeasure>& measure, float validation,
+                              std::optional<double> test, float loss) {
+        auto m = metrics;
+        m.val_accuracy_history.clear();
+        m.val_accuracy = m.test_accuracy = -1.0f;
+        m.val_loss_history.assign(m.val_loss_history.size(), loss);
+        m.test_loss = loss;
+        m.has_test_metrics = test.has_value();
+        m.measure = measure;
+        m.best_val_measure = validation;
+        m.best_measure_epoch = 2;
+        m.test_measure.value = test;
+        return cyxwiz::MakeTrainingRunComparisonRecord(id, config, m, 1.0f);
+    };
+    const auto recall = std::make_shared<const cyxwiz::RunMeasure>(*cyxwiz::RunMeasureByKey(cyxwiz::kMeanRecallKey));
+    const auto error_rate = held_out_metrics.measure;
+    std::string order;
+    for (const auto& run : cyxwiz::SortTrainingRunComparisonsByBestMetric(
+             {measured("rate-high", error_rate, 0.10f, 0.20, std::nanf("")), measured("recall-low", recall, 0.90f, 0.85, 0.30f),
+              measured("recall-untested", recall, 0.99f, std::nullopt, 0.10f), measured("recall-high", recall, 0.80f, 0.91, 0.40f),
+              measured("recall-tie", recall, 0.85f, 0.91, 0.50f), record, measured("rate-low", error_rate, 0.30f, 0.15, std::nanf(""))}))
+        order += run.run_id + " ";
+    Check(order == "run-001 rate-low rate-high recall-tie recall-high recall-low recall-untested ",
+          "run comparison sort should go by a run's own measure, its test before its validation: " + order);
 
     config.checkpoint_dir.clear();
     const auto default_checkpoint_record =

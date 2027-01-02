@@ -1,4 +1,5 @@
 #include "trial_runner.h"
+#include "graph_topology_utils.h"
 #include "process_id.h"
 
 #include "run_measure.h"
@@ -11,6 +12,7 @@
 #include <chrono>
 #include <exception>
 #include <filesystem>
+#include <limits>
 
 namespace cyxwiz {
 
@@ -62,6 +64,12 @@ void TakeTrialSettings(const TrainingConfiguration& from, TrainingConfiguration&
 }
 
 }  // namespace
+
+TrialSetup ArchitectureTrial(const TrialSetup& setup, std::vector<gui::MLNode> nodes, std::vector<gui::NodeLink> links) {
+    TrialSetup version{std::move(nodes), std::move(links), setup.launched, setup.recipe, /*other_architecture=*/true};
+    TakeDataInputs(setup.nodes, version.nodes);
+    return version;
+}
 
 bool IsTrialTarget(const TrainingConfiguration& launched, const gui::MLNode& node, const std::string& property,
                    std::string* why) {
@@ -119,6 +127,12 @@ bool TrialConfiguration(const TrialSetup& setup, const std::vector<TrialChange>&
     return true;
 }
 
+std::string NoValidationLoss(const TrainingConfiguration& config) {
+    if (!MeasuresHeldOutClasses(RunMeasureOf(config))) return {};
+    return "its Data Split keeps whole classes apart, so the Validation rows have no loss. Set Parts are made of to "
+           "Rows for one";
+}
+
 TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& changes,
                       const TrialCallbacks& callbacks) {
     TrialOutcome outcome;
@@ -134,10 +148,6 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
     std::string error;
     if (!TrialConfiguration(setup, changes, config, error)) return finish(error);
 
-    if (MeasuresHeldOutClasses(RunMeasureOf(config)))
-        return finish("a trial is scored by the validation loss or accuracy, and this graph has neither: its Data "
-                      "Split keeps whole classes apart. Set Parts are made of to Rows for the search");
-
     // The trial's checkpoints go to a scratch folder removed after; nothing
     // is kept as the project's model.
     static std::atomic<uint64_t> next{0};
@@ -145,6 +155,7 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
         std::filesystem::temp_directory_path() / "cyxwiz_trials" /
         (std::to_string(ThisProcessId()) + "_" + std::to_string(++next));
     const RemoveAfter remove_after{scratch};
+    const bool keeps_best = config.save_best_checkpoint;
     config.save_best_checkpoint = false;
     config.checkpoint_dir = scratch.string();
     const int epochs = std::max(1, config.epochs);
@@ -165,9 +176,11 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
             executor->Stop();
         }
     };
-    const EpochCallback on_epoch = [&](int epoch, float train_loss, float, float val_loss, float val_acc, float) {
+    std::vector<TrialProgress> each_epoch;
+    const EpochCallback on_epoch = [&](int epoch, float train_loss, float train_acc, float val_loss, float val_acc, float) {
         // The executor numbers epochs from 1; val_loss is NaN when validation skipped it.
-        if (callbacks.on_epoch) callbacks.on_epoch({epoch, epochs, train_loss, val_loss, val_acc});
+        each_epoch.push_back({epoch, epochs, train_loss, val_loss, val_acc, train_acc});
+        if (callbacks.on_epoch) callbacks.on_epoch(each_epoch.back());
     };
     try {
         executor->Train(epochs, batch_size, on_batch, on_epoch);
@@ -184,20 +197,47 @@ TrialOutcome RunTrial(const TrialSetup& setup, const std::vector<TrialChange>& c
         return finish(m.terminal_reason.empty() ? std::string("training failed") : m.terminal_reason);
     outcome.epochs = m.last_executed_epoch;
     outcome.score.regression = UsesRegressionMetrics(executor->GetConfig());
-    outcome.score.has_validation = m.has_validation_metrics;
+    // Validation rows of classes that are not in Train have their measure alone.
+    const bool validated = m.has_validation_metrics || m.last_validated_epoch > 0;
+    outcome.score.has_validation = validated;
     outcome.score.val_loss = m.val_loss;
     outcome.score.val_accuracy = m.val_accuracy;
     outcome.score.val_mae = m.val_mae;
     outcome.score.val_rmse = m.val_rmse;
     outcome.score.train_loss = m.train_loss;
     outcome.score.train_accuracy = m.train_accuracy;
-    if (!m.has_validation_metrics) return finish("the graph has no validation part to score the trial on");
+    if (m.measure && m.measure->judges_run) {
+        outcome.score.measure = m.measure;
+        if (keeps_best && m.best_val_measure) {
+            outcome.score.val_measure = m.best_val_measure;
+            const auto best = std::find_if(each_epoch.begin(), each_epoch.end(),
+                                           [&m](const TrialProgress& p) { return p.epoch == m.best_measure_epoch; });
+            if (best != each_epoch.end()) {
+                outcome.score.val_loss = best->val_loss;
+                outcome.score.val_accuracy = best->val_accuracy;
+                outcome.score.train_loss = best->train_loss;
+                outcome.score.train_accuracy = best->train_accuracy;
+            }
+        } else if (m.val_measure.value) {
+            outcome.score.val_measure = static_cast<float>(*m.val_measure.value);
+        }
+        if (!NoValidationLoss(executor->GetConfig()).empty()) {
+            outcome.score.val_loss = std::numeric_limits<float>::quiet_NaN();
+            outcome.score.val_accuracy = kNoAccuracy;
+        }
+    }
+    if (!validated) return finish("the graph has no validation part to score the trial on");
     outcome.ok = true;
     finish({});
-    spdlog::info("Trial: {} changes, {} epochs, validation loss {:.4f}{}", changes.size(), outcome.epochs,
+    spdlog::info("Trial: {} changes, {} epochs, validation loss {:.4f}{}{}", changes.size(), outcome.epochs,
                  outcome.score.val_loss,
                  outcome.score.regression ? fmt::format(", MAE {:.4f}", outcome.score.val_mae)
-                                          : fmt::format(", accuracy {:.2f} %", outcome.score.val_accuracy * 100.0f));
+                 : !IsAccuracy(outcome.score.val_accuracy)
+                     ? std::string()
+                     : fmt::format(", accuracy {:.2f} %", outcome.score.val_accuracy * 100.0f),
+                 outcome.score.val_measure ? ", " + MeasureMidName(*outcome.score.measure) + " " +
+                                                 FineMeasureText(*outcome.score.measure, *outcome.score.val_measure)
+                                           : std::string());
     return outcome;
 }
 

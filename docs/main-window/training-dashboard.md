@@ -115,7 +115,10 @@ lines. It is folded at first; the line beside it says what it holds. When the
 dashboard is wide its groups sit side by side, otherwise one under the other.
 
 - **The run**: the stop code (`completed_all_epochs`,
-  `validation_loss_plateau_patience_3`, ...), the checkpoint's epoch and step
+  `validation_loss_plateau_patience_3`, `stop_after_steps_5000`, ...), the
+  share of the training time the model waited for its batches with what to
+  change when it is large (see [Waiting for data](#waiting-for-data)), the rows
+  a try was trained on, the checkpoint's epoch and step
   and its path, the batches (samples in each, how often the optimizer
   updates, how often the charts get a point), the last batch's loss while it
   trains, and the engine tasks running beside the run.
@@ -132,6 +135,32 @@ dashboard is wide its groups sit side by side, otherwise one under the other.
 Long paths and keys wrap inside the dashboard instead of running past its
 edge.
 
+### Waiting for data
+
+**Waited for data** is how much of the last epoch's training pass the model
+stood still because its next batch was not ready. A batch that was already
+waiting in the queue costs nothing. From 10% on, the line says what helps, in
+this order:
+
+1. **Prefetch** (the Data Loader's **Batches** tab), when it is 0: the next
+   batches are made while the model trains. Rows with an answer for each token
+   are not made ahead, so it is not proposed for them.
+2. **Worker threads** (**Advanced**), for a table whose columns are converted for
+   every batch, while there are fewer threads than columns and than this computer
+   allows. It is not proposed for images and audio: their files are read once,
+   before the first batch, and one thread makes the batches. A table held on the
+   device has nothing to convert either.
+3. Otherwise the data steps themselves are slower than the model.
+
+### A run on part of the rows
+
+A run whose Data Loader has **Rows to use** set to a share of the rows or to
+one batch is a try. Its scores say if the graph works, not how good the model
+is, so they are marked wherever they are shown: in the header and Run details,
+in **Runs** ("a try", below the whole runs), in the `note` column of
+**Runs (CSV)**, in the run's saved record, in a cross-validation's summary and in
+the `training_note` of an exported `.cyxmodel`.
+
 ## The cards
 
 The cards show the last finished epoch: training loss and accuracy, then
@@ -140,7 +169,16 @@ its best epoch. While the next epoch runs, the training cards add the latest
 batches as a second figure. The validation loss card says how far it is from
 the training loss at the same epoch. The last card is the time left while the
 run trains (with the samples per second, timed over the training pass without
-its validation) and the total time once it is done.
+its validation) and the total time once it is done. A run judged by its own
+measure, such as a C-index or an SI-SDR gain, has that measure's cards in place of
+the accuracy cards, and its curve. For a [Matching Pairs
+Loss](../user-guide/training/losses-and-optimizers.md#matching-pairs) that is
+**Validation mean recall**; hover it for the rows it is over and [what luck
+gives](../user-guide/training/recall-of-matching-pairs.md). The training rows have
+no recall. Beside it stand the **Scale** (and **Bias**) that the model learns, and
+under the cards a table of the recalls of the Validation rows, at the best epoch or
+the last one. The chip **Scale** in **Charts** opens a chart of the scale, and
+**Metrics (CSV)** has a column for each of the two.
 
 A token-window run adds a **Sequence Metrics** card with training and
 validation **Token Accuracy**. Token tagging also shows **Entity F1**.
@@ -219,8 +257,8 @@ shows the dashboard as above.
 ## Runs
 
 **Runs** lists the training runs that ended in this session, the best held-out
-test accuracy first (then the validation accuracy and loss, then the time;
-hover the title). A checkpoint loaded for testing is not a run and has no row.
+test result first (then the validation result and loss, then the time; hover
+the title). Runs judged by the same measure stand together. A checkpoint loaded for testing is not a run and has no row.
 
 - The key columns: **Run** (when it ended and the dataset; hover for the run
   id), **Result** (Completed, Early stopped, Stopped or Failed; hover for the
@@ -228,7 +266,9 @@ hover the title). A checkpoint loaded for testing is not a run and has no row.
   **Test acc** (hover for the test loss and rows), **Epochs** ("7 of 10" when
   it ended early), **Time** and **Device** (CPU, CUDA, OpenCL or oneAPI;
   "(fallback)" when the chosen device failed its check; hover for the device
-  name and backend).
+  name and backend). A run that counts no right answers has no accuracy there:
+  one with a measure of its own (time to event, clean sound, matching pairs)
+  shows that, and one of numbers says why when you hover the cell.
 - **All columns** adds the other 20: the run id, the domain, sequence
   batches, the split and its rows, each role's source, origin and label, the
   partition and whether it matches the top run's (runs on different
@@ -259,6 +299,8 @@ then says where it saved, or why it could not, under the menu you used.
 
 - Changed in 1.0.8: the *Waiting for the GPU* state, **Export runs (CSV)...**,
   and the **Key columns** / **All columns** views of the Runs table.
+- Changed in 1.0.8: **Waited for data**, and runs on part of the rows are
+  marked as tries.
 
 ## Related
 

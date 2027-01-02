@@ -21,6 +21,7 @@
 #include <parquet/arrow/writer.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -587,6 +588,36 @@ int main() {
         Check(!balancing_opens && failure.kind == cyxwiz::TrainingFailureKind::Refused &&
                   failure.text.find("class balancing") != std::string::npos,
               "class balancing is refused: " + failure.text);
+
+        // A setting that chooses the rows of a batch is refused by its name; one
+        // that says how long a run is does not stop a round.
+        const auto with_setting = [&](const char* key, const char* value) {
+            json changed = json::parse(graph);
+            for (auto& node : changed["nodes"])
+                if (node.value("type", -1) == static_cast<int>(gui::NodeType::DataLoader)) node["parameters"][key] = value;
+            return changed.dump();
+        };
+        for (const auto& [key, value, name] : std::vector<std::array<const char*, 3>>{
+                 {"rows_to_use", "one_batch", "Rows to use"}, {"rows_per_class", "2", "Rows per class"}}) {
+            SelectArrayFireCpu();
+            const bool opens = cyxwiz::RoundTrainingSession::Open(Request(with_setting(key, value), rows), {}, failure) != nullptr;
+            Check(!opens && failure.kind == cyxwiz::TrainingFailureKind::Refused && failure.text.find(name) != std::string::npos,
+                  std::string(name) + " is refused: " + failure.text);
+        }
+        SelectArrayFireCpu();
+        {
+            auto limited = cyxwiz::RoundTrainingSession::Open(Request(with_setting("stop_after_steps", "1"), rows), {}, failure);
+            Check(limited != nullptr, "a session with Stop after steps opens " + failure.text);
+            const std::vector<float> start = Exchanged(limited->Layout(), limited->InitialState());
+            cyxwiz::RoundData leased;
+            leased.leases.push_back({rows, 0, 32});
+            cyxwiz::RoundBudget three;
+            three.max_steps = 3;
+            cyxwiz::RoundOutcome trained;
+            SelectArrayFireCpu();
+            Check(limited->TrainRound({1, 0, 0}, start, leased, three, {}, trained, failure) && trained.steps == 3,
+                  "and a round trains the steps it was given, not the graph's one " + failure.text);
+        }
 
         SelectArrayFireCpu();
         const bool marked_opens = cyxwiz::RoundTrainingSession::Open(Request(graph, marked), {}, failure) != nullptr;

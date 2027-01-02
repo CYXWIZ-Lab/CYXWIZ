@@ -37,9 +37,10 @@ std::vector<FittedStep> FittedStepsFromJson(const nlohmann::json& j) {
     return steps;
 }
 
-const FittedStep* FindFittedStep(const std::vector<FittedStep>& steps, const std::string& kind) {
+const FittedStep* FindFittedStep(const std::vector<FittedStep>& steps, std::string_view kind,
+                                 std::optional<std::string_view> of) {
     for (const auto& step : steps)
-        if (step.kind == kind) return &step;
+        if (step.kind == kind && (!of || step.node == *of)) return &step;
     return nullptr;
 }
 

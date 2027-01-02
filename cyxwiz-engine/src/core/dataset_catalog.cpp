@@ -1,7 +1,6 @@
 #include "dataset_catalog.h"
 
 #include <algorithm>
-#include <set>
 
 namespace cyxwiz {
 
@@ -32,7 +31,6 @@ DatasetCatalog::DatasetCatalog(Source source) : source_(std::move(source)) {}
 std::vector<DatasetEntry> DatasetCatalog::Merge(const std::vector<DatasetCatalogItem>& items) const {
     std::map<std::string, DatasetEntry> by_name;
     std::map<std::string, uint64_t> identity;
-    std::set<std::string> paired;
     for (const auto& it : items) {
         DatasetEntry& e = by_name[it.name];
         e.name = it.name;
@@ -45,7 +43,6 @@ std::vector<DatasetEntry> DatasetCatalog::Merge(const std::vector<DatasetCatalog
         }
         if (it.classes) e.classes = it.classes;
         if (e.source_path.empty()) e.source_path = it.source_path;
-        if (it.paired_speech) paired.insert(it.name);
         identity[it.name] = Combine(Combine(identity[it.name], it.backing), it.identity);
     }
     std::vector<DatasetEntry> out;
@@ -58,8 +55,7 @@ std::vector<DatasetEntry> DatasetCatalog::Merge(const std::vector<DatasetCatalog
         else if (e.Has(kBackingAudio)) e.storage = DatasetStorageKind::AudioCached;
         else if (e.Has(kBackingText)) e.storage = DatasetStorageKind::TextCached;
         if (e.Has(kBackingImage)) e.modality = DatasetModality::Image;
-        else if (e.Has(kBackingAudio))
-            e.modality = paired.count(name) > 0 ? DatasetModality::PairedSpeech : DatasetModality::Audio;
+        else if (e.Has(kBackingAudio)) e.modality = DatasetModality::Audio;
         else if (e.Has(kBackingText)) e.modality = DatasetModality::Text;
         else if (e.backings & (kBackingArrow | kBackingParquet | kBackingSparse)) e.modality = DatasetModality::Tabular;
         e.generation = identity[name];  // the identity for now; List() puts the generation in

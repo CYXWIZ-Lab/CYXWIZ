@@ -38,6 +38,8 @@
 #include "training_trace_collector.h"
 #include "training_activity.h"
 #include "training_run_comparison.h"
+#include "worker_defaults.h"
+#include "validated_epochs.h"
 #include "../gui/panels/training_plot_panel.h"
 #include <spdlog/spdlog.h>
 
@@ -95,7 +97,9 @@ std::string BuildTrainingTaskTerminalMessage(
 
     message += " after " + std::to_string(metrics.last_executed_epoch) +
         "/" + std::to_string(metrics.total_epochs) + " executed epochs";
-    if (!metrics.terminal_reason.empty()) {
+    if (const std::string limit = RunLimitWords(metrics.terminal_reason); !limit.empty()) {
+        message += ": " + limit;
+    } else if (!metrics.terminal_reason.empty()) {
         message += ": " + metrics.terminal_reason;
     }
     if (metrics.restored_checkpoint_epoch > 0) {
@@ -191,6 +195,15 @@ struct TrainingManager::ProgressTask final : AsyncTask {
         else MarkCompleted(message, "completed");
     }
 };
+
+std::optional<TrainedRun> TrainedRunOf(const ActiveModelInfo& info) {
+    // A run that read no class label has no policy; its role transform says that
+    // the checkpoint keeps a run.
+    const bool kept = info.origin == ActiveModelOrigin::TrainedInSession ||
+                      (info.origin == ActiveModelOrigin::LoadedCheckpoint && (info.label_policy || info.trained_role_transform));
+    if (!kept || !info.evaluation_config) return std::nullopt;
+    return TrainedRun{*info.evaluation_config, info.label_policy};
+}
 
 TrainingManager& TrainingManager::Instance() {
     static TrainingManager instance;
@@ -293,7 +306,7 @@ bool TrainingManager::StartTrainingCommon(
     stop_requested_.store(false);
     {
         std::lock_guard<std::mutex> lock(metrics_mutex_);
-        cached_metrics_ = TrainingMetrics();
+        cached_metrics_ = StartMetrics(config);
         cached_metrics_.total_epochs = epochs;
         cached_metrics_.is_training = true;
     }
@@ -322,10 +335,10 @@ bool TrainingManager::StartTrainingCommon(
     if (auto panel = plot_panel.lock()) {
         panel->Clear();
         // The run's own measure (run_measure.h): no accuracy from the start
-        // when it stands in its place; its cards and curves arrive with the
+        // when the run counts none; the measure's cards and curves arrive with the
         // first epoch.
         const std::shared_ptr<const RunMeasure> measure = RunMeasureOf(config);
-        panel->ShowAccuracyPlot(!regression_mode && !TrainMeasuredOnly(measure));
+        panel->ShowAccuracyPlot(HasAccuracy(config));
         panel->ShowCustomMetrics(sequence_mode || regression_mode || measure);
         if (measure) {
             training_dashboard::RunFacts::Measure facts;
@@ -652,7 +665,7 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
             !metadata->val_accuracy_history.empty() ||
             !metadata->val_mae_history.empty() ||
             !metadata->val_rmse_history.empty() ||
-            metadata->val_loss != 0.0f || metadata->val_accuracy != 0.0f ||
+            metadata->val_loss != 0.0f || metadata->val_accuracy > 0.0f ||
             metadata->val_mae != 0.0f || metadata->val_rmse != 0.0f;
         metrics->checkpoint_used = resolved.string();
 
@@ -694,7 +707,7 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
             trained.stratified = metadata->split.stratified;
             trained.split_seed = metadata->split.seed;
             trained.dataset_roles.policy.shuffle = metadata->split.shuffle;
-            trained.image_excluded_files = metadata->split.excluded_files;
+            trained.excluded_files = metadata->split.excluded_files;
             // The groups it kept whole (none in checkpoints before them): the
             // audio recipe's Run Test refuses a Data Input that keeps others.
             trained.dataset_roles.policy.group_column = metadata->split.group_column;
@@ -717,6 +730,33 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
         result.metadata.val_loss != 0.0f ? fmt::format(", val_loss={:.4f}", result.metadata.val_loss) : std::string());
     return result;
 }
+
+namespace {
+
+// What the Dashboard shows of the run's own measure so far.
+training_dashboard::RunFacts::Measure MeasureFactsOf(const TrainingMetrics& run) {
+    training_dashboard::RunFacts::Measure facts;
+    facts.what = run.measure;
+    for (size_t i = 0; i < run.measure_history.size(); ++i) {
+        facts.train.x.push_back(static_cast<double>(i + 1));
+        facts.train.y.push_back(run.measure_history[i]);
+    }
+    const size_t validations = run.val_measure_history.size();
+    for (size_t i = 0; i < validations; ++i) {
+        facts.val.x.push_back(static_cast<double>(ValidatedEpochOf(run.validated_epochs, validations, i)));
+        facts.val.y.push_back(run.val_measure_history[i]);
+    }
+    facts.latest_train = run.train_measure;
+    facts.latest_val = run.val_measure;
+    facts.best_epoch = run.best_measure_epoch;
+    facts.best_table = run.best_measure_table;
+    if (run.best_val_measure) facts.best = static_cast<double>(*run.best_val_measure);
+    facts.learned = run.learned;
+    return facts;
+}
+
+}  // namespace
+
 // Record positive evidence separately from the stamp fields used by ordinary
 // Resume. Never follow a path read from a checkpoint to find the original data.
 std::string IdentifyReplayInputs(RunIdentity& identity, const TrainingRecipe& recipe,
@@ -1279,7 +1319,7 @@ void TrainingManager::TrainingThreadFunc(
         }
         TrainingResumeRuntime restored;
         restored.completed_epoch = resumed_after;
-        restored.plan.validation_freq = exec->GetConfig().validation_freq;
+        restored.validated_epochs = run.validated_epochs;
         restored.loss_history = run.loss_history;
         restored.accuracy_history = run.accuracy_history;
         restored.mae_history = run.mae_history;
@@ -1346,6 +1386,7 @@ void TrainingManager::TrainingThreadFunc(
                     panel->AddCustomMetric("Val Reward Accuracy", e.epoch, e.val_reward_accuracy * 100.0);
                 }
             }
+            if (measure) panel->SetMeasureFacts(MeasureFactsOf(run));
         }
         spdlog::info("TrainingManager: the resumed run's {} earlier epochs are back on the Dashboard", epochs_done.size());
     };
@@ -1373,13 +1414,6 @@ void TrainingManager::TrainingThreadFunc(
         // place of accuracy, MAE and RMSE.
         const std::shared_ptr<const RunMeasure> measure = objective_metrics.measure;
         const bool measured_only = TrainMeasuredOnly(measure);
-        // The run judges this epoch after this callback, by the same rule: the
-        // best shown is not one epoch behind.
-        if (measure && measure->judges_run && measure_validated &&
-            BecomesBest(*measure, objective_metrics.val_measure.value, objective_metrics.best_val_measure)) {
-            objective_metrics.best_val_measure = static_cast<float>(*objective_metrics.val_measure.value);
-            objective_metrics.best_measure_epoch = epoch;
-        }
         {
             std::lock_guard<std::mutex> lock(metrics_mutex_);
             cached_metrics_.current_epoch = epoch;
@@ -1438,6 +1472,7 @@ void TrainingManager::TrainingThreadFunc(
             // The executor's rate over the training pass (TOFIX242 2.2e). The
             // cache's own was never set, so the Dashboard read 0 samples/s.
             cached_metrics_.samples_per_second = objective_metrics.samples_per_second;
+            cached_metrics_.data_wait_share = objective_metrics.data_wait_share;
             samples_per_sec = objective_metrics.samples_per_second;
         }
 
@@ -1503,31 +1538,7 @@ void TrainingManager::TrainingThreadFunc(
                     panel->AddMeasurePoint(*measure, false, epoch, *objective_metrics.train_measure.value);
                 if (measure_validated && objective_metrics.val_measure.value)
                     panel->AddMeasurePoint(*measure, true, epoch, *objective_metrics.val_measure.value);
-                const TrainingMetrics run = exec->GetMetrics();
-                training_dashboard::RunFacts::Measure facts;
-                facts.what = measure;
-                const auto series = [](const std::vector<float>& values, size_t first_epoch) {
-                    training_dashboard::Series out;
-                    for (size_t i = 0; i < values.size(); ++i) {
-                        out.x.push_back(static_cast<double>(first_epoch + i));
-                        out.y.push_back(values[i]);
-                    }
-                    return out;
-                };
-                facts.train = series(run.measure_history, 1);
-                // Validated epochs only: their epochs are the validation history's.
-                const TrainingConfiguration& run_config = exec->GetConfig();
-                for (size_t i = 0; i < run.val_measure_history.size(); ++i) {
-                    facts.val.x.push_back(
-                        static_cast<double>(TrainingRunComparisonValidationHistoryEpoch(run_config, i)));
-                    facts.val.y.push_back(run.val_measure_history[i]);
-                }
-                facts.latest_train = run.train_measure;
-                facts.latest_val = run.val_measure;
-                facts.best_epoch = objective_metrics.best_measure_epoch;
-                if (objective_metrics.best_val_measure)
-                    facts.best = static_cast<double>(*objective_metrics.best_val_measure);
-                panel->SetMeasureFacts(std::move(facts));
+                panel->SetMeasureFacts(MeasureFactsOf(exec->GetMetrics()));
             }
             // Pair / Retrieval Metrics (TOFIX140 A5), in percent like accuracy.
             {
@@ -1546,6 +1557,10 @@ void TrainingManager::TrainingThreadFunc(
             }
             // Update training state with timing info
             panel->SetTrainingState(true, epoch, epochs, epoch_time, samples_per_sec);
+            const auto& run_config = exec->GetConfig();
+            panel->SetRunNotes(objective_metrics.try_note,
+                               DataWaitWords(objective_metrics.data_wait_share, objective_metrics.last_batch_made,
+                                             !run_config.sequence_batch.enabled, GetDefaultNumWorkers()));
             if (sequence_mode) {
                 panel->AddCustomMetric("Train Token Accuracy", epoch,
                     static_cast<double>(seq_metrics.train_token_accuracy) * 100.0);
@@ -1603,9 +1618,11 @@ void TrainingManager::TrainingThreadFunc(
             spdlog::info("Epoch {}: loss={:.4f}, acc={:.2f}%{}{} ({:.1f}s)", epoch, train_loss, train_acc * 100, beside,
                          nothing ? ", val_" + measure->key + "=" + measure->none_log : std::string(), epoch_time);
         } else if (measured_only) {
-            spdlog::info("Epoch {}: loss={:.4f}, {}={}, val_loss={}, val_{}={} ({:.1f}s)", epoch, train_loss,
-                         measure->key, MeasureLogText(*measure, objective_metrics.train_measure), val_loss_text,
-                         measure->key,
+            spdlog::info("Epoch {}: loss={:.4f}{}, val_loss={}, val_{}={} ({:.1f}s)", epoch, train_loss,
+                         measure->has_train_value
+                             ? ", " + measure->key + "=" + MeasureLogText(*measure, objective_metrics.train_measure)
+                             : std::string(),
+                         val_loss_text, measure->key,
                          validated ? MeasureLogText(*measure, objective_metrics.val_measure) : measure->none_log,
                          epoch_time);
         } else if (regression_mode) {
@@ -1624,7 +1641,7 @@ void TrainingManager::TrainingThreadFunc(
         }
     };
 
-    TrainingMetrics final_metrics;
+    TrainingMetrics final_metrics = StartMetrics(config);
 
     if (!make_error.empty()) {
         // The run could not be made: it ends failed, as a training failure.
@@ -1711,6 +1728,7 @@ void TrainingManager::TrainingThreadFunc(
                         }
                         panel->SetRunData(exec->GetConfig().dataset_name, split.train_sample_count,
                                           split.val_sample_count, split.test_sample_count);
+                        panel->SetRunNotes(split.try_note, {});
                         // The executor may have started a trace of its own.
                         trace_started_ns_ = TrainingTraceCollector::Instance().RunStartedNs();
                     }
@@ -1729,7 +1747,8 @@ void TrainingManager::TrainingThreadFunc(
                         panel->AddLossPoint(frac_epoch,
                                             static_cast<double>(exec ? point.report_loss : batch_loss));
                         panel->AddLossPartPoint(frac_epoch, point.report_loss_parts);
-                        if (!regression_mode && !(exec && UsesTimeToEventTargets(exec->GetConfig()))) {
+                        if (!regression_mode && !(exec && UsesTimeToEventTargets(exec->GetConfig())) &&
+                            IsAccuracy(exec ? point.report_accuracy : batch_acc)) {
                             panel->AddAccuracyPoint(
                                 frac_epoch,
                                 static_cast<double>(exec ? point.report_accuracy : batch_acc) * 100.0,
@@ -1782,7 +1801,7 @@ void TrainingManager::TrainingThreadFunc(
 
     // Get final metrics
     const TrainingMetrics executor_metrics =
-        exec ? exec->GetMetrics() : TrainingMetrics{};
+        exec ? exec->GetMetrics() : StartMetrics(config);
     {
         std::lock_guard<std::mutex> lock(metrics_mutex_);
         // Preflight and setup failures terminate inside TrainingExecutor before
@@ -1968,9 +1987,11 @@ void TrainingManager::TrainingThreadFunc(
     if (success) {
         const auto scores = TrainingTraceCollector::Instance().Scores();
         if (TrainMeasuredOnly(final_metrics.measure) && scores.kind != RunMetric::Concordance) {
-            spdlog::info("TrainingManager: Training completed at epoch {}. Final {}: {}",
-                         final_metrics.last_executed_epoch, MeasureMidName(*final_metrics.measure),
-                         MeasureWords(*final_metrics.measure, final_metrics.train_measure));
+            // A measure of whole parts has no Train value: the loss then.
+            const std::string train = final_metrics.measure->has_train_value
+                ? MeasureMidName(*final_metrics.measure) + ": " + MeasureWords(*final_metrics.measure, final_metrics.train_measure)
+                : fmt::format("loss: {:.4f}", final_metrics.train_loss);
+            spdlog::info("TrainingManager: Training completed at epoch {}. Final {}", final_metrics.last_executed_epoch, train);
         } else if (scores.train.epoch && TrainingTraceCollector::Instance().RunStartedNs() == trace_started_ns_) {
             const auto validation = scores.validation.epoch == scores.train.epoch
                 ? ScoreText(scores.kind, scores.validation) : std::string("skipped");

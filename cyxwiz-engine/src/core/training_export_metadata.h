@@ -19,7 +19,7 @@ namespace cyxwiz {
 inline std::string TableInputMetadata(const TrainingConfiguration& source) {
     const auto& pre = source.preprocessing;
     if (source.preprocessing_domain != PreprocessingDomain::Tabular || source.input_shape.size() > 1 ||
-        source.is_time_series || source.RunsOnGraphRuntime() || source.token_padding ||
+        source.is_time_series || source.RunsOnGraphRuntime() || source.HasFields() || source.token_padding ||
         source.sequence_batch.enabled || source.sequence_batch.create_causal_lm_targets ||
         !source.sequence_batch.tokenizer_config_json.empty() || source.bert_encoder_graph.detected ||
         (!source.layers.empty() && source.layers.front().type == gui::NodeType::Embedding) ||

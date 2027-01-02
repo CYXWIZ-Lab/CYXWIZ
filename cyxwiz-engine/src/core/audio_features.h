@@ -7,6 +7,7 @@
 // record and the placement plan all read the node through these.
 
 #include "graph_compiler.h"
+#include "sound_nodes.h"
 
 #include <cyxwiz/audio_dsp.h>
 #include <cyxwiz/tensor.h>
@@ -46,10 +47,6 @@ inline constexpr int kMinDeltaWindow = 3;
 inline constexpr int kMaxDeltaWindow = 99;
 inline constexpr int kMaxChromaClasses = 1024;  // audio::ChromaFilterbank's most
 
-// A node that turns the clips into features: Spectrogram, Mel Spectrogram,
-// MFCC, Kaldi Filterbank or Chroma.
-bool IsAudioFeatureNode(::gui::NodeType type);
-
 // The samples every clip of a set is cut or padded to: `seconds` at
 // `sample_rate`, at least one.
 int64_t AudioClipSamples(int sample_rate, float seconds);
@@ -81,6 +78,10 @@ std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocess
 
 // Reads a Voice Activity node into config.voice_activity; as above.
 std::string ReadVoiceActivityNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config);
+
+// Reads an Even Out the Level node into config.level; as above. Whether it
+// comes after a Voice Activity is Compile's (after_voice_activity).
+std::string ReadEvenLevelNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config);
 
 // The frames voice activity is judged on, the same whatever the feature node's
 // are: 25 ms through a Hann window every 10 ms, centred. So a recording is
@@ -152,6 +153,11 @@ void ApplyAudioInputShape(const AudioFeatureShape& shape, TrainingConfiguration&
 // band holds one.
 std::string EmptyMelBandsWarning(const AudioPreprocessingConfig& config, int sample_rate);
 
+// Why a pin of sounds cannot be read with these nodes behind it; empty when it can.
+inline constexpr char kAugmentationBehindAPin[] =
+    "the Audio Augmentation is not read behind a pin of sounds: its gain, noise and masks would change the frames a model learns to make";
+std::string SoundNodesRefusal(const AudioPreprocessingConfig& sound);
+
 // Whether a batch reaches the model as [length, features] samples, not as rows:
 // audio features.
 inline bool ReadsFrameSequences(const TrainingConfiguration& config) {
@@ -189,5 +195,9 @@ af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_
 
 // "MelSpectrogram": the feature node's kind, for the trace and the placement.
 const char* AudioFeatureName(AudioFeatureType type);
+// Every setting of the feature node, in words: another value is another
+// prepared set. The deltas and the options are named only when there are some,
+// so the sets made before them keep their keys.
+std::string AudioFeatureText(const AudioPreprocessingConfig& features);
 
 }  // namespace cyxwiz

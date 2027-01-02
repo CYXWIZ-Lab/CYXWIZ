@@ -1,6 +1,7 @@
 #include "graph_run_identity.h"
 
 #include "data_input_parameters.h"
+#include "loader_settings.h"
 #include "sha256_digest.h"
 #include "training_parameter_contract.h"
 
@@ -22,8 +23,28 @@ bool IsRunControl(const std::string& key) {
         "epochs", "batch_size", training_contract::kGradientAccumulationStepsKey, "validation_freq",
         "early_stopping_patience", "log_interval", "num_workers", "prefetch_factor", "pin_memory",
         "save_best_checkpoint", "checkpoint_dir", "keep_resume_checkpoints", "resume_checkpoint_every_minutes",
-        "initialize_from_checkpoint", "initialize_from_weights_file"};
+        "initialize_from_checkpoint", "initialize_from_weights_file", loader_keys::kValidationBatchSize,
+        loader_keys::kStopAfterSteps, loader_keys::kStopAfterMinutes};
     return kKeys.count(key) > 0 || key.rfind("generation_preview", 0) == 0;
+}
+
+// A Data Loader setting that says which rows make a batch, at the value its
+// absence means, or one no other setting asks for (a share without Rows to
+// use: share): a graph saved before the setting existed is the same graph.
+bool IsIdleLoaderSetting(const gui::MLNode& node, const std::string& key) {
+    static const std::set<std::string> kKeys = {
+        loader_keys::kRowsToUse,    loader_keys::kRowsShare,   loader_keys::kSimilarLengths,
+        loader_keys::kWeightColumn, loader_keys::kRowsPerClass, loader_keys::kViewsPerRow,
+        loader_keys::kBatchBy,      loader_keys::kBatchLength, loader_keys::kBatchesPerEpoch};
+    if (kKeys.count(key) == 0) return false;
+    std::string error;
+    const LoaderSettings settings = ReadLoaderSettings(node.parameters, error);
+    if (!error.empty()) return false;
+    if (key == loader_keys::kRowsShare && settings.rows != LoaderSettings::Rows::Share) return true;
+    if (key == loader_keys::kBatchLength && settings.batch_by != LoaderSettings::CountBy::Length) return true;
+    auto without = node.parameters;
+    without.erase(key);
+    return ReadLoaderSettings(without, error) == settings;
 }
 
 // What a node records about the data it has loaded in this session (the
@@ -58,7 +79,8 @@ bool IsAbsentDefault(const std::string& key, const std::string& value) {
         {"selected_columns", {"", "[]"}}, {"force_disk_backed", {"false"}}, {"folder_path", {""}},
         {"archive_member", {""}},       {"json_path", {""}},          {"label_column", {""}},
         {"source_type", {"file"}},      {"skip_rows", {"0"}},         {"max_rows", {"0"}},
-        {"decimal_point", {"."}}};
+        {"decimal_point", {"."}},       {"column_types", {""}},       {"column_reading", {""}},
+        {"group_column", {""}}};
     const auto it = kDefaults.find(key);
     return it != kDefaults.end() && it->second.count(value) > 0;
 }
@@ -114,6 +136,7 @@ bool CountsInFingerprint(const gui::MLNode& node, const std::string& key, const 
                  ((key == "audio_clip_mode" && value == "head") || (key == "audio_group_col" && value.empty())));
     }
     if (IsBoundaryContract(node, key)) return false;
+    if (node.type == gui::NodeType::DataLoader) return !IsIdleLoaderSetting(node, key);
     if (node.type != gui::NodeType::DataInput) return true;
     // The name the loaded data has in this session's registry: Apply names
     // it after the file (GenerateDatasetName), whatever the graph said.

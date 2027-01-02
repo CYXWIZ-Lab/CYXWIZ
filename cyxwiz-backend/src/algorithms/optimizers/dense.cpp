@@ -250,7 +250,7 @@ void DenseOptimizer::Step(std::map<std::string, Tensor>& parameters,
         const auto g = gradients.find(key);
         if (g == gradients.end()) continue;
         try {
-            Update(p, g->second, history_[key]);
+            Update(p, g->second, history_[key], no_decay_parameters_.count(key) == 0);
         } catch (const af::exception& e) {
             optimizer_detail::ThrowOptimizerDeviceError(name, e);
         }
@@ -259,7 +259,7 @@ void DenseOptimizer::Step(std::map<std::string, Tensor>& parameters,
     ++step_count_;
 }
 
-void DenseOptimizer::Update(Tensor& parameter, const Tensor& gradient, History& state) const {
+void DenseOptimizer::Update(Tensor& parameter, const Tensor& gradient, History& state, bool decays) const {
     const auto& shape = parameter.Shape();
     const bool pair = TwoBuffers(type_, shape.size());
     const bool factored = type_ == Type::Adafactor && pair;
@@ -281,7 +281,7 @@ void DenseOptimizer::Update(Tensor& parameter, const Tensor& gradient, History& 
         b = state.updates ? state.second.GetSemanticArray() : af::constant(start, dims2, f32);
     }
     const float lr = static_cast<float>(learning_rate_);
-    const float wd = type_ == Type::Rprop ? 0 : opt("weight_decay");
+    const float wd = type_ == Type::Rprop || !decays ? 0 : opt("weight_decay");
     af::array next;
     switch (type_) {
         case Type::Lion: {

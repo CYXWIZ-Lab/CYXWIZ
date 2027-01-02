@@ -11,6 +11,7 @@
 
 #include "../arrayfire_eval.h"
 #include "../arrayfire_launch_limits.h"
+#include "../shape_text.h"
 
 #include <arrayfire.h>
 
@@ -33,12 +34,6 @@ constexpr const char* kMonotonicAlignment = "Monotonic Alignment";
 
 [[noreturn]] void ThrowDeviceError(const char* module, const char* what, const af::exception& e) {
     throw std::runtime_error(std::string(module) + ": " + what + " failed on the ArrayFire device: " + e.what());
-}
-
-std::string ShapeText(const std::vector<size_t>& shape) {
-    std::string text = "[";
-    for (size_t i = 0; i < shape.size(); ++i) text += (i ? ", " : "") + std::to_string(shape[i]);
-    return text + "]";
 }
 
 // An input given this forward: a tensor with a shape and elements. Tensor()

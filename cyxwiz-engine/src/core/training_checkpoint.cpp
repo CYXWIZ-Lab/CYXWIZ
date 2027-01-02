@@ -10,6 +10,7 @@
 #include "executable_model.h"
 #include "sha256_digest.h"
 #include "tensor_file.h"
+#include "validated_epochs.h"
 
 #include <cyxwiz/cyxwiz.h>
 #include <cyxwiz/optimizer.h>
@@ -82,10 +83,10 @@ int BestEpochSoFar(const TrainingResumeRuntime& runtime) {
     std::optional<float> best;
     if (judges) best = runtime.best_val_measure;
     else if (runtime.best_val_loss_set) best = runtime.best_val_loss;
-    // One value an epoch: the first is epoch 1's.
-    if (!best || runtime.completed_epoch < 1 || values.size() != static_cast<size_t>(runtime.completed_epoch)) return 0;
+    if (!best || runtime.completed_epoch < 1) return 0;
     const auto at = std::find(values.begin(), values.end(), *best);
-    return at == values.end() ? 0 : static_cast<int>(at - values.begin()) + 1;
+    if (at == values.end()) return 0;
+    return ValidatedEpochOf(runtime.validated_epochs, values.size(), static_cast<size_t>(at - values.begin()));
 }
 
 namespace {
@@ -158,6 +159,9 @@ json PlanToJson(const TrainingRunPlan& p) {
                {"hyperparameters", p.optimizer_hyperparameters}}},
              {"loss", {{"type", p.loss}, {"parameters", p.loss_parameters}}},
              {"schedule_over_epochs", p.schedule_over_epochs}};
+    if (p.stop_after_steps > 0) out["stop_after_steps"] = p.stop_after_steps;
+    if (p.stop_after_minutes > 0) out["stop_after_minutes"] = p.stop_after_minutes;
+    if (p.validation_batch_size > 0) out["validation_batch_size"] = p.validation_batch_size;
     if (!p.losses.empty()) out["losses"] = PlanLossesToJson(p.losses);
     return out;
 }
@@ -190,6 +194,9 @@ TrainingRunPlan PlanFromJson(const json& j) {
     p.loss = j.at("loss").at("type").get<std::string>();
     p.loss_parameters = j.at("loss").at("parameters").get<std::map<std::string, std::string>>();
     p.schedule_over_epochs = j.at("schedule_over_epochs").get<std::string>();
+    if (j.contains("stop_after_steps")) p.stop_after_steps = CheckpointInt(j, "stop_after_steps");
+    if (j.contains("stop_after_minutes")) p.stop_after_minutes = CheckpointInt(j, "stop_after_minutes");
+    if (j.contains("validation_batch_size")) p.validation_batch_size = CheckpointInt(j, "validation_batch_size");
     if (j.contains("losses")) {
         for (const auto& loss : j.at("losses")) {
             TrainingRunPlan::Loss l;
@@ -272,7 +279,8 @@ std::string DataFilesDifference(const std::string& saved_text, const std::string
                 if (file.value("folder_fingerprint", std::string()) != was.at("folder_fingerprint").get<std::string>())
                     return "the files of the data '" + name + "' (" + path +
                            ") are not those the checkpoint's run read: some were added, removed or rewritten";
-                continue;
+                // A table that names them is a file of its own; a folder has no size.
+                if (file.value("bytes", std::uint64_t{0}) == 0 || was.value("bytes", std::uint64_t{0}) == 0) continue;
             }
             const auto bytes = file.at("bytes").get<std::uint64_t>();
             const auto was_bytes = was.at("bytes").get<std::uint64_t>();
@@ -319,7 +327,8 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
             {{"completed_epoch", r.completed_epoch},
              {"next_batch", r.in_epoch ? r.in_epoch->next_batch : 0},
              {"optimizer_step", r.optimizer_step_count},
-             {"scheduler_step", r.scheduler_step_count}}},
+             {"scheduler_step", r.scheduler_step_count},
+             {"training_seconds", r.training_seconds}}},
            {"rng",
             {{"scheme", kRandomScheme},
              {"model_seed", r.model_seed},
@@ -343,6 +352,7 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
              {"accuracy", r.accuracy_history},
              {"mae", r.mae_history},
              {"rmse", r.rmse_history},
+             {"validated_epochs", r.validated_epochs},
              {"val_loss", r.val_loss_history},
              {"val_accuracy", r.val_accuracy_history},
              {"val_mae", r.val_mae_history},
@@ -358,7 +368,9 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
         j["early_stopping"]["best_val_" + r.measure] = r.best_val_measure ? json(*r.best_val_measure) : json(nullptr);
         j["histories"][r.measure] = MeasuresToJson(r.measure_history);
         j["histories"]["val_" + r.measure] = MeasuresToJson(r.val_measure_history);
+        if (r.best_measure_table) j["early_stopping"]["best_table"] = MeasureTableToJson(*r.best_measure_table);
     }
+    for (const auto& [key, history] : r.learned_histories) j["histories"]["learned"][key] = MeasuresToJson(history);
     // Each loss's histories, only with several (a one-loss file as before).
     if (!r.loss_histories.empty()) {
         json losses = json::array();
@@ -423,6 +435,7 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     const int next_batch = CheckpointInt(position, "next_batch");
     r.optimizer_step_count = CheckpointInt(position, "optimizer_step");
     r.scheduler_step_count = CheckpointInt(position, "scheduler_step");
+    r.training_seconds = position.value("training_seconds", 0.0);
     const auto& rng = j.at("rng");
     r.model_seed = CheckpointInt(rng, "model_seed", -1);
     r.dataloader_seed = CheckpointInt(rng, "dataloader_seed", -1);
@@ -450,6 +463,8 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     if (const std::string best = "best_val_" + r.measure;
         !r.measure.empty() && early.contains(best) && !early.at(best).is_null())
         r.best_val_measure = early.at(best).get<float>();
+    if (r.best_val_measure && early.contains("best_table"))
+        r.best_measure_table = std::make_shared<const RunMeasureTable>(MeasureTableFromJson(early.at("best_table")));
     r.epochs_without_improvement = CheckpointInt(early, "epochs_without_improvement");
     const auto& h = j.at("histories");
     r.loss_history = h.at("loss").get<std::vector<float>>();
@@ -478,6 +493,12 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
         if (h.contains("val_" + r.measure))
             r.val_measure_history = CheckpointMeasures(h.at("val_" + r.measure), r.measure);
     }
+    const size_t validations = std::max(r.val_loss_history.size(), r.val_measure_history.size());
+    if (h.contains("validated_epochs")) r.validated_epochs = h.at("validated_epochs").get<std::vector<int>>();
+    if (r.validated_epochs.size() < validations)
+        r.validated_epochs = GuessValidatedEpochs(validations, r.plan.validation_freq, r.completed_epoch);
+    if (h.contains("learned"))
+        for (const auto& [key, history] : h.at("learned").items()) r.learned_histories[key] = MeasuresFromJson(history);
     if (!j.at("in_epoch").is_null()) {
         const auto& e = j.at("in_epoch");
         TrainingEpochProgress p;
@@ -567,6 +588,7 @@ const char* TargetFormName(TargetForm form) {
         case TargetForm::ClassIndex: return "class_index";
         case TargetForm::OneHot: return "one_hot";
         case TargetForm::Float: return "float";
+        case TargetForm::None: return "none";
     }
     return "class_index";
 }
@@ -575,6 +597,7 @@ TargetForm TargetFormFrom(const std::string& name) {
     if (name == "class_index") return TargetForm::ClassIndex;
     if (name == "one_hot") return TargetForm::OneHot;
     if (name == "float") return TargetForm::Float;
+    if (name == "none") return TargetForm::None;
     throw std::runtime_error("unknown target form '" + name + "'");
 }
 
@@ -864,16 +887,18 @@ CheckpointMetadata RecordOf(const CheckpointManifestV2& manifest, const Training
                             const std::string& decision_json) {
     CheckpointMetadata m;
     const auto& r = state.runtime;
-    const auto last = [](const std::vector<float>& history) { return history.empty() ? 0.0f : history.back(); };
+    const auto last = [](const std::vector<float>& history, float none = 0.0f) {
+        return history.empty() ? none : history.back();
+    };
     m.version = "2";
     m.epoch = manifest.completed_epoch;
     m.global_step = manifest.optimizer_step;
     m.train_loss = last(r.loss_history);
-    m.train_accuracy = last(r.accuracy_history);
+    m.train_accuracy = last(r.accuracy_history, kNoAccuracy);
     m.train_mae = last(r.mae_history);
     m.train_rmse = last(r.rmse_history);
     m.val_loss = last(r.val_loss_history);
-    m.val_accuracy = last(r.val_accuracy_history);
+    m.val_accuracy = last(r.val_accuracy_history, kNoAccuracy);
     m.val_mae = last(r.val_mae_history);
     m.val_rmse = last(r.val_rmse_history);
     m.measure = r.measure;
@@ -1494,6 +1519,24 @@ ResumePlanCheck CheckResumePlan(const RunIdentity& saved_identity, const Trainin
             out.notes.push_back("this run trains " + std::to_string(plan.epochs) + " epochs; the checkpoint's run planned " +
                                 std::to_string(was.epochs));
     }
+    // The Data Loader's Stop after: the run may go on past the old limit, but
+    // a schedule laid over so many steps ends with them.
+    const auto limit = [](int value) { return value > 0 ? std::to_string(value) : std::string("off"); };
+    if (plan.stop_after_steps != was.stop_after_steps) {
+        const std::string change = "Stop after steps is " + limit(plan.stop_after_steps) +
+                                   "; the checkpoint's run trained with " + limit(was.stop_after_steps);
+        if (!plan.schedule_over_epochs.empty())
+            refuse(change + ", and the learning rate schedule (" + plan.schedule_over_epochs +
+                   ") is laid over the run's steps");
+        else
+            out.notes.push_back(change);
+    }
+    if (plan.stop_after_minutes != was.stop_after_minutes)
+        out.notes.push_back("Stop after minutes is " + limit(plan.stop_after_minutes) +
+                            "; the checkpoint's run trained with " + limit(was.stop_after_minutes));
+    if (plan.validation_batch_size != was.validation_batch_size)
+        out.notes.push_back("the validation batch size changed: a loss that compares the rows of a batch scores its "
+                            "validation otherwise than before");
     // The graph last (TOFIX251 251.15 Q11): its fingerprint holds every
     // node's settings, so a changed loss or optimizer setting is named above
     // before "a different graph" (refuse keeps the first reason).
@@ -1683,6 +1726,8 @@ std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std
             summary.val_loss = record.val_loss_history.back();
             summary.val_loss_known = std::isfinite(summary.val_loss);
         }
+        summary.optimizer_step_count = record.optimizer_step_count;
+        summary.training_seconds = record.training_seconds;
         summary.measure = record.measure;
         summary.best_val_measure = record.best_val_measure;
         if (!record.val_measure_history.empty() && std::isfinite(record.val_measure_history.back()))

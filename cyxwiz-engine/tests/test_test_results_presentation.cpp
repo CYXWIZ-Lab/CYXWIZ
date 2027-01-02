@@ -103,6 +103,12 @@ void CheckOverview() {
     const View v = BuildView(SentimentRun(true), nullptr);
     Check(v.headline == "Accuracy 61.04%" && v.headline_tone == Tone::Warning, "headline: " + v.headline);
     Check(v.subtitle == "5,311 test samples, 1.50 s", "subtitle: " + v.subtitle);
+    TestingMetrics known = SentimentRun(true);
+    known.tested_model = "the best validation checkpoint, epoch 26";
+    known.tested_dataset = "reviews";
+    const std::string whose = BuildView(known, nullptr).subtitle;
+    Check(whose == "The best validation checkpoint, epoch 26, on 5,311 test samples of reviews, 1.50 s",
+          "whose weights, on which data: " + whose);
     Check(v.chips.size() == 4 && v.chips[0].text == "loss 1.0698" && v.chips[3].text == "3,552 samples/s", "chips");
     Check(v.tiles.size() == 4 && v.tiles[2].value == "0.3584", "tiles");
     Check(v.facts[0].first == "Best class" && v.facts[0].second == "Normal, F1 0.8993 (1,532 of 1,636 found)",
@@ -835,7 +841,7 @@ void CheckComparison() {
     before.partial = true;
     const View v = BuildView(SentimentRun(true), &before);
     Check(v.comparison.size() == 8 && v.comparison[1].metric == "Accuracy" && v.comparison[1].previous == "55.00%" &&
-              v.comparison[1].latest == "61.04%" && v.comparison[1].change == "+6.04%" &&
+              v.comparison[1].latest == "61.04%" && v.comparison[1].change == "+6.04 points" &&
               v.comparison[1].change_tone == Tone::Ok,
           "accuracy compared");
     Check(v.comparison_note == "The previous run was a quick test (first batches only).", "quick-test note");

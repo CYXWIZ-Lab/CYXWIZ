@@ -199,6 +199,28 @@ void CheckPrecisionPaths() {
 // then Step, and the fused StepTogether (where a provider runs it)
 enum class Way { HostClip, DeviceClip, Fused };
 
+// A layer whose squares are summed in pieces of 2,097,152: a number on each side
+// of every cut counts once. 1 + 4 + 4 + 16 + 144 = 13 squared.
+void CheckLargeLayer() {
+    constexpr size_t piece = size_t{1} << 21;
+    std::vector<float> values(2 * piece + 5, 0.0f);
+    values.front() = 1.0f;
+    values[piece - 1] = 2.0f;
+    values[piece] = -2.0f;
+    values[2 * piece] = 4.0f;
+    values.back() = 12.0f;
+    for (const bool on_device : {false, true}) {
+        Params g{{"w", Tensor({values.size()}, values.data())}};
+        const float norm = on_device ? Values(cyxwiz::ClipGradientsByGlobalNormOnDevice(g, 1.3f)).at(0)
+                                     : cyxwiz::ClipGradientsByGlobalNorm(g, 1.3f);
+        Check(std::abs(norm - 13.0f) < 1e-5f, "the norm of a layer summed in pieces: " + std::to_string(norm));
+        const auto clipped = Values(g.at("w"));
+        Check(clipped.size() == values.size() && std::abs(clipped[piece] + 0.2f) < 1e-6f &&
+                  std::abs(clipped.back() - 1.2f) < 1e-6f,
+              "its numbers are scaled by the limit over the norm");
+    }
+}
+
 void CheckAdam(const json& cases, bool fused_available) {
     for (const auto& c : cases) {
         const std::string name = c.at("name").get<std::string>();
@@ -297,6 +319,7 @@ int main(int, char** argv) {
         }
     }
     CheckPrecisionPaths();
+    CheckLargeLayer();
     CheckClips(fixture.at("clip"));
     CheckAdam(fixture.at("adam"), fused);
     if (failures == 0)

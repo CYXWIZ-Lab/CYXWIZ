@@ -14,6 +14,7 @@
 
 #include "node_config_dialog.h"
 #include "node_editor.h"
+#include "data_input_columns_page.h"
 #include "data_studio/image_gallery_view.h"
 #include "data_studio/profile_view.h"
 #include "node_editor.h"
@@ -30,6 +31,7 @@
 #include "../core/project_data_path.h"
 #include "../core/project_manager.h"
 #include "../core/engine_config.h"
+#include "../core/graph_label_column.h"
 #include <spdlog/spdlog.h>
 #include <cmath>
 #include <cctype>
@@ -37,8 +39,8 @@
 #include <sstream>
 #include <algorithm>
 #include <filesystem>
-#include <unordered_set>
 #include <limits>
+#include <utility>
 #include <chrono>
 #include <arrow/api.h>
 #include <arrow/table.h>
@@ -51,7 +53,8 @@ namespace gui {
 // ==================== DataInputDialog ====================
 
 DataInputDialog::DataInputDialog(MLNode* node)
-    : NodeConfigDialog("Data Input", node)
+    : NodeConfigDialog("Data Input", node),
+      columns_page_(std::make_unique<DataInputColumnsPage>(node ? node->parameters : std::map<std::string, std::string>{}))
 {
     if (node_) {
         // A CyxCloud source (TOFIX164): the node's cloud_* parameters.
@@ -227,14 +230,7 @@ DataInputDialog::DataInputDialog(MLNode* node)
                 node_->parameters["file_category"],
                 file_category_);
         }
-        // Paired speech: its settings as saved (the audio loader reads it).
-        // Train loads a reopened project through this dialog unseen, so the
-        // same read restores what Apply then loads.
-        paired_speech_ = cyxwiz::audio_input_view::IsPairedSpeech(node_->parameters);
-        if (paired_speech_) {
-            paired_ = cyxwiz::audio_input_view::ReadPairedSpeechSettings(node_->parameters);
-            file_category_ = FileCategory::Audio;
-        }
+        ReadOldRecordings();
         // A Text file (TOFIX248): its cut settings; it is always text.
         if (IsTextFileSource()) {
             cyxwiz::PlainTextOptions text_options;
@@ -258,11 +254,6 @@ DataInputDialog::DataInputDialog(MLNode* node)
         if (IsHdf5Source()) {
             SyncHdf5InspectorSource();
             hdf5_inspector_.RestoreSettings(node_->parameters);
-        }
-        RestoreColumnChoices();
-        if (const auto event = node_->parameters.find("event_column"); event != node_->parameters.end()) {
-            std::strncpy(event_column_, event->second.c_str(), sizeof(event_column_) - 1);
-            event_column_[sizeof(event_column_) - 1] = '\0';
         }
         if (const auto time = node_->parameters.find("time_column"); time != node_->parameters.end()) {
             std::strncpy(time_column_, time->second.c_str(), sizeof(time_column_) - 1);
@@ -297,6 +288,9 @@ DataInputDialog::DataInputDialog(MLNode* node)
                     sizeof(text_label_column_) - 1);
             text_label_column_[sizeof(text_label_column_) - 1] = '\0';
         }
+        if (file_category_ == FileCategory::Text && !IsTextFileSource())
+            if (const std::string label = cyxwiz::DataInputLabelColumn(*node_); !label.empty())
+                std::snprintf(text_label_column_, sizeof(text_label_column_), "%s", label.c_str());
 
         // Restore the audio layout strategy from node params (ClassSubdirs,
         // FlatWithCSV + label CSV + column overrides, or NoLabels).
@@ -394,50 +388,6 @@ DataInputDialog::DataInputDialog(MLNode* node)
     }
 }
 
-void DataInputDialog::RestoreColumnChoices() {
-    if (!node_) return;
-    if (node_->parameters.count("selected_columns") &&
-        !available_columns_.empty()) {
-        try {
-            const auto persisted = nlohmann::json::parse(
-                node_->parameters["selected_columns"]);
-            if (persisted.is_array() && !persisted.empty()) {
-                std::unordered_set<std::string> included;
-                for (const auto& value : persisted) {
-                    if (value.is_string()) {
-                        included.insert(value.get<std::string>());
-                    }
-                }
-                selected_columns_.assign(available_columns_.size(), false);
-                for (std::size_t i = 0; i < available_columns_.size(); ++i) {
-                    selected_columns_[i] =
-                        included.count(available_columns_[i]) > 0;
-                }
-                select_all_columns_ = std::all_of(
-                    selected_columns_.begin(), selected_columns_.end(),
-                    [](bool selected) { return selected; });
-            }
-        } catch (const std::exception& e) {
-            spdlog::warn(
-                "DataInputDialog: ignored invalid selected_columns: {}",
-                e.what());
-        }
-    }
-    if (node_->parameters.count("label_column") &&
-        !node_->parameters["label_column"].empty()) {
-        const std::string& label_column = node_->parameters["label_column"];
-        for (int i = 0; i < static_cast<int>(available_columns_.size()); ++i) {
-            if (available_columns_[i] == label_column) {
-                label_column_idx_ = i;
-                if (i < static_cast<int>(selected_columns_.size())) {
-                    selected_columns_[static_cast<std::size_t>(i)] = true;
-                }
-                break;
-            }
-        }
-    }
-}
-
 void DataInputDialog::Reset() {
     hdf5_loaded_source_.Cancel();
     hdf5_apply_.Cancel();
@@ -445,6 +395,9 @@ void DataInputDialog::Reset() {
     hdf5_source_path_.clear();
     if (!node_) return;
     node_->parameters = original_params_;
+    columns_page_->Restore(node_->parameters);
+    ReadOldRecordings();
+    roles_changed_ = false;
     RestoreOriginalHdf5Source();
     if (IsHdf5Source()) BeginHdf5LoadedSourceVerification();
     ResetPreviewPaging();
@@ -461,6 +414,7 @@ void DataInputDialog::RenderContent() {
     // it to the dialog/node state. Cheap when no load is in flight.
     PollAsyncLoadResult();
     PollPreviewPageResult();
+    FollowColumns();
     PollHubSource();
     CheckCloudAccount();
 
@@ -477,16 +431,17 @@ void DataInputDialog::RenderContent() {
             RenderFileSource();
             ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem("Columns", nullptr, std::exchange(show_columns_, false) ? ImGuiTabItemFlags_SetSelected : 0)) {
+            RenderOldRecordings();
+            columns_page_->Render();
+            ImGui::EndTabItem();
+        }
         if (ImGui::BeginTabItem("Preview")) {
             RenderPreviewPanel();
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Profile")) {
             RenderDataProfilingTab();
-            ImGui::EndTabItem();
-        }
-        if (data_input::HasRowsAndColumns(file_category_) && ImGui::BeginTabItem("Rows and columns")) {
-            RenderRowsAndColumnsTab();
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Memory")) {

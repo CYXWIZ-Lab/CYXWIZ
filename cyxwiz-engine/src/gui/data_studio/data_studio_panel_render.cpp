@@ -4,8 +4,8 @@
 
 #include "data_studio_panel.h"
 
-#include "../../core/dataset_catalog.h"
-
+#include "image_gallery_view.h"
+#include "sound_gallery_view.h"
 #include "../node_editor.h"
 #include "../editor_fonts.h"
 #include "../icons.h"
@@ -54,8 +54,14 @@ void SameLineOrWrap(float width, float right_edge) {
 void DataStudioPanel::Render() {
     if (query_editor_) query_editor_->RenderWindows();
     if (text_) text_->RenderWindows();  // the word map (Explore > Text > Embeddings)
-    if (!visible_) return;
+    samples_shown_ = prepare_shown_ = results_shown_ = false;
+    if (visible_) RenderWindow();
+    if (!samples_shown_) samples_->Leave();
+    if (!prepare_shown_) prepare_->Leave();
+    if (!results_shown_ && results_) results_->Leave();
+}
 
+void DataStudioPanel::RenderWindow() {
     ImGui::SetNextWindowSize(ImVec2(1200, 800), ImGuiCond_FirstUseEver);
     ::gui::NextWindowMayLeave("Data Studio");
     const bool expanded = ImGui::Begin("Data Studio", &visible_);
@@ -337,7 +343,10 @@ void DataStudioPanel::RenderJobBody() {
     switch (job_) {
         case studio::Job::BringIn: RenderBringIn(); break;
         case studio::Job::Explore: RenderExplore(); break;
-        case studio::Job::Prepare: if (prepare_) prepare_->Render(); break;
+        case studio::Job::Prepare:
+            prepare_shown_ = true;
+            prepare_->Render();
+            break;
         case studio::Job::Validate: if (validate_) validate_->Render(); break;
         case studio::Job::Ready:
             if (readiness_) {
@@ -346,7 +355,10 @@ void DataStudioPanel::RenderJobBody() {
             }
             break;
         case studio::Job::Publish: if (publish_) publish_->Render(); break;
-        case studio::Job::Results: if (results_) results_->Render(); break;
+        case studio::Job::Results:
+            results_shown_ = true;
+            if (results_) results_->Render();
+            break;
     }
 }
 
@@ -458,21 +470,18 @@ void DataStudioPanel::RenderBringIn() {
 
 void DataStudioPanel::RenderExplore() {
     static const std::pair<const char*, ExploreTab> kTabs[] = {
-        {"Query", ExploreTab::Query}, {"Profile", ExploreTab::Profile}, {"Images", ExploreTab::Images}, {"Missing", ExploreTab::Missing},
+        {"Query", ExploreTab::Query}, {"Profile", ExploreTab::Profile}, {"Samples", ExploreTab::Samples}, {"Missing", ExploreTab::Missing},
         {"Outliers", ExploreTab::Outliers}, {"Correlation", ExploreTab::Correlation}, {"Distribution", ExploreTab::Distribution},
         {"Tests", ExploreTab::Tests}, {"Regression", ExploreTab::Regression}, {"Time to event", ExploreTab::TimeToEvent},
         {"Groups", ExploreTab::Groups}, {"Projection", ExploreTab::Projection}, {"Series", ExploreTab::Series}, {"Forecast", ExploreTab::Forecast}, {"Signal", ExploreTab::Signal},
         {"Text", ExploreTab::Text},
         {"Visualize", ExploreTab::Visualize}, {"Plugins", ExploreTab::Plugins}};
-    const auto picked = DatasetCatalog::Instance().Resolve(active_dataset_);
-    const bool images = picked && picked->modality == DatasetModality::Image &&
-                        picked->storage != DatasetStorageKind::InMemoryArrow &&
-                        picked->storage != DatasetStorageKind::DiskBackedParquet;
-    if (explore_tab_ == ExploreTab::Images && !images) explore_tab_ = ExploreTab::Profile;
+    const bool samples = samples_->CanShow(active_dataset_);
+    if (explore_tab_ == ExploreTab::Samples && !samples) explore_tab_ = ExploreTab::Profile;
     const float right_edge = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
     bool first = true;
     for (const auto& [label, tab] : kTabs) {
-        if (tab == ExploreTab::Images && !images) continue;
+        if (tab == ExploreTab::Samples && !samples) continue;
         // Wraps in a narrow dock.
         if (!first) SameLineOrWrap(ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 4.0f, right_edge);
         first = false;
@@ -513,11 +522,13 @@ void DataStudioPanel::RenderExplore() {
                 profile_->Render();
             }
             break;
-        case ExploreTab::Images:
-            if (gallery_) {
-                if (node_editor_) gallery_->SetLiveCompile(node_editor_->GetLiveCompile());
-                gallery_->Render();
+        case ExploreTab::Samples:
+            if (node_editor_) {
+                images_->SetLiveCompile(node_editor_->GetLiveCompile());
+                recordings_->SetLiveCompile(node_editor_->GetLiveCompile());
             }
+            samples_shown_ = true;
+            samples_->Render();
             break;
         case ExploreTab::Missing: if (missing_) missing_->Render(MakeExploreContext()); break;
         case ExploreTab::Outliers: if (outliers_) outliers_->Render(MakeExploreContext()); break;

@@ -6,6 +6,7 @@
 #include "graph_training_prep.h"
 
 #include "arrow_dataset.h"
+#include "column_role_exclusions.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "label_column_resolver.h"
 #include "parquet_backed_dataset.h"
@@ -173,6 +174,9 @@ void ReconcileRuntimeDatasetTarget(
     cyxwiz::TrainingConfiguration& config,
     const std::string& resolved_label,
     const std::string& dataset_name) {
+    // A label no loss reads is no input either, by the name a step gave it.
+    if (config.target.origin == TargetOrigin::Input && !resolved_label.empty())
+        KeepOutColumn(resolved_label, config.excluded_feature_columns);
     // An empty label is a run that reads no label column (no loss needs the
     // one the graph named): the target then names no column either.
     if (config.target.origin != cyxwiz::TargetOrigin::DatasetColumn ||
@@ -206,7 +210,8 @@ void ReconcileRuntimeTabularFeatureWidth(
     const std::string& dataset_name,
     const std::string& label_column,
     cyxwiz::TrainingConfiguration& config) {
-    if (config.sequence_batch.enabled || config.is_time_series) return;
+    // Pins with names have a width each.
+    if (config.sequence_batch.enabled || config.is_time_series || config.HasFields()) return;
 
     if (auto sparse_ds = GraphSparseDataset(dataset_name)) {
         const size_t feature_count = static_cast<size_t>(
@@ -224,7 +229,9 @@ void ReconcileRuntimeTabularFeatureWidth(
 
     // No label, or one the table lacks: nothing to reconcile (no label is guessed).
     const std::shared_ptr<arrow::Schema> schema = TabularDatasetSchema(dataset_name);
-    if (!schema || label_column.empty() || schema->GetFieldIndex(label_column) < 0) return;
+    if (!schema || (config.target.origin != TargetOrigin::Input &&
+                    (label_column.empty() || schema->GetFieldIndex(label_column) < 0)))
+        return;
 
     const size_t feature_count = TabularModelInputNames(dataset_name, label_column, config).size();
     if (feature_count == 0 || config.input_size == feature_count) return;
@@ -245,6 +252,7 @@ std::shared_ptr<arrow::Schema> TabularDatasetSchema(const std::string& dataset_n
 
 std::vector<std::string> TabularModelInputNames(const std::string& dataset_name, const std::string& label_column,
                                                 const TrainingConfiguration& config) {
+    if (config.HasFields()) return {};  // each pin reads columns of its own
     const std::shared_ptr<arrow::Schema> schema = TabularDatasetSchema(dataset_name);
     if (!schema) return {};
     return TrainingFeatureColumnNames(config, schema, label_column);
@@ -299,7 +307,10 @@ std::vector<std::shared_ptr<arrow::Field>> RoleFeatureFields(
     const TrainingConfiguration& config) {
     std::vector<int> targets;
     if (!label_name.empty()) {
-        for (const auto& name : TrainingTargetColumns(config, label_name)) {
+        std::vector<std::string> names = TrainingTargetColumns(config, label_name);
+        // A loss on the rows themselves reads no label, and the label is no input.
+        if (names.empty()) names.push_back(label_name);
+        for (const auto& name : names) {
             const int index = schema->GetFieldIndex(name);
             if (index >= 0) targets.push_back(index);
         }
@@ -561,11 +572,13 @@ bool ValidateSuppliedRoleLeakage(
     return true;
 }
 
+// `label_read`: a loss reads the label, so both tables hold it in one type.
 bool ValidateSuppliedRoleSchema(
     const TrainingConfiguration& config,
     const cyxwiz::ResolvedDatasetRole& train_role,
     const cyxwiz::ResolvedDatasetRole& role,
     const char* role_name,
+    bool label_read,
     LaunchBlock& launch_result) {
     if (!role.IsSupplied()) return true;
 
@@ -617,7 +630,7 @@ bool ValidateSuppliedRoleSchema(
     const std::string train_label_name = train_label ? train_label->name() : std::string();
     const std::string role_label_name = role_label ? role_label->name() : std::string();
 
-    if (train_label && role_label && !train_label->type()->Equals(role_label->type())) {
+    if (label_read && train_label && role_label && !train_label->type()->Equals(role_label->type())) {
         SetBlockedStatus(
             launch_result,
             std::string(role_name) + " dataset label mismatch",
@@ -699,6 +712,11 @@ bool ValidateSequenceLaunchColumns(
     const std::string& dataset_name,
     const cyxwiz::TrainingConfiguration& config, std::string& error_message);
 
+void NameSuppliedRoleLabels(const std::vector<MLNode>& nodes, cyxwiz::ResolvedDatasetRoles& roles) {
+    for (auto* role : {&roles.dev, &roles.test})
+        if (role->IsSupplied()) role->label_column = FindGraphLabelColumn(nodes, role->dataset_name, role->source_node_id);
+}
+
 void ResolveSuppliedRoleInputs(cyxwiz::ResolvedDatasetRoles& roles) {
     std::vector<int8_t> parts;
     if (auto arrow_ds = GraphArrowDataset(roles.train.dataset_name)) {
@@ -729,6 +747,11 @@ bool ValidateSuppliedRolePreflight(
     auto& pairs = roles.pair_audit;
     pairs = {};
     ResolveSuppliedRoleInputs(roles);
+    // A model that learns its own input asks no table for a label.
+    const bool label_read = config.target.origin != TargetOrigin::Input;
+    for (auto* role : {&roles.dev, &roles.test})
+        if (!label_read && role->IsSupplied() && !ResolveRoleLabelField(FindGraphDatasetSchema(role->dataset_name), role->label_column))
+            role->label_column.clear();
     auto& manifest = roles.manifest;
     if (config.sequence_batch.enabled) {
         // Sequence inputs own token/tag/POS contracts, not numeric feature/label
@@ -773,7 +796,7 @@ bool ValidateSuppliedRolePreflight(
     if (test_joined) pairs.test.kind = PairCheck::Joined;
     if (!dev_joined) {
         if (!ValidateSuppliedRoleSchema(
-                config, roles.train, roles.dev, "Dev", launch_result)) {
+                config, roles.train, roles.dev, "Dev", label_read, launch_result)) {
             manifest.dev_compatibility =
                 cyxwiz::PartitionCompatibility::Incompatible;
             manifest.dev_status_reason = launch_result.error_message;
@@ -783,7 +806,7 @@ bool ValidateSuppliedRolePreflight(
     }
     if (!test_joined) {
         if (!ValidateSuppliedRoleSchema(
-                config, roles.train, roles.test, "Test", launch_result)) {
+                config, roles.train, roles.test, "Test", label_read, launch_result)) {
             manifest.test_compatibility =
                 cyxwiz::PartitionCompatibility::Incompatible;
             manifest.test_status_reason = launch_result.error_message;

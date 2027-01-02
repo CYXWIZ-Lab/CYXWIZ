@@ -28,7 +28,7 @@
 // routes the lengths to these layers' modules, the placement declares their
 // route, the PyTorch export packs them.
 //
-// A source with named parts (a paired speech Data Input, TOFIX251 251.13)
+// A source with named parts (a Data Loader's pins, TOFIX251 251.13)
 // gives each padded part its own lengths: the walk runs once per padded part
 // bound as an input, from that part's pin only, and each layer reads the
 // lengths of the part that reaches it. A part without padding (the speaker)
@@ -146,11 +146,10 @@ inline std::vector<std::vector<size_t>> FieldsReachingLayers(const TrainingConfi
         // A Duration Average (TOFIX251 251.20b) gives one value per character
         // again: the text's rows go on from its output pin. So do the sound's
         // from an Apply Mask's (251.21d), which gives the same samples.
-        const std::string& part = config.fields[f].name;
-        if (part == kSpeechTextField || part == kSoundPart)
+        const bool sound = config.fields[f].name == kSoundPart;
+        if (sound || &config.fields[f] == config.FieldOfType(kTextType))
             for (const CompiledGraphNode& node : config.graph_plan.nodes) {
-                const auto maker =
-                    part == kSoundPart ? gui::NodeType::ApplyMask : gui::NodeType::DurationAverage;
+                const auto maker = sound ? gui::NodeType::ApplyMask : gui::NodeType::DurationAverage;
                 if (node.type != maker || node.output_pin_ids.empty()) continue;
                 const auto after = PaddedRowsReaching(config, node.output_pin_ids.front(), attention_pin);
                 for (size_t i = 0; i < padded.size(); ++i) padded[i] = padded[i] || after[i];
@@ -178,6 +177,10 @@ inline bool MakesSequenceLengths(const TrainingConfiguration& config, size_t ind
     return config.layers[index].type == gui::NodeType::LengthRegulator && !config.layers[index].frames_part.empty();
 }
 
+inline std::optional<size_t> FieldIndex(const TrainingConfiguration& config, const CompiledFieldPin* field) {
+    if (!field) return std::nullopt;
+    return static_cast<size_t>(field - config.fields.data());
+}
 inline std::optional<size_t> FieldIndex(const TrainingConfiguration& config, const std::string& name) {
     for (size_t f = 0; f < config.fields.size(); ++f)
         if (config.fields[f].name == name) return f;
@@ -459,7 +462,7 @@ void AddMadeSequenceLengthsRoutes(const TrainingConfiguration& config, size_t mo
     const auto fields = FieldsReachingLayers(config);
     for (size_t k = 0; k < maker_layers.size(); ++k) {
         const CompiledLayer& layer = config.layers[maker_layers[k]];
-        std::optional<size_t> tokens = FieldIndex(config, kSpeechTextField);
+        std::optional<size_t> tokens = FieldIndex(config, config.FieldOfType(kTextType));
         const auto& reaching = fields[maker_layers[k]];
         if (!tokens || std::find(reaching.begin(), reaching.end(), *tokens) == reaching.end())
             tokens = reaching.empty() ? std::nullopt : std::optional<size_t>(reaching.front());
@@ -488,32 +491,33 @@ void AddMadeSequenceLengthsRoutes(const TrainingConfiguration& config, size_t mo
 }
 
 // The routes of the layers of `type`, each built as one `SlotReader`, that
-// read whole parts' lengths by slot: `parts` pairs a part's name with its
-// slot. Nothing for a graph without such a layer.
-template <class SlotReader, class ModuleAt>
+// read whole parts' lengths by slot: `parts_of` pairs the parts a layer reads
+// (null: the batch has none) with their slots. Nothing for a graph without such
+// a layer.
+using PartSlots = std::vector<std::pair<const CompiledFieldPin*, size_t>>;
+template <class SlotReader, class PartsOf, class ModuleAt>
 void AddPartLengthsRoutes(const TrainingConfiguration& config, gui::NodeType type, const char* layer_name,
-                          const std::vector<std::pair<const char*, size_t>>& parts, size_t module_count,
-                          ModuleAt module_at, std::vector<SequenceLengthsRoute>& routed) {
-    const size_t layers =
-        static_cast<size_t>(std::count_if(config.layers.begin(), config.layers.end(),
-                                          [type](const CompiledLayer& layer) { return layer.type == type; }));
-    if (layers == 0) return;
+                          PartsOf parts_of, size_t module_count, ModuleAt module_at, std::vector<SequenceLengthsRoute>& routed) {
+    std::vector<const CompiledLayer*> layers;
+    for (const CompiledLayer& layer : config.layers)
+        if (layer.type == type) layers.push_back(&layer);
+    if (layers.empty()) return;
     std::vector<size_t> modules;
     for (size_t m = 0; m < module_count; ++m)
         if (dynamic_cast<SlotReader*>(module_at(m))) modules.push_back(m);
-    if (modules.size() != layers) {
+    if (modules.size() != layers.size()) {
         spdlog::warn("ModelBuilder: {} {} layers but the model has {} modules of them; they read every step as real",
-                     layers, layer_name, modules.size());
+                     layers.size(), layer_name, modules.size());
         return;
     }
-    for (const size_t m : modules)
-        for (const auto& [part, slot] : parts)
-            if (const auto field = FieldIndex(config, part)) routed.push_back({m, *field, slot});
+    for (size_t i = 0; i < modules.size(); ++i)
+        for (const auto& [part, slot] : parts_of(*layers[i]))
+            if (const auto field = FieldIndex(config, part)) routed.push_back({modules[i], *field, slot});
 }
 
 // A Monotonic Alignment (TOFIX251 251.16a, design tofix251_s16 section 12)
 // reads the text's lengths (its Means are one per character) and the audio
-// part's (its Frames: Compile's A3 holds that they come from the audio pin).
+// part's (its Frames: Compile's A3 holds that they come from a pin of sounds).
 // Its Durations make no lengths of their own: the layers after it read the
 // text's. A Duration Average (251.20b) reads the text's in Speak, where only
 // its Predicted is given. An Apply Mask (251.21d) reads its sound's.
@@ -522,15 +526,19 @@ void AddSlotSequenceLengthsRoutes(const TrainingConfiguration& config, size_t mo
                                   std::vector<SequenceLengthsRoute>& routed) {
     AddPartLengthsRoutes<MonotonicAlignmentModule>(
         config, gui::NodeType::MonotonicAlignment, "Monotonic Alignment",
-        {{kSpeechTextField, MonotonicAlignmentModule::kTokenLengthsSlot},
-         {kSpeechAudioField, MonotonicAlignmentModule::kFrameLengthsSlot}},
+        [&config](const CompiledLayer& layer) -> PartSlots {
+            return {{config.FieldOfType(kTextType), MonotonicAlignmentModule::kTokenLengthsSlot},
+                    {config.AlignedSound(layer), MonotonicAlignmentModule::kFrameLengthsSlot}};
+        },
         module_count, module_at, routed);
-    AddPartLengthsRoutes<DurationAverageModule>(config, gui::NodeType::DurationAverage, "Duration Average",
-                                                {{kSpeechTextField, DurationAverageModule::kTokenLengthsSlot}},
-                                                module_count, module_at, routed);
-    AddPartLengthsRoutes<ApplyMaskModule>(config, gui::NodeType::ApplyMask, "Apply Mask",
-                                          {{kSoundPart, ApplyMaskModule::kSoundLengthsSlot}}, module_count, module_at,
-                                          routed);
+    AddPartLengthsRoutes<DurationAverageModule>(
+        config, gui::NodeType::DurationAverage, "Duration Average",
+        [&config](const CompiledLayer&) -> PartSlots { return {{config.FieldOfType(kTextType), DurationAverageModule::kTokenLengthsSlot}}; },
+        module_count, module_at, routed);
+    AddPartLengthsRoutes<ApplyMaskModule>(
+        config, gui::NodeType::ApplyMask, "Apply Mask",
+        [&config](const CompiledLayer&) -> PartSlots { return {{config.FieldNamed(kSoundPart), ApplyMaskModule::kSoundLengthsSlot}}; },
+        module_count, module_at, routed);
 }
 
 // Routes the run's lengths to the modules of the layers that read them, each
@@ -582,19 +590,28 @@ inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, Code
     if (config.HasFields()) {
         options.token_pad_id.reset();
         options.lengths_argument = false;
+        std::vector<std::string> pins;
+        for (const CompiledFieldPin& field : config.fields) pins.push_back(field.name);
+        const std::vector<std::string> names = ExportPartNames(pins);
+        const auto name_of = [&](const std::string& part) {
+            const auto field = FieldIndex(config, part);
+            return field ? names[*field] : part;
+        };
         // A target the model makes (TOFIX251 251.16a) is no part: the
         // forward returns it (the export's made target).
         for (const CompiledLoss& loss : RunLosses(config))
             if (loss.target_padded && !loss.target_part.empty() && LossReadsTargetLengths(loss.type) &&
-                std::find(options.padded_targets.begin(), options.padded_targets.end(), loss.target_part) ==
+                std::find(options.padded_targets.begin(), options.padded_targets.end(), name_of(loss.target_part)) ==
                     options.padded_targets.end())
-                options.padded_targets.push_back(loss.target_part);
+                options.padded_targets.push_back(name_of(loss.target_part));
         const auto input = LayersSequenceLengthsInput(config);
+        const CompiledFieldPin* const text = config.FieldOfType(kTextType);
         for (size_t f = 0; f < config.fields.size(); ++f) {
             const CompiledFieldPin& field = config.fields[f];
             if (field.role != FieldRole::Input || field.pin_id < 0) continue;
             ExportNamedInput named;
-            named.name = field.name;
+            named.name = names[f];
+            named.type = field.type.empty() && &field == config.SoundField() ? std::string(kSoundType) : field.type;
             named.pin_id = field.pin_id;
             for (size_t i = 0; i < input.size(); ++i)
                 if (input[i] == f) named.packed_layer_nodes.push_back(config.layers[i].node_id);
@@ -602,11 +619,11 @@ inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, Code
                 const bool aligner = config.layers[i].type == gui::NodeType::MonotonicAlignment;
                 const bool text_slot = aligner || MakesSequenceLengths(config, i) ||
                                        config.layers[i].type == gui::NodeType::DurationAverage;
-                if ((text_slot && field.name == kSpeechTextField) || (aligner && field.name == kSpeechAudioField) ||
+                if ((text_slot && &field == text) || (aligner && &field == config.AlignedSound(config.layers[i])) ||
                     (config.layers[i].type == gui::NodeType::ApplyMask && field.name == kSoundPart))
                     named.slot_reader_nodes.push_back(config.layers[i].node_id);
             }
-            if (field.name == kSpeechTextField) named.pad_id = kSpeechTextPadId;
+            named.pad_id = field.pad_id;
             options.named_inputs.push_back(std::move(named));
         }
         const auto made_by = LayersMadeSequenceLengthsBy(config);
@@ -614,7 +631,7 @@ inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, Code
             if (!MakesSequenceLengths(config, m)) continue;
             ExportMadeLengths made;
             made.maker_node = config.layers[m].node_id;
-            made.frames_part = config.layers[m].frames_part;
+            made.frames_part = name_of(config.layers[m].frames_part);
             for (size_t i = 0; i < made_by.size(); ++i)
                 if (made_by[i] == m) made.reader_nodes.push_back(config.layers[i].node_id);
             options.made_lengths.push_back(std::move(made));

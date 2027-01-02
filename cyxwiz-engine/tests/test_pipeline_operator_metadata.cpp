@@ -1536,13 +1536,16 @@ void CheckDataInputDialogReferenceContract(
     Check(meta->inputs.empty(), "DataInput should not expose static inputs");
     Check(HasOutputType(meta, "Dataset", gui::PinType::Dataset),
           "DataInput should expose one Dataset artifact");
-    // 3 bootstrap fields + archive_member (ZIP text-source selection added
-    // with the archive text source work in this working tree).
-    Check(meta->parameters.size() == 4,
+    // 3 bootstrap fields, archive_member (ZIP text-source selection), and
+    // column_types and column_reading (the types and the settings chosen on
+    // the dialog's Columns tab).
+    Check(meta->parameters.size() == 6,
           "DataInput metadata should contain only its static dialog bootstrap fields");
     Check(ParameterMatches(meta, "file_path", "file", "") &&
               ParameterMatches(meta, "file_type", "enum", "auto") &&
               ParameterMatches(meta, "archive_member", "string", "") &&
+              ParameterMatches(meta, "column_types", "string", "") &&
+              ParameterMatches(meta, "column_reading", "string", "") &&
               ParameterMatches(meta, "configured", "bool", "false"),
           "DataInput metadata should own its dialog bootstrap defaults");
     Check(!HasParameter(meta, "chunk_size") &&
@@ -4242,6 +4245,28 @@ int main() {
         Check(HasInputType(margin, "Predictions", gui::PinType::Tensor) &&
                   ParameterMatches(margin, "margin", "float", "0.2"),
               "Angular Margin Loss: margin 0.2");
+
+        // Two encoders that learn matching pairs (TOFIX222): a layer and its loss.
+        for (const auto type : {gui::NodeType::PairedEmbeddings, gui::NodeType::MatchingPairsLoss}) {
+            const auto* meta = metadata.GetMetadata(type);
+            Check(meta != nullptr && meta->status == cyxwiz::NodeImplementationStatus::Implemented &&
+                      meta->badge.empty() && cyxwiz::CanAddNodeToGraph(*meta) && meta->inputs.size() == 2 &&
+                      meta->outputs.size() == 1,
+                  "the matching pairs nodes should be implemented and addable: " + TypeId(type));
+            const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(type);
+            Check(support.compile_supported && support.training_supported,
+                  "the matching pairs nodes should compile and train: " + TypeId(type));
+        }
+        const auto* pairs = metadata.GetMetadata(gui::NodeType::PairedEmbeddings);
+        Check(HasInputType(pairs, "A", gui::PinType::Tensor) && HasInputType(pairs, "B", gui::PinType::Tensor) &&
+                  ParameterMatches(pairs, "form", "enum", "sigmoid") &&
+                  ParameterMatches(pairs, "start_scale", "float", "10.0") &&
+                  ParameterMatches(pairs, "start_bias", "float", "-10.0"),
+              "Paired Embeddings: Sigmoid, from a scale of 10 and a bias of -10");
+        const auto* matching = metadata.GetMetadata(gui::NodeType::MatchingPairsLoss);
+        Check(HasInputType(matching, "Predictions", gui::PinType::Tensor) &&
+                  HasInputType(matching, "Same item", gui::PinType::Labels),
+              "Matching Pairs Loss: the pairs and the same item");
     }
 
     {
@@ -5566,6 +5591,7 @@ int main() {
         gui::NodeType::KaldiFilterbank,
         gui::NodeType::Chroma,
         gui::NodeType::VoiceActivity,
+        gui::NodeType::EvenLevel,
         gui::NodeType::ReLU,
         gui::NodeType::Sigmoid,
         gui::NodeType::Tanh,
@@ -5698,6 +5724,7 @@ int main() {
         gui::NodeType::KaldiFilterbank,
         gui::NodeType::Chroma,
         gui::NodeType::VoiceActivity,
+        gui::NodeType::EvenLevel,
         gui::NodeType::ReLU,
         gui::NodeType::Sigmoid,
         gui::NodeType::Tanh,

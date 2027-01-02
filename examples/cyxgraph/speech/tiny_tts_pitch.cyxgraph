@@ -5,7 +5,7 @@
  "evaluation_table_contract_version": 2,
  "classical_tree_table_contract_version": 2,
  "framework": 0,
- "execution_mode": 1,
+ "execution_mode": 2,
  "workflow_description": "Text to speech that reads the recordings' pitch, on the same small made-up corpus as tiny_tts.cyxgraph. Pitch measures it on the audio pin, a Duration Average gives each character the mean of its voiced frames, and a Conv1D adds it to the encodings the Length Regulator repeats; a pitch head learns it from the text (MSE, weight 0.1), and Speak reads that head. In this corpus the letter fixes the pitch, so the graph shows how to wire it, not a better sound. See README.md beside this graph.",
  "groups": [],
  "annotations": [],
@@ -21,11 +21,11 @@
     "source_type": "file",
     "file_path": "examples/datasets/tiny_speech/utterances.csv",
     "file_type": "csv",
-    "file_category": "paired_speech",
+    "file_category": "tabular",
     "has_header": "true",
-    "sample_rate": "8000",
-    "audio_durations": "column",
-    "audio_lowercase": "true"
+    "label_column": "",
+    "column_types": "{\"durations\":\"number_list\",\"file\":\"sound\",\"speaker\":\"category\",\"text\":\"text\"}",
+    "column_reading": "{\"durations\":{\"counted_in\":\"mel_frames\"},\"file\":{\"sample_rate\":\"8000\"}}"
    }
   },
   {
@@ -50,7 +50,7 @@
    "pos_x": 560,
    "pos_y": 240,
    "parameters": {
-    "batch_parts": "paired_speech",
+    "pins": "text: text(text); speaker: category(speaker); audio: sound(file); durations: number_list(durations) as=int32",
     "batch_size": "16",
     "epochs": "40",
     "shuffle": "true",

@@ -5,12 +5,14 @@
 #include "bert_encoder_contract.h"
 #include "class_part_counts.h"
 #include "compiled_graph_plan.h"
+#include "data_parts.h"
 #include "dataset_partitions.h"
 #include "fitted_step.h"
 #include "metric_learning_graph_contract.h"
 #include "metric_learning_batch.h"
 #include "training_parameter_contract.h"
 #include "learning_rate_range_test.h"
+#include "loader_settings.h"
 #include "loss_node_types.h"
 #include "model_decision.h"
 #include "training_scheduler_controller.h"
@@ -27,6 +29,7 @@
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/layer.h>
 #include <cyxwiz/optimizer.h>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -93,7 +96,8 @@ struct CompiledLayer {
 
     // A Length Regulator (TOFIX251 251.16): the padded part whose frames its
     // output matches (the losses after it read it as their targets); its
-    // lengths give the frame count. Empty for every other layer.
+    // lengths give the frame count. A Monotonic Alignment: the sound its Frames
+    // come from. Empty for every other layer.
     std::string frames_part;
     // A Length Regulator that only trains a Monotonic Alignment (251.16a, the
     // aligner's prior): it repeats the Means the aligner reads, and another
@@ -135,6 +139,9 @@ struct GraphPreprocessingConfig {
     size_t norm_channels = 0;  // the images' channels where Normalize sits (image graphs)
     std::vector<std::string> norm_channel_names;  // what they are: R, G, B, edges, ...
     int norm_node_id = -1;
+    // The named part of the batch it scales (TrainingConfiguration::fields);
+    // empty: the batch's one input.
+    std::string norm_part;
     // "training" (TOFIX253 Part B): measured at the start of each run on the
     // Train part (normalize_from_training.h) into norm_mean / norm_std, or per
     // channel (norm_per_channel) into norm_channel_mean / norm_channel_std,
@@ -224,6 +231,28 @@ struct AudioFrameValues {
 };
 
 /**
+ * What one Row Filter over a set of recordings or pictures did
+ * (media_row_filter.h), in the order the rows pass them.
+ */
+struct MediaRowFilterResult {
+    int node_id = -1;
+    std::string node;
+    size_t read = 0;      // the rows the filters before it kept
+    size_t left_out = 0;  // of these
+};
+
+/**
+ * The Even Out the Level node's settings: the preparation brings each
+ * recording, whole, to one level before a clip is cut from it.
+ */
+struct AudioLevel {
+    audio::LevelSpec spec;
+    // The node comes after a Voice Activity: the level is the sound's that is
+    // left, not that of the recording with its silence.
+    bool after_voice_activity = false;
+};
+
+/**
  * The Voice Activity node's settings (TOFIX251 251.21b): the preparation takes
  * the silence out of each recording, whole, before a clip is cut from it.
  */
@@ -278,6 +307,8 @@ struct AudioPreprocessingConfig {
     AudioFeatureOptions options;
     // The Voice Activity node's (TOFIX251 251.21b); unset without one.
     std::optional<AudioVoiceActivity> voice_activity;
+    // The Even Out the Level node's; unset without one.
+    std::optional<AudioLevel> level;
     int64_t clip_samples = 0;
     AudioClipMode clip_mode = AudioClipMode::Head;
 
@@ -371,7 +402,10 @@ enum class TargetOrigin {
     DatasetColumn,
     DatasetStructure,
     GraphGenerated,
-    Environment
+    Environment,
+    // Every loss compares the model with the rows it was given (TOFIX222,
+    // input_as_answer.h): the batch has no label.
+    Input
 };
 
 enum class TargetValueKind {
@@ -387,7 +421,11 @@ enum class TargetValueKind {
     // The clean clips of a noise removal run (TOFIX251 251.21d): the batch's
     // "clean" part, each clip over its own samples, whatever loss reads it.
     // Judged by the SI-SDR gain, never by an accuracy or an MAE.
-    Sound
+    Sound,
+    // Which rows of the batch are the same thing (TOFIX222): a named part whose
+    // rows a Matching Pairs Loss compares with each other. No class and no
+    // value of it is learned.
+    Pairs
 };
 
 struct TargetContract {
@@ -608,8 +646,9 @@ struct CompiledLoss {
     std::map<std::string, std::string> params;
     float weight = 1.0f;          // kLossWeightParameter; the objective multiplies by it
     int prediction_pin_id = -1;   // the loss node's Predictions pin
-    // The named part its targets read (a paired speech set's); empty: the
-    // Data Input's labels.
+    // The named part its targets read (a pin's name); empty: the Data
+    // Input's labels. kDataPart in a batch without named parts: the
+    // rows the model reads (TOFIX222).
     std::string target_part;
     bool target_padded = false;   // that part (or the made target) is padded after each row's steps
     // Targets made inside the model (TOFIX251 251.16a): a Monotonic
@@ -621,6 +660,7 @@ struct CompiledLoss {
         int node_id = -1;  // the node that makes it
         int pin_id = -1;   // its output pin
         std::string part;  // what it holds: kSpeechDurationsField or kSpeechPitchField
+        std::string lengths_part{};  // the batch part it has a value a step of (the text the aligner reads)
         explicit operator bool() const { return node_id >= 0; }
         bool operator==(const MadeTarget&) const = default;
     };
@@ -635,6 +675,60 @@ struct CompiledLoss {
     std::string extension_name;
 
     bool operator==(const CompiledLoss&) const = default;
+};
+
+// What is done to the pictures of one pin before the model or a loss reads them,
+// by the picture steps its wires go through: the Resize that says their size,
+// then the others, as TrainingConfiguration's image_* fields say them of a set
+// of pictures.
+struct PictureSteps {
+    ImagePreprocessingConfig size;
+    image::ImageAugmentation changes;
+    std::vector<CvImageStep> cv_steps;
+    std::vector<int> node_ids;  // the steps, in the order of the wires
+
+    image::ImageShape Shape() const;  // one picture after them: [H, W, C]
+    std::vector<std::string> ChannelNames() const;
+};
+
+// What is made of the sounds of one pin before the model or a loss reads them, by
+// the sound nodes its wires go through: what is done to every recording whole (a
+// Voice Activity, an Even Out the Level), the feature node, and a Pitch node
+// beside it.
+struct SoundSteps {
+    AudioPreprocessingConfig features;
+    std::vector<int> node_ids;  // the nodes, in the order of the wires
+    int rate = 0;               // samples a second; 0: not known
+    int64_t shortest = 0;       // of its sounds, in samples; 0: not known. The longest is features.clip_samples
+
+    void SetTime(int rate_of_them, int64_t shortest_of_them, int64_t longest) {
+        features.spec.sample_rate = rate = rate_of_them;
+        features.clip_samples = longest;
+        shortest = shortest_of_them;
+    }
+};
+
+// How a table's named parts are read: the pins of the run's Data Loader, the
+// whole list, because what a pin reads depends on the others (ColumnsOfPin).
+// Empty: the batch is Data and Labels.
+struct LoaderPins {
+    std::vector<DataPin> pins;
+    std::map<std::string, std::string> column_types;  // chosen on the Data Input: column -> type id
+    ColumnReadings readings;                          // and how their cells are read, by column
+    std::map<std::string, PictureSteps> pictures;     // of each wired pin of pictures, by its name
+    std::map<std::string, SoundSteps> sounds;         // of each pin of sounds that is read, by its name
+    std::string folder;    // of the table's own file, where its cells' relative names lie; empty: not known
+    std::string set_name;  // the Data Input's data set, whatever the steps before the Data Split make of it
+
+    bool Empty() const { return pins.empty(); }
+    const PictureSteps* PicturesOf(const std::string& pin) const {
+        const auto found = pictures.find(pin);
+        return found == pictures.end() ? nullptr : &found->second;
+    }
+    const SoundSteps* SoundsOf(const std::string& pin) const {
+        const auto found = sounds.find(pin);
+        return found == sounds.end() ? nullptr : &found->second;
+    }
 };
 
 /**
@@ -665,8 +759,8 @@ struct TrainingConfiguration {
     // Layers with several inputs (Cross Attention): the graph runtime runs
     // them, so the model is built as a graph even without graph ops.
     std::vector<int> multi_input_layer_node_ids;
-    // A source with named parts (a paired speech set on its Data Loader's
-    // pins, TOFIX251 251.13, 251.13b): each part's pin, what Compile bound it
+    // A source with named parts (the Data Loader's pins, TOFIX251 251.13,
+    // 251.13b): each part's pin, what Compile bound it
     // to, in pin order; also in graph_plan.field_pins. Empty: the batch is one
     // input. Such a graph always runs on the graph runtime
     // (RunsOnGraphRuntime).
@@ -674,6 +768,11 @@ struct TrainingConfiguration {
     // The node whose output pins carry those parts (the field node; also
     // graph_plan.field_node_id); -1 without parts.
     int field_node_id = -1;
+    // How a table's parts are read, when they are its Data Loader's pins.
+    LoaderPins loader_pins;
+    // Their rows in Train, Validation and Test, as the Data Split divides
+    // them; 0 until the data is loaded.
+    std::array<size_t, 3> field_rows{};
 
     // Passive metric-learning graph contract. Populated when the selected
     // training path contains metric-learning nodes, but remains
@@ -748,6 +847,7 @@ struct TrainingConfiguration {
     std::string balance_mode = "none";  // none|oversample|undersample|weighted_sampler
     std::string balance_target = "max"; // max|median|min|number
     int balance_seed = 42;              // deterministic class balancing seed
+    LoaderSettings loader;              // the rows and batches beyond those above (loader_settings.h)
     bool has_data_loader = false;       // true if a DataLoader node was found
     bool save_best_checkpoint = true;   // keep best validation epoch
     int early_stopping_patience = 5;    // stop after this many non-improving epochs
@@ -792,10 +892,13 @@ struct TrainingConfiguration {
     cyxwiz::ImageChannelLayout image_channels;
     // The Advanced Augment node that set image_augmentation.mix (mixup / cutmix).
     int image_mix_node_id = -1;
-    // The Quality Analyzer node and the files its analysis leaves out of
-    // training (the image batcher skips them; they stay on disk).
+    // The Quality Analyzer node (image graphs).
     int image_quality_node_id = -1;
-    std::vector<std::string> image_excluded_files;
+    // The files of the training set that no part of the split holds, by the
+    // paths its index lists: what a Quality Analyzer and the Row Filters leave
+    // out of a set of pictures or recordings. They stay on disk.
+    std::vector<std::string> excluded_files;
+    std::vector<MediaRowFilterResult> row_filters;  // what each of those Row Filters did
     // The images the image index found unreadable (the training dataset's and
     // any wired role's): training leaves them out before the split, as the
     // compile counted, so its parts are the counted ones (TOFIX178 1.5).
@@ -978,6 +1081,34 @@ struct TrainingConfiguration {
             if (field.name == name) return &field;
         return nullptr;
     }
+    // The part that holds `type` (data_types.h), whatever its pin is called: a
+    // wired one before one that is not; null when none does.
+    const CompiledFieldPin* FieldOfType(std::string_view type) const {
+        const CompiledFieldPin* found = nullptr;
+        for (const auto& field : fields)
+            if (field.type == type && (!found || (found->role == FieldRole::Unwired && field.role != FieldRole::Unwired)))
+                found = &field;
+        return found;
+    }
+    // The sound of a batch with several parts: a Sound pin's, or the one the
+    // Engine takes apart itself (noise_removal.h).
+    const CompiledFieldPin* SoundField() const {
+        const CompiledFieldPin* found = FieldOfType(kSoundType);
+        if (!found) found = FieldNamed("audio");
+        return found && (found->type.empty() || found->type == kSoundType) ? found : nullptr;
+    }
+    // The sound whose frames a Monotonic Alignment gives to the characters.
+    const CompiledFieldPin* AlignedSound(const CompiledLayer& aligner) const {
+        const CompiledFieldPin* found = aligner.frames_part.empty() ? nullptr : FieldNamed(aligner.frames_part);
+        return found ? found : SoundField();
+    }
+    // `loss` learns how many steps each step of a text lasts: a Number list's,
+    // or those a Monotonic Alignment finds.
+    bool LearnsDurations(const CompiledLoss& loss) const {
+        if (loss.target_made_by) return loss.target_made_by.part == "durations";
+        const CompiledFieldPin* field = FieldNamed(loss.target_part);
+        return field && field->type == kNumberListType;
+    }
     // The model is a GraphExecutableModel, not a layer stack: graph
     // operations, layers with several inputs, a source with named parts, or
     // several losses (a prediction per loss).
@@ -1051,6 +1182,7 @@ struct TrainingConfiguration {
             case gui::NodeType::ContrastiveLoss: return "Contrastive";
             case gui::NodeType::CosineEmbeddingLoss: return "CosineEmbedding";
             case gui::NodeType::AngularMarginLoss: return "AngularMargin";
+            case gui::NodeType::MatchingPairsLoss: return "MatchingPairs";
             case gui::NodeType::PreferencePairLoss: return "PreferencePair";
             case gui::NodeType::CoxLoss: return "Cox";
             case gui::NodeType::SISDRLoss: return "SI-SDR";
@@ -1104,13 +1236,19 @@ inline bool UsesSoundTargets(const TrainingConfiguration& config) {
     return config.target.value_kind == TargetValueKind::Sound;
 }
 
+// The targets say which rows are the same thing (TOFIX222): no label is read.
+inline bool UsesPairTargets(const TrainingConfiguration& config) {
+    return config.target.value_kind == TargetValueKind::Pairs;
+}
+
 // Targets read as values, never as classes: a continuous target, a time and
-// an event, or a clean clip. The label policy and class balancing follow it. A
+// an event, a clean clip, or what says which rows are the same. The label policy and class balancing follow it. A
 // stratified split keeps the quantile bins of a continuous label, and a
 // time-to-event target's event shares by its event column (TOFIX272 D7,
 // training_batcher_setup.cpp).
 inline bool UsesValueTargets(const TrainingConfiguration& config) {
-    return UsesContinuousTargetMetrics(config) || UsesTimeToEventTargets(config) || UsesSoundTargets(config);
+    return UsesContinuousTargetMetrics(config) || UsesTimeToEventTargets(config) || UsesSoundTargets(config) ||
+           UsesPairTargets(config);
 }
 
 // The run's losses (TOFIX251 251.15): `losses` as Compile made them. A
@@ -1186,6 +1324,7 @@ inline size_t RegressionTargetWidth(const TrainingConfiguration& config) {
 // for a time series (TimeSeriesWindow's target), else `label_column` (the
 // Data Input's).
 inline std::string TrainingLabelColumn(const TrainingConfiguration& config, const std::string& label_column) {
+    if (config.target.origin == TargetOrigin::Input) return {};
     if (!config.target.primary_column.empty()) return config.target.primary_column;
     return config.is_time_series ? "y" : label_column;
 }
@@ -1196,7 +1335,7 @@ inline std::string TrainingLabelColumn(const TrainingConfiguration& config, cons
 inline std::vector<std::string> TrainingTargetColumns(const TrainingConfiguration& config,
                                                       const std::string& label_column) {
     std::vector<std::string> columns;
-    if (label_column.empty()) return columns;
+    if (label_column.empty() || config.target.origin == TargetOrigin::Input) return columns;
     columns.push_back(label_column);
     if (UsesTimeToEventTargets(config)) {
         if (!config.target.event_column.empty()) columns.push_back(config.target.event_column);
@@ -1213,8 +1352,12 @@ inline std::vector<std::string> TrainingTargetColumns(const TrainingConfiguratio
  * Takes the node graph from NodeEditor and produces a TrainingConfiguration
  * that can be used by TrainingExecutor to run actual training.
  */
+// A step that changes a picture: a Resize, a crop, a flip, a filter ...
+bool IsPictureStepNode(gui::NodeType type);
+
 // The [H, W, 3] image the image batcher decodes: the Resize target, or
 // 224 x 224 without one. The image transforms start from this shape.
+cyxwiz::image::ImageShape DecodedImageShape(const ImagePreprocessingConfig& size);
 cyxwiz::image::ImageShape DecodedImageShape(const TrainingConfiguration& config);
 
 // Makes the files a compiled graph names relative to its project absolute
@@ -1269,8 +1412,7 @@ std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<g
 DatasetModality DatasetModalityFromNode(const gui::MLNode& node);
 
 // The Data Split's settings for the training dataset's audio rows: what the
-// audio and speech batchers split by (AudioEpochOrder), and what Compile
-// splits a paired speech set by to check its Train rows (TOFIX251 251.13).
+// audio batchers (AudioEpochOrder) split by.
 inline SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config) {
     return {config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
             static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle,
@@ -1381,7 +1523,7 @@ private:
     // A node of the model (a layer, activation, pooling, normalisation,
     // attention, recurrent, shape or merge op, upsampling, regularisation, or
     // a trainable extension layer), by its registered category: what Labels
-    // may not reach, and what makes a paired speech part a model input.
+    // may not reach, and what makes a pin's part a model input.
     bool IsModelNode(const gui::MLNode& node) const;
 
     // Check if node is an activation function
@@ -1441,26 +1583,6 @@ private:
         TrainingConfiguration& config
     ) const;
 
-    // A paired speech Data Input's parts (TOFIX251 251.13) on the field
-    // node's pins (`field_node`, the run's Data Loader, config.field_node_id,
-    // 251.13b): each pin bound to a model input, a loss's targets or nothing
-    // (config.fields, in pin order; each loss's target part in
-    // config.losses, 251.15), and what a run cannot read refused by name: a
-    // part the set lacks, durations in Align mode, a loss whose prediction is
-    // made from its own target, a padded target into a loss that reads every
-    // position, a wired Validation or Test Dataset, a wired speaker with
-    // speakers not in Train, an Embedding smaller than the text's vocabulary
-    // or the speaker count. Returns the text, durations and
-    // speaker pins' sample shapes (the audio pin's comes from its feature
-    // node). Nothing for any other source.
-    std::map<int, std::vector<size_t>> CompileFieldBinding(
-        const std::vector<gui::MLNode>& nodes,
-        const std::vector<gui::NodeLink>& links,
-        const gui::MLNode* dataset_node,
-        const gui::MLNode* field_node,
-        TrainingConfiguration& config
-    ) const;
-
     // A Length Regulator in the shape walk (TOFIX251 251.16): its inputs
     // checked (R1 Durations unwired, R4 Encodings not one vector per
     // character, R5 Encodings or Durations not from the text's rows, R6
@@ -1483,9 +1605,9 @@ private:
     std::vector<size_t> CompileMonotonicAlignment(const gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
                                                   const std::vector<gui::NodeLink>& links,
                                                   const std::unordered_map<int, std::vector<size_t>>& pin_shapes,
-                                                  TrainingConfiguration& config) const;
+                                                  TrainingConfiguration& config, CompiledLayer& layer) const;
 
-    // The Pitch node of a graph on a paired speech set's parts (TOFIX251
+    // The Pitch node of a graph on a pin of sounds (TOFIX251
     // 251.20b): config.audio_preprocessing.pitch, its two outputs as parts
     // "pitch" and "voiced" on the node's own pins, and what a run cannot read
     // refused by name. Its outputs go to a Duration Average only: the one way
@@ -1537,6 +1659,28 @@ private:
     // Validation and Test hear clean recordings, a loss whose settings or
     // resolutions do not fit the clips, no loss that sees the level.
     void CheckNoiseRemoval(const std::vector<gui::MLNode>& nodes, TrainingConfiguration& config) const;
+
+    // The Data Loader's settings against the data, the model and the random
+    // steps of the graph, in the finished configuration
+    // (loader_settings_compile.cpp): a column that is not there, classes no row
+    // has, copies that would be equal, a setting that does nothing here.
+    void CheckLoaderSettings(const std::vector<gui::MLNode>& nodes, TrainingConfiguration& config) const;
+
+    // Two encoders that learn matching pairs (TOFIX222;
+    // matching_pairs_compile.cpp). A Paired Embeddings in the shape walk: its
+    // settings, and one row of numbers of one size on A and on B. Returns its
+    // sample shape, [2, numbers]; empty when it is refused or not known yet.
+    std::vector<size_t> CompilePairedEmbeddings(const gui::MLNode& node, const std::vector<gui::NodeLink>& links,
+                                                const std::unordered_map<int, std::vector<size_t>>& pin_shapes,
+                                                TrainingConfiguration& config) const;
+
+    // What such a run learns from: what feeds the Matching Pairs Loss, whose
+    // form it takes, and what else reads the two sides; the part each side is
+    // made from and the one that says which rows are the same; the rows of a
+    // batch, of the last one and of Validation and Test. A saved model that is
+    // opened trains no batch: nothing is said about those.
+    void CheckMatchingPairs(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                            const gui::MLNode* dataset_node, Purpose purpose, TrainingConfiguration& config) const;
 
     // The Mel to Audio nodes (TOFIX251 251.18; mel_to_audio_compile.cpp) of a
     // graph compiled without them into `config`: config.mel_to_audio, and

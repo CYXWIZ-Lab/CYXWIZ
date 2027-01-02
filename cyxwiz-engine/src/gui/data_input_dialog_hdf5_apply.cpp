@@ -115,5 +115,6 @@ void DataInputDialog::PollHdf5Apply() {
     spdlog::info("DataInputDialog: HDF5 Apply loaded '{}' ({} rows, {} columns)", loaded_dataset_name_,
                  loaded_rows_, loaded_cols_);
     CommitApplied();
+    KeepRolesInProject();
 }
 } // namespace gui

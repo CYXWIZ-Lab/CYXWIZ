@@ -6,6 +6,7 @@
 #include "graph_model.h"
 #include "model_graph_compile.h"
 #include "guarded_extension_module.h"
+#include "run_measure.h"
 #include <spdlog/spdlog.h>
 #include <chrono>
 #include <filesystem>
@@ -2215,6 +2216,7 @@ ModelManifest ModelExporter::CreateManifest(
     manifest.author = options.author;
     manifest.description = options.description;
     manifest.custom_metadata = options.custom_metadata;
+    if (metrics && !metrics->try_note.empty()) manifest.custom_metadata["training_note"] = metrics->try_note;
     auto family_it = manifest.custom_metadata.find("model_family");
     if (family_it != manifest.custom_metadata.end()) {
         manifest.model_family = family_it->second;
@@ -2308,6 +2310,8 @@ TrainingHistory ModelExporter::CreateTrainingHistory(const TrainingMetrics* metr
         if (!history.accuracy_history.empty()) {
             auto max_it = std::max_element(history.accuracy_history.begin(), history.accuracy_history.end());
             history.best_accuracy = *max_it;
+        } else if (!IsAccuracy(metrics->train_accuracy)) {
+            history.best_accuracy = kNoAccuracy;
         }
     }
 

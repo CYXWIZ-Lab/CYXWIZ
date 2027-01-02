@@ -16,6 +16,7 @@
 #include "error_codes.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "graph_node_factory.h"
+#include "graph_topology_utils.h"
 #include "loss_node_types.h"
 #include "noise_removal.h"
 #include "paired_speech_text.h"
@@ -29,11 +30,6 @@
 namespace cyxwiz {
 
 namespace {
-
-const gui::MLNode* NodeById(const std::vector<gui::MLNode>& nodes, int id) {
-    const auto found = std::find_if(nodes.begin(), nodes.end(), [id](const gui::MLNode& n) { return n.id == id; });
-    return found == nodes.end() ? nullptr : &*found;
-}
 
 const gui::NodeLink* LinkInto(const std::vector<gui::NodeLink>& links, const gui::NodePin* pin) {
     if (!pin) return nullptr;
@@ -113,11 +109,10 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileSoundParts(const std::v
             on_other = node;
             const gui::NodeLink* other = IsSoundLossType(loss.type) ? LinkInto(links, targets) : nullptr;
             if (!other) continue;  // no sound loss, or an unwired pin: the required-input check's
-            const bool speech = config.HasFields();
             refuse(*node, Quoted(node) + " compares the prediction with clean clips, and its Targets come from " +
                               Quoted(NodeById(nodes, other->from_node)) +
-                              (speech ? ", which gives paired speech: open the recordings as Audio, and wire Targets from "
-                                        "what feeds an Audio Augmentation's Audio pin"
+                              (config.HasFields() ? ", which gives a table's columns: open the recordings as Audio, and wire Targets from "
+                                                    "what feeds an Audio Augmentation's Audio pin"
                                       : ", which gives no sound: wire them from what feeds the Audio Augmentation's Audio "
                                         "pin"));
             sound_loss_refused = true;

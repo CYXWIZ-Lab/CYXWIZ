@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2027-01-02
 related:
   - explore.md
   - validate.md
@@ -129,18 +129,24 @@ Prepare, in the SQL Workbench, or by switching the operation on in
 Properties (they need to be its last operation that is on). The
 [Validate job](validate.md) lists them all and adds new ones.
 
-## An image graph's recipe
+## A recipe for images or recordings
 
-A graph whose images go through a **Resize** shows its **Image recipe** in
-Prepare instead of the table steps. See
-[Prepare images with the image recipe](image-recipe.md).
+A graph whose images go through a **Resize**, or that reads recordings, shows
+its **Recipe** in Prepare instead of the table steps: each step on a sample, as
+a picture or a sound. See [Prepare images with the recipe](image-recipe.md) and
+[Prepare recordings with a recipe](sound-recipe.md). A table with a Sound column
+on the Data Loader has both: **Table steps** and **Recordings of** *column*, at the
+top of the page. A step that works on images or recordings, as a **Mel
+Spectrogram** behind a pin of the Data Loader, is in the recipe only.
 
-Changed in 1.0.8: the scale, power and log step view, and the image recipe.
+Changed in 1.0.8: the scale, power and log step view, and the recipes for
+images and recordings.
 
 ## Related
 
 - [SQL Workbench](sql-workbench.md)
 - [Check a dataset before training](validate.md)
 - [Scaling and transforms](../../reference/nodes/categories/preprocessing.md#scaling-and-transforms)
-- [Prepare images with the image recipe](image-recipe.md)
+- [Prepare images with the recipe](image-recipe.md)
+- [Prepare recordings with a recipe](sound-recipe.md)
 - [Explore a dataset](explore.md)

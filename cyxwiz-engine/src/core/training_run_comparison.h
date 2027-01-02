@@ -1,8 +1,10 @@
 #pragma once
 
 #include "graph_compiler.h"
+#include "run_measure.h"
 #include "training_run_comparison_record.h"
 #include "training_executor.h"
+#include "validated_epochs.h"
 
 #include <iomanip>
 #include <filesystem>
@@ -29,15 +31,6 @@ inline std::string TrainingRunComparisonDomainName(
     return "unknown";
 }
 
-inline int TrainingRunComparisonValidationHistoryEpoch(
-    const TrainingConfiguration& config,
-    size_t validation_history_index) {
-    const int validation_freq = std::max(1, config.validation_freq);
-    const int epoch = static_cast<int>(validation_history_index + 1) *
-                      validation_freq;
-    return std::min(std::max(1, config.epochs), epoch);
-}
-
 inline std::string TrainingRunComparisonCsvHeader() {
     return "run_id,run_status,dataset_name,preprocessing_domain,"
            "sequence_batch_enabled,model_family,primary_layer_type,"
@@ -57,7 +50,15 @@ inline std::string TrainingRunComparisonCsvHeader() {
            "best_val_accuracy_epoch,final_train_loss,"
            "final_train_accuracy,final_test_loss,final_test_accuracy,"
            "elapsed_seconds,finished_at,epochs_run,device_backend,"
-           "device_name,device_fallback,val_measure,test_measure";
+           "device_name,device_fallback,val_measure,test_measure,note";
+}
+
+// Empty for a run that has no accuracy.
+inline std::string TrainingRunComparisonAccuracyField(float accuracy) {
+    if (!IsAccuracy(accuracy)) return {};
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(6) << accuracy;
+    return out.str();
 }
 
 inline std::string TrainingRunComparisonToCsvRow(
@@ -108,13 +109,13 @@ inline std::string TrainingRunComparisonToCsvRow(
         << (record.has_validation_metrics ? "true" : "false") << ','
         << (record.has_test_metrics ? "true" : "false") << ','
         << record.best_val_loss << ','
-        << record.best_val_accuracy << ','
+        << TrainingRunComparisonAccuracyField(record.best_val_accuracy) << ','
         << record.best_val_loss_epoch << ','
         << record.best_val_accuracy_epoch << ','
         << record.final_train_loss << ','
-        << record.final_train_accuracy << ','
+        << TrainingRunComparisonAccuracyField(record.final_train_accuracy) << ','
         << record.final_test_loss << ','
-        << record.final_test_accuracy << ','
+        << TrainingRunComparisonAccuracyField(record.final_test_accuracy) << ','
         << record.elapsed_seconds << ','
         << EscapeTrainingRunComparisonCsvField(record.finished_at) << ','
         << record.epochs_run << ','
@@ -122,7 +123,8 @@ inline std::string TrainingRunComparisonToCsvRow(
         << EscapeTrainingRunComparisonCsvField(record.device_name) << ','
         << (record.device_fallback ? "true" : "false") << ','
         << EscapeTrainingRunComparisonCsvField(record.val_measure) << ','
-        << EscapeTrainingRunComparisonCsvField(record.test_measure);
+        << EscapeTrainingRunComparisonCsvField(record.test_measure) << ','
+        << EscapeTrainingRunComparisonCsvField(record.try_note);
     return out.str();
 }
 
@@ -251,6 +253,7 @@ inline std::string BuildTrainingRunPartitionFingerprint(
     manifest.shuffle = config.dataset_roles.policy.shuffle;
     manifest.stratified = config.dataset_roles.policy.stratified;
     manifest.whole_classes = config.dataset_roles.policy.whole_classes;
+    manifest.group_column = config.dataset_roles.policy.group_column;
     manifest.train_rows = static_cast<int64_t>(metrics.train_sample_count);
     manifest.dev_rows = static_cast<int64_t>(metrics.val_sample_count);
     manifest.test_rows = static_cast<int64_t>(metrics.test_sample_count);
@@ -279,6 +282,7 @@ inline TrainingRunComparisonRecord MakeTrainingRunComparisonRecord(
         : TrainingRunComparisonLayerTypeName(config.layers.front().type);
     record.epochs = config.epochs;
     record.epochs_run = metrics.last_executed_epoch;
+    record.try_note = metrics.try_note;
     record.batch_size = config.batch_size;
     record.learning_rate = config.learning_rate;
     record.train_ratio = config.train_ratio;
@@ -334,25 +338,32 @@ inline TrainingRunComparisonRecord MakeTrainingRunComparisonRecord(
         !metrics.val_loss_history.empty() ||
         !metrics.val_accuracy_history.empty();
     record.has_test_metrics = metrics.has_test_metrics && std::isfinite(metrics.test_loss);
-    if (MeasuresHeldOutClasses(metrics.measure)) {
+    if (MeasuredInsteadOfAccuracy(metrics.measure)) {
         const RunMeasure& measure = *metrics.measure;
-        if (metrics.best_val_measure)
+        const double sign = measure.higher_is_better ? 1.0 : -1.0;
+        record.measure_key = measure.key;
+        if (metrics.best_val_measure) {
             record.val_measure = MeasureMidName(measure) + " " + MeasureText(measure, *metrics.best_val_measure) +
                                  " at epoch " + std::to_string(metrics.best_measure_epoch);
-        if (metrics.has_test_metrics && metrics.test_measure.value)
+            record.val_rank = sign * *metrics.best_val_measure;
+        }
+        if (metrics.has_test_metrics && metrics.test_measure.value) {
             record.test_measure = MeasureMidName(measure) + " " + MeasureText(measure, *metrics.test_measure.value);
+            record.test_rank = sign * *metrics.test_measure.value;
+        }
     }
 
     if (!metrics.val_loss_history.empty()) {
+        const auto epoch_of = [&](size_t i) {
+            return ValidatedEpochOf(metrics.validated_epochs, metrics.val_loss_history.size(), i);
+        };
         record.best_val_loss = metrics.val_loss_history.front();
-        record.best_val_loss_epoch =
-            TrainingRunComparisonValidationHistoryEpoch(config, 0);
+        record.best_val_loss_epoch = epoch_of(0);
         for (size_t i = 0; i < metrics.val_loss_history.size(); ++i) {
             const float value = metrics.val_loss_history[i];
             if (value < record.best_val_loss) {
                 record.best_val_loss = value;
-                record.best_val_loss_epoch =
-                    TrainingRunComparisonValidationHistoryEpoch(config, i);
+                record.best_val_loss_epoch = epoch_of(i);
             }
         }
     } else {
@@ -361,20 +372,26 @@ inline TrainingRunComparisonRecord MakeTrainingRunComparisonRecord(
     }
 
     if (!metrics.val_accuracy_history.empty()) {
+        const auto epoch_of = [&](size_t i) {
+            return ValidatedEpochOf(metrics.validated_epochs, metrics.val_accuracy_history.size(), i);
+        };
         record.best_val_accuracy = metrics.val_accuracy_history.front();
-        record.best_val_accuracy_epoch =
-            TrainingRunComparisonValidationHistoryEpoch(config, 0);
+        record.best_val_accuracy_epoch = epoch_of(0);
         for (size_t i = 0; i < metrics.val_accuracy_history.size(); ++i) {
             const float value = metrics.val_accuracy_history[i];
             if (value > record.best_val_accuracy) {
                 record.best_val_accuracy = value;
-                record.best_val_accuracy_epoch =
-                    TrainingRunComparisonValidationHistoryEpoch(config, i);
+                record.best_val_accuracy_epoch = epoch_of(i);
             }
         }
     } else {
         record.best_val_accuracy = metrics.val_accuracy;
         record.best_val_accuracy_epoch = record.has_validation_metrics ? 1 : 0;
+    }
+    if (!HasAccuracy(config)) {
+        // The metrics' own figures may be the last epoch's or none at all.
+        record.final_train_accuracy = record.final_test_accuracy = record.best_val_accuracy = kNoAccuracy;
+        record.best_val_accuracy_epoch = 0;
     }
 
     record.model_family = record.primary_layer_type;
@@ -465,6 +482,9 @@ inline bool WriteTrainingRunComparisonCsv(
     return true;
 }
 
+// Best first. Runs with one measure stand together, the runs with an accuracy
+// or only a loss before the others: a recall says nothing about an accuracy.
+// Tries on a part of the rows come last: their scores are not the model's.
 inline std::vector<TrainingRunComparisonRecord>
 SortTrainingRunComparisonsByBestMetric(
     std::vector<TrainingRunComparisonRecord> records) {
@@ -474,12 +494,25 @@ SortTrainingRunComparisonsByBestMetric(
         records.end(),
         [](const TrainingRunComparisonRecord& lhs,
            const TrainingRunComparisonRecord& rhs) {
+            if (lhs.try_note.empty() != rhs.try_note.empty()) {
+                return lhs.try_note.empty();
+            }
+            if (lhs.measure_key != rhs.measure_key) {
+                return lhs.measure_key < rhs.measure_key;
+            }
+            // No value ranks below every value.
+            if (lhs.test_rank != rhs.test_rank) {
+                return lhs.test_rank > rhs.test_rank;
+            }
             if (lhs.has_test_metrics != rhs.has_test_metrics) {
                 return lhs.has_test_metrics;
             }
             if (lhs.has_test_metrics &&
                 lhs.final_test_accuracy != rhs.final_test_accuracy) {
                 return lhs.final_test_accuracy > rhs.final_test_accuracy;
+            }
+            if (lhs.val_rank != rhs.val_rank) {
+                return lhs.val_rank > rhs.val_rank;
             }
             if (lhs.has_validation_metrics != rhs.has_validation_metrics) {
                 return lhs.has_validation_metrics;

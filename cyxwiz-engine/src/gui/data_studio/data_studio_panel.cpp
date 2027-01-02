@@ -4,6 +4,8 @@
 
 #include "data_studio_panel.h"
 
+#include "image_gallery_view.h"
+#include "sound_gallery_view.h"
 #include "../node_type_import_registry.h"
 #include "../../core/column_list.h"
 #include "../../core/node_executors/hypothesis_test_operator.h"
@@ -20,6 +22,7 @@
 #include "../../core/sql_editing.h"
 #include "../../core/dataset_picker_presentation.h"
 #include "../../core/image_index_service.h"
+#include "../../core/sound_index_service.h"
 #include "../node_editor.h"
 
 #include <algorithm>
@@ -37,8 +40,23 @@ DataStudioPanel::DataStudioPanel() {
     profile_->on_outliers = [this](const std::string& column) { ShowExplore(active_dataset_, ExploreTab::Outliers, column); };
     profile_->on_distribution = [this](const std::string& column) { ShowExplore(active_dataset_, ExploreTab::Distribution, column); };
     profile_->on_correlation = [this] { ShowExplore(active_dataset_, ExploreTab::Correlation); };
-    gallery_ = std::make_unique<ImageGalleryView>();
-    gallery_->on_open_index = [this](const std::string& index) { ShowExplore(index, ExploreTab::Query); };
+    profile_->on_samples = [this](const std::string& check) {
+        ShowExplore(active_dataset_, ExploreTab::Samples);
+        samples_->ShowCheck(check);
+    };
+    profile_->on_fix = [this](const std::string& check, size_t count) {
+        ShowPrepare(active_dataset_);
+        prepare_->ProposeFor(check, count);
+    };
+    leave_out_.on_show = [this] { ShowPrepare(active_dataset_); };
+    samples_ = std::make_unique<SamplesView>(leave_out_);
+    auto images = std::make_unique<ImageGalleryView>();
+    auto recordings = std::make_unique<SoundGalleryView>();
+    images_ = images.get();
+    recordings_ = recordings.get();
+    samples_->Add(std::move(images));
+    samples_->Add(std::move(recordings));
+    samples_->on_open_index = [this](const std::string& index) { ShowExplore(index, ExploreTab::Query); };
     missing_ = std::make_unique<MissingView>();
     missing_->on_open_query = [this](const std::string& sql) { ShowQuery(active_dataset_, sql); };
     missing_->on_open_profile = [this](const std::string& column) { ShowExplore(active_dataset_, ExploreTab::Profile, column); };
@@ -377,12 +395,17 @@ void DataStudioPanel::TellProfileItsNode() {
     profile_->SetDataInputNode(of->id, roles == of->parameters.end() ? std::string() : roles->second);
 }
 
+void DataStudioPanel::SetSounds(AudioPlayer* player, ClipView::GraphMelSource graph_mel) {
+    recordings_->Connect(player, std::move(graph_mel));
+    prepare_->SetPlayer(player);
+}
+
 void DataStudioPanel::SetActiveDataset(const std::string& dataset_name) {
     active_dataset_ = dataset_name;
     if (query_editor_) query_editor_->SetActiveDataset(dataset_name);
     if (profile_) profile_->SetActiveDataset(dataset_name);
     TellProfileItsNode();  // at once, not on the next refresh (a role edit right after a rail click)
-    if (gallery_) gallery_->SetDataset(dataset_name);
+    samples_->SetDataset(dataset_name);
     if (visualizer_) visualizer_->SetActiveDataset(dataset_name);
 }
 
@@ -481,14 +504,14 @@ void DataStudioPanel::RefreshView() {
         d.tabular = IsTabularDataset(entry);
         d.images = entry.modality == DatasetModality::Image && !d.tabular;
         if (!d.tabular && entry.modality == DatasetModality::Audio) d.unit = "clips";
-        if (!d.tabular && entry.modality == DatasetModality::PairedSpeech) d.unit = "recordings with text";
-        if (d.images) {
-            const ImageIndexStatus index = GetImageIndexStatus(d.name);
+        if (!d.tabular) {
+            const ImageIndexStatus index = d.images ? GetImageIndexStatus(d.name) : GetSoundIndexStatus(d.name);
             if (index.state == ImageIndexStatus::State::Building)
                 in.image_index_progress[d.name] = studio::Thousands(static_cast<int64_t>(index.done)) + " of " + studio::Thousands(static_cast<int64_t>(index.total));
         }
         in.datasets.push_back(std::move(d));
     }
+    ReleaseSoundIndexesOfUnloadedSets();
     // Validate and Publish use the first connected input in pin order.
     std::string pipeline_error;
     if (node_editor_ && (job_ == studio::Job::Validate || job_ == studio::Job::Publish)) {

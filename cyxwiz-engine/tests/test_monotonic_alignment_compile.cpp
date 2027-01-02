@@ -1,5 +1,5 @@
 // Monotonic Alignment at Compile (TOFIX251 251.16a, design tofix251_s16
-// sections 12, 15, 16 and 17): the aligner graph trains in Align mode, the
+// sections 12, 15, 16 and 17): the aligner graph trains without a durations pin, the
 // duration loss reads the aligner's Durations as its target (made by the
 // model, log(1 + target) allowed), the copy rule lets the recordings reach the
 // aligner's Frames pin and nothing else on a prediction's side, the made
@@ -60,7 +60,7 @@ void Unlink(Graph& g, int to_pin) {
 
 const std::string kCopy = "learns to copy it";
 
-// The section 15 graph compiles in Align mode.
+// The section 15 graph compiles, a column of durations beside it that no wire reads.
 void CheckGraphCompiles() {
     std::cout << "the aligner graph\n";
     Aligner a = AlignerGraph();
@@ -120,18 +120,10 @@ void CheckRefusals() {
         Aligner a = AlignerGraph();
         Unlink(a.g, a.g.Node(a.duration_loss).inputs.at(1).id);
         a.g.Field("durations", a.duration_loss, 1);
-        Check(ErrorNode(Compile(a.g), "In Align mode the durations come from a Monotonic Alignment node, not from "
-                                      "'Speech': wire the Monotonic Alignment node's Durations output where the "
-                                      "durations pin goes, or choose From a column on 'Speech'.") == "Speech",
-              "A1: the durations pin wired in Align mode");
-    }
-    {
-        // A2: an aligner with the durations from a column.
-        const Aligner a = AlignerGraph(12, {{"audio_durations", "column"}});
-        Check(ErrorNode(Compile(a.g), "Monotonic Alignment 'Aligner' finds the durations, and 'Speech' reads them "
-                                      "from the column 'durations': choose Align on 'Speech', or remove the Monotonic "
+        Check(ErrorNode(Compile(a.g), "Monotonic Alignment 'Aligner' finds the durations, and the pin 'durations' reads them from the column "
+                                      "'durations': unwire the pin and wire the node's Durations in its place, or remove the Monotonic "
                                       "Alignment node.") == "Aligner",
-              "A2: column mode with an aligner");
+              "the durations of a column wired beside an aligner");
     }
     {
         // A3: Frames straight from the audio pin, no Mel node.
@@ -226,7 +218,8 @@ void CheckRefusals() {
 void CheckCopyRule() {
     std::cout << "the copy rule and the aligner\n";
     const std::string audio_copy = "'Loss \xC2\xB7 audio' reads the audio as its target, and its prediction is made "
-                                   "from the audio: a model that reads its own target learns to copy it";
+                                   "from the audio: a model gives back rows of one size, and these have a length of their own. Wire "
+                                   "another pin to its Targets";
     {
         // The audio into the aligner's Means pin: a reader, refused.
         Aligner a = AlignerGraph();

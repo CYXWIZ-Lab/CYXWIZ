@@ -31,8 +31,8 @@ inline std::string Describe(const Images& entry, ReplayDigest& hash, std::string
 }
 
 inline std::string Describe(const Audio& entry, ReplayDigest& hash, std::string& folder) {
-    if (entry.paired || !entry.files.empty() || !entry.manifest || entry.manifest->rows.empty())
-        return "Replay requires a loaded clip manifest without paired speech.";
+    if (!entry.files.empty() || !entry.manifest || entry.manifest->rows.empty())
+        return "Replay requires a loaded clip manifest.";
     if (const auto changed = AudioManifestChange(entry); !changed.empty()) return changed;
     const auto& clips = *entry.manifest;
     folder = clips.fingerprint;

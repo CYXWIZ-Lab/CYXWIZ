@@ -77,6 +77,8 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
     const std::string label_col  = ctx.label_column;
     const std::string time_col   = ctx.time_column;
     const auto selected_columns  = ctx.selected_columns;
+    const auto as_written        = ctx.as_written;
+    const auto loaded            = ctx.loaded;
     const std::string ingestion_cache_directory =
         cyxwiz::ProjectManager::Instance().GetIngestionCachePath();
 
@@ -102,7 +104,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
          decimal_point, quote_char,
          use_threads,
          missing_tokens, skip_rows, max_rows, force_disk, label_col, time_col,
-         selected_columns, ingestion_cache_directory, state]
+         selected_columns, as_written, loaded, ingestion_cache_directory, state]
         (cyxwiz::LambdaTask& task) {
             try {
                 task.ReportProgress(0.05f, "Preparing " + file_type + " source");
@@ -144,7 +146,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                               path, name, has_header, delim, skip_rows, max_rows,
                               force_disk, missing_tokens, selected_columns,
                               decimal_point, use_threads, csv_progress, &load_status,
-                              ingestion_cache_directory, quote_char);
+                              ingestion_cache_directory, quote_char, as_written);
                     task.ReportProgress(0.9f, "Finalizing");
 
                     if (backend == cyxwiz::DataRegistry::TabularLoadBackend::InMemory) {
@@ -198,7 +200,8 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                             : parquet
                             ? "Failed to load Parquet. Check that the file is a Parquet file "
                               "and the selected columns exist."
-                            : "Failed to load CSV. Check delimiter/header; if "
+                            : "Failed to load CSV" + (load_status.empty() ? std::string(". ") : ": " + load_status + ". ") +
+                              "Check delimiter/header; if "
                               "metadata precedes the header, set Skip first N "
                               "source rows.";
                     }
@@ -221,11 +224,11 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                                               ? "; " + cyxwiz::data_input_view::FormatCount(text.summary.replaced) +
                                                     " bytes that are not UTF-8 replaced"
                                               : std::string());
-                        dataset = reg.RegisterArrowTable(text.table, name);
+                        dataset = reg.RegisterArrowTable(text.table, name, path);
                     } else if (file_type == "zip_text") {
                         dataset = reg.RegisterArrowTable(
                             LoadZipTextSelection(path, archive_member, {},
-                                [&task] { return task.ShouldStop(); }), name);
+                                [&task] { return task.ShouldStop(); }), name, path);
                     } else if (file_type == "json") {
                         dataset = reg.LoadJSONToArrow(path, name,
                             json_lines || std::filesystem::path(path).extension() == ".jsonl");
@@ -244,7 +247,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                                 "Selected columns do not match the loaded schema";
                         } else {
                             dataset = reg.RegisterArrowTable(
-                                projected->GetArrowTable(), name);
+                                projected->GetArrowTable(), name, path);
                         }
                     }
                     task.ReportProgress(0.9f, "Finalizing");
@@ -286,6 +289,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                     }
                     if (!state->success) reg.UnregisterTabularDataset(name);
                 }
+                if (state->success && state->audit_errors == 0 && loaded && !task.ShouldStop()) loaded();
             } catch (const std::exception& e) {
                 state->success = false;
                 state->message = std::string("Error: ") + e.what();

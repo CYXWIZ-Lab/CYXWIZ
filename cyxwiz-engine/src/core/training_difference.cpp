@@ -106,6 +106,8 @@ std::string PlanChanges(const TrainingRunPlan& a, const TrainingRunPlan& b) {
     field(a.optimizer != b.optimizer || a.optimizer_hyperparameters != b.optimizer_hyperparameters, "optimizer");
     field(a.learning_rate != b.learning_rate, "learning rate");
     field(a.schedule_over_epochs != b.schedule_over_epochs, "schedule");
+    field(a.stop_after_steps != b.stop_after_steps || a.stop_after_minutes != b.stop_after_minutes, "stop after");
+    field(a.validation_batch_size != b.validation_batch_size, "validation batch size");
     const bool same = std::equal(a.losses.begin(), a.losses.end(), b.losses.begin(), b.losses.end(),
         [](const auto& x, const auto& y) {
             return std::tie(x.node_id, x.label, x.name, x.parameters, x.weight) ==

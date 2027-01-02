@@ -241,9 +241,7 @@ nlohmann::json EventToJson(const TrainingTraceEvent& event) {
         {"batch", event.batch},
         {"total_batches", event.total_batches},
         {"loss", event.loss},
-        {"accuracy", event.accuracy},
         {"validation_loss", event.validation_loss},
-        {"validation_accuracy", event.validation_accuracy},
         {"duration_ms", event.duration_ms},
         {"run_ms", event.run_ms},
         {"cpu_allocated_bytes", event.cpu_allocated_bytes},
@@ -345,6 +343,8 @@ nlohmann::json EventToJson(const TrainingTraceEvent& event) {
             {"conversion_ms", v.conversion_ms}
         };
     }
+    if (IsAccuracy(event.accuracy)) result["accuracy"] = event.accuracy;
+    if (IsAccuracy(event.validation_accuracy)) result["validation_accuracy"] = event.validation_accuracy;
     if (event.reading) result["reading"] = *event.reading;
     if (event.training_task) result["training_task"] = true;
     return result;
@@ -379,9 +379,9 @@ TrainingTraceEvent EventFromJson(const nlohmann::json& j) {
     event.batch = j.value("batch", 0);
     event.total_batches = j.value("total_batches", 0);
     event.loss = j.value("loss", 0.0f);
-    event.accuracy = j.value("accuracy", 0.0f);
+    event.accuracy = j.value("accuracy", kNoAccuracy);
     event.validation_loss = j.value("validation_loss", 0.0f);
-    event.validation_accuracy = j.value("validation_accuracy", 0.0f);
+    event.validation_accuracy = j.value("validation_accuracy", kNoAccuracy);
     event.duration_ms = j.value("duration_ms", 0.0f);
     event.run_ms = j.value("run_ms", -1.0);
     event.cpu_allocated_bytes = j.value("cpu_allocated_bytes", uint64_t{0});
@@ -518,7 +518,7 @@ void PopulateLatestResult(TrainingTraceSummary& summary) {
     if (train.epoch) {
         summary.latest_epoch = std::max(train.epoch, summary.latest_epoch);
         summary.latest_loss = train.loss;
-        summary.latest_accuracy = ScoreIsPercent(summary.scores.kind) ? train.value.value_or(0.f) : 0.f;
+        summary.latest_accuracy = ScoreIsPercent(summary.scores.kind) ? train.value.value_or(kNoAccuracy) : kNoAccuracy;
     }
 }
 
@@ -1379,7 +1379,7 @@ void TrainingTraceCollector::RecordEpochMetrics(RunScore train, RunScore validat
     scores_.train = train;
     scores_.batch_pending = false;
     scores_.validation_skipped = !measured;
-    if (ScoreIsPercent(scores_.kind)) event.accuracy = train.value.value_or(0.f);
+    if (ScoreIsPercent(scores_.kind)) event.accuracy = train.value.value_or(kNoAccuracy);
     event.reading = std::make_shared<RunScore>(train);
     PopulateStageExecutionContext(event);
     PopulateMemorySnapshot(event);
@@ -1395,7 +1395,7 @@ void TrainingTraceCollector::RecordEpochMetrics(RunScore train, RunScore validat
         validation.sequence = event.sequence;
         scores_.validation = validation;
         event.validation_loss = validation.loss;
-        if (ScoreIsPercent(scores_.kind)) event.validation_accuracy = validation.value.value_or(0.f);
+        if (ScoreIsPercent(scores_.kind)) event.validation_accuracy = validation.value.value_or(kNoAccuracy);
         event.reading = std::make_shared<RunScore>(validation);
     }
     events_.push_back(std::move(event));
@@ -1453,7 +1453,7 @@ void TrainingTraceCollector::RecordCheckpointRestored(
     const std::string& checkpoint_path,
     float validation_loss,
     float validation_accuracy,
-    std::optional<float> best_c_index,
+    std::optional<float> best_measure,
     int64_t step) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (run_id_.empty()) {
@@ -1476,8 +1476,7 @@ void TrainingTraceCollector::RecordCheckpointRestored(
     active.loss = validation_loss;
     active.step = step;
     if (ScoreIsPercent(scores_.kind)) active.value = validation_accuracy;
-    if (scores_.kind == RunMetric::Concordance && best_c_index && *best_c_index >= 0.f)
-        active.value = best_c_index;
+    if (IsOwnMeasure(scores_.kind) && best_measure) active.value = best_measure;
     // A resumed run can restore a checkpoint saved before this trace started.
     if (!scores_.best.epoch) {
         scores_.best = active;
@@ -1517,7 +1516,7 @@ void TrainingTraceCollector::RecordHeldOutTestMetrics(
     event.thread_id = TraceThreadIdText();
     event.epoch = test.epoch;
     event.loss = test.loss;
-    if (ScoreIsPercent(scores_.kind)) event.accuracy = test.value.value_or(0.f);
+    if (ScoreIsPercent(scores_.kind)) event.accuracy = test.value.value_or(kNoAccuracy);
     test.sequence = next_sequence_ + 1;
     scores_.test = test;
     event.reading = std::make_shared<RunScore>(test);

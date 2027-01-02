@@ -8,10 +8,17 @@
 #include "audio_manifest.h"
 #include "data_registry.h"
 #include "dataset_catalog.h"
+#include "data_types.h"
+#include "media_row_filter_index.h"
 #include "arrow_dataset.h"
 #include "parquet_backed_dataset.h"
 #include "annotation_manager.h"
+#include "column_checks.h"
+#include "picture_reader.h"
+#include "sound_reader.h"
 #include "prepared_image_set.h"
+#include "project_data_path.h"
+#include "project_manager.h"
 #include "sha256_digest.h"
 #include <spdlog/spdlog.h>
 #include <chrono>
@@ -116,18 +123,11 @@ const AnnotationManager& DataRegistry::GetAnnotationManager() const {
 std::shared_ptr<ArrowDataset> DataRegistry::LoadArrowTable(
     const std::string& path, const std::string& name) {
 
-    std::lock_guard<std::mutex> lock(mutex_);
-
     // Generate unique name if not provided
     std::string dataset_name = name.empty() ? GenerateUniqueName("arrow_data") : name;
 
-    // Check if already loaded
-    if (arrow_datasets_.find(dataset_name) != arrow_datasets_.end()) {
-        spdlog::warn("Arrow dataset '{}' already loaded, returning existing instance", dataset_name);
-        return arrow_datasets_[dataset_name];
-    }
-
-    // Load from file using ArrowDataset factory
+    // A table of that name is replaced: it may be a part of the file, or the
+    // file as it was. Read outside the lock, which the UI thread takes.
     auto dataset = ArrowDataset::FromFile(path, dataset_name);
     if (!dataset) {
         spdlog::error("Failed to load Arrow dataset from: {}", path);
@@ -135,11 +135,12 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadArrowTable(
     }
 
     // Store in registry
+    std::lock_guard<std::mutex> lock(mutex_);
     InvalidateTabularPublicationUnlocked(dataset_name);
     arrow_datasets_[dataset_name] = dataset;
     parquet_backed_datasets_.erase(dataset_name);
     sparse_feature_datasets_.erase(dataset_name);
-    ForgetTabularSourcePathUnlocked(dataset_name);
+    RememberTabularSourcePathUnlocked(dataset_name, path);
     last_access_times_[dataset_name] = std::chrono::steady_clock::now();
 
     spdlog::info("Loaded Arrow dataset '{}': {} rows, {} columns, {} bytes",
@@ -163,7 +164,7 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadArrowTable(
 }
 
 std::shared_ptr<ArrowDataset> DataRegistry::RegisterArrowTable(
-    std::shared_ptr<arrow::Table> table, const std::string& name) {
+    std::shared_ptr<arrow::Table> table, const std::string& name, const std::string& source_path) {
 
     std::lock_guard<std::mutex> lock(mutex_);
 
@@ -181,7 +182,8 @@ std::shared_ptr<ArrowDataset> DataRegistry::RegisterArrowTable(
     arrow_datasets_[dataset_name] = dataset;
     parquet_backed_datasets_.erase(dataset_name);
     sparse_feature_datasets_.erase(dataset_name);
-    ForgetTabularSourcePathUnlocked(dataset_name);
+    if (source_path.empty()) ForgetTabularSourcePathUnlocked(dataset_name);
+    else RememberTabularSourcePathUnlocked(dataset_name, source_path);
     last_access_times_[dataset_name] = std::chrono::steady_clock::now();
 
     spdlog::debug("{} Arrow dataset '{}': {} rows, {} columns, {} bytes",
@@ -195,6 +197,7 @@ std::shared_ptr<ArrowDataset> DataRegistry::RegisterArrowTable(
     if (on_loaded_) {
         DatasetInfo info;
         info.name = dataset_name;
+        info.path = source_path;
         info.num_samples = dataset->GetNumRows();
         info.memory_usage = dataset->GetMemoryUsage();
         info.is_loaded = true;
@@ -309,11 +312,10 @@ void DataRegistry::RememberTabularSourcePathUnlocked(
     if (name.empty() || normalized.empty()) return;
 
     InvalidateTabularPublicationUnlocked(name);
+    // The file is found by the newest name; an older one still knows it.
     if (auto old_name = tabular_dataset_by_source_path_.find(normalized);
         old_name != tabular_dataset_by_source_path_.end() && old_name->second != name) {
         InvalidateTabularPublicationUnlocked(old_name->second);
-        tabular_source_paths_by_name_.erase(old_name->second);
-        source_stamps_.erase(old_name->second);
     }
 
     if (auto old_path = tabular_source_paths_by_name_.find(name);
@@ -533,6 +535,11 @@ void DataRegistry::UnregisterAudioDataset(const std::string& name) {
     if (it != audio_dataset_entries_.end()) {
         InvalidateTabularPublicationUnlocked(name);
         audio_dataset_entries_.erase(it);
+        const std::string index = ImageIndexName(name);
+        if (arrow_datasets_.erase(index) > 0) {
+            InvalidateTabularPublicationUnlocked(index);
+            last_access_times_.erase(index);
+        }
         spdlog::debug("UnregisterAudioDataset '{}'", name);
     }
 }
@@ -708,7 +715,17 @@ const bool kGraphDatasetCatalogInstalled = [] {
     catalog.source_path = [](const std::string& name) {
         return DataRegistry::Instance().GetTabularSourcePath(name);
     };
+    catalog.saved_path = [](const std::string& saved) {
+        return ResolveProjectDataPath(saved, ProjectManager::Instance().CopyProjectRoot());
+    };
+    catalog.row_filter = FilterMediaRows;
     SetGraphDatasetCatalog(std::move(catalog));
+    TypesOfData::Instance().SetReader(kPictureType, MakePictureReader);
+    TypesOfData::Instance().SetReader(kSoundType, MakeSoundReader);
+    TypesOfData::Instance().SetCheck(kSoundType, CheckSoundCells);
+    TypesOfData::Instance().SetCheck(kTextType, CheckTextCells);
+    TypesOfData::Instance().SetCheck(kCategoryType, CheckCategoryCells);
+    TypesOfData::Instance().SetCheck(kNumberListType, CheckNumberListCells);
     return true;
 }();
 

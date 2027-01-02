@@ -3,9 +3,12 @@
 // Graph walks shared by training_input_preparation.cpp and
 // prepared_step_run.cpp (TOFIX178 S0-f2).
 
+#include "column_role_exclusions.h"
 #include "graph_fingerprint.h"
+#include "graph_label_column.h"
 #include "graph_topology_utils.h"
 #include "loss_node_types.h"
+#include "speaker_layers.h"
 
 #include <set>
 #include <string>
@@ -121,23 +124,28 @@ inline std::string DatasetName(const gui::MLNode& node) {
 }
 
 // A time-to-event graph's event column (TOFIX269 269.1): the Data Split's
-// Event column when it names one, else the Data Input's, spaces trimmed.
+// Event column when it names one, else the Data Input's.
 // The one rule for the compiler, the pipeline run's split policy and the
 // views (TOFIX272).
 inline std::string EventColumnOf(const gui::MLNode& data_input, const gui::MLNode* split) {
-    const auto trimmed = [](const gui::MLNode& node) {
-        const auto it = node.parameters.find("event_column");
-        if (it == node.parameters.end()) return std::string();
-        const std::string& value = it->second;
-        const auto first = value.find_first_not_of(" \t\r\n");
-        if (first == std::string::npos) return std::string();
-        return value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1);
-    };
     if (split) {
-        std::string event = trimmed(*split);
+        std::string event = DeclaredColumn(*split, "event_column");
         if (!event.empty()) return event;
     }
-    return trimmed(data_input);
+    return ChosenColumn(data_input, "event_column");
+}
+
+// The column whose rows stay in one part of the split: the Data Split's Keep
+// together when it names one, else the Data Input's column with the use Group.
+// One rule for the compiler and the pipeline run's split policy.
+inline std::string GroupColumnOf(const gui::MLNode& data_input, const gui::MLNode* split) {
+    if (split) {
+        std::string group = DeclaredColumn(*split, kSplitGroupColumnParameter);
+        if (!group.empty()) return group;
+    }
+    for (auto& [column, role] : RoleKeptOutColumns(data_input, DataInputLabelColumn(data_input), nullptr))
+        if (role == "group") return column;
+    return {};
 }
 
 // `node` and every node before it.

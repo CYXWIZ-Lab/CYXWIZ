@@ -1,5 +1,7 @@
 #include "data_studio_presentation.h"
 
+#include "sound_nodes.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -100,6 +102,10 @@ bool IsImageStepType(NodeType type) {
         default:
             return false;
     }
+}
+
+bool IsSoundStepType(NodeType type) {
+    return IsRecordingStepNode(type) || IsAudioFeatureNode(type) || type == NodeType::AudioAugmentation;
 }
 
 std::string Thousands(int64_t n) {
@@ -253,14 +259,30 @@ TrainingReader TrainingReaderOf(const Input& in, const ViewIndex& lookup) {
 
 // Where a Data Split input's rows come from, walking the flow back from the
 // node linked to that input. A step's run result is what training reads
-// (SQL, Text Clean, a recipe ...); a Quality Analyzer only leaves files of its
-// own source out (as the compiler treats it), so the walk goes through it to
-// the Data Input; a Data Input gives its loaded dataset.
+// (SQL, Text Clean, a recipe ...); a Quality Analyzer, and a Row Filter over
+// pictures or recordings, only leave files of their source out (as the compiler
+// treats them), so the walk goes through them to the Data Input; a Data Input
+// gives its loaded dataset.
 struct SplitSource {
     const Dataset* dataset = nullptr;
     std::string label;    // "Cats_Dogs Data, after Quality Analyzer"
     std::string problem;  // why there are no rows yet
 };
+
+bool LeavesFilesOut(const ViewIndex& lookup, const GraphNode& step) {
+    if (step.type == NodeType::QualityAnalyzer) return true;
+    if (step.type != NodeType::FilterRows) return false;
+    const GraphNode* n = &step;
+    for (size_t left = lookup.nodes.size(); n && left > 0; --left) {
+        if (IsDataInput(*n)) {
+            const Dataset* source = lookup.Source(*n);
+            return source && !source->tabular;
+        }
+        if (n->type != NodeType::FilterRows && n->type != NodeType::QualityAnalyzer) return false;
+        n = n->input_from.empty() || n->input_from[0] < 0 ? nullptr : lookup.Node(n->input_from[0]);
+    }
+    return false;
+}
 
 SplitSource TraceSplitSource(const ViewIndex& lookup, int from) {
     std::vector<std::string> filters;
@@ -278,7 +300,7 @@ SplitSource TraceSplitSource(const ViewIndex& lookup, int from) {
             if (!out.dataset) out.problem = "\"" + n->name + "\" is not loaded";
             return out;
         }
-        if (n->type == NodeType::QualityAnalyzer) {
+        if (LeavesFilesOut(lookup, *n)) {
             filters.push_back(n->name);
             n = n->input_from.empty() || n->input_from[0] < 0 ? nullptr : lookup.Node(n->input_from[0]);
             continue;
@@ -478,25 +500,34 @@ View Build(const Input& in) {
     std::array<std::vector<const GraphNode*>, kJobCount> per_job;
     for (const auto& n : in.nodes) {
         Job job;
+        if (n.type == NodeType::FilterRows && LeavesFilesOut(lookup, n)) continue;  // a step of the recipe, below
         if (JobOf(n.type, job) && !(n.type == NodeType::Subgraph && !n.recipe)) per_job[static_cast<size_t>(job)].push_back(&n);
     }
-    size_t recipes = 0, checks = 0, checks_ran = 0, checks_passed = 0, inputs = 0, image_steps = 0;
+    size_t recipes = 0, checks = 0, checks_ran = 0, checks_passed = 0, inputs = 0;
     std::string recipe_name;
-    std::vector<const GraphNode*> image_nodes;
+    // What Prepare's recipe of pictures or recordings shows. A Resize is no step.
+    std::vector<const GraphNode*> media_nodes;
+    size_t media_steps = 0;
+    bool pictures = false, recordings = false;
     for (const auto& n : in.nodes) {
-        if (IsImageStepType(n.type)) image_nodes.push_back(&n);
+        const bool picture = IsImageStepType(n.type), recording = IsSoundStepType(n.type);
+        const bool filter = n.type == NodeType::FilterRows && LeavesFilesOut(lookup, n);
+        pictures = pictures || picture;
+        recordings = recordings || recording;
+        if (picture || recording || filter) media_nodes.push_back(&n);
+        if ((picture && n.type != NodeType::Resize) || recording || filter) ++media_steps;
         if (n.recipe) {
             ++recipes;
             recipe_name = n.name;
         }
         if (IsDataInput(n)) ++inputs;
-        if (IsImageStepType(n.type) && n.type != NodeType::Resize) ++image_steps;
         if (IsCheck(n)) {
             ++checks;
             if (n.ran && !n.stale) ++checks_ran;
             if (CheckPassed(n)) ++checks_passed;
         }
     }
+    const std::string media_step = pictures ? "image step" : recordings ? "sound step" : "step";
     for (size_t j = 0; j < kJobCount; ++j) {
         JobView& jv = v.jobs[j];
         jv.job = static_cast<Job>(j);
@@ -504,14 +535,14 @@ View Build(const Input& in) {
         for (const GraphNode* n : per_job[j]) jv.node_ids.push_back(n->id);
         AddChips(jv, per_job[j]);
         const size_t count = per_job[j].size();
-        // An image graph's Prepare is its image steps: one chip naming them.
-        if (jv.job == Job::Prepare && count == 0 && !image_nodes.empty()) {
-            NodeChip chip{"image steps", "", {}};
-            for (size_t i = 0; i < image_nodes.size(); ++i) {
-                chip.ids.push_back(image_nodes[i]->id);
-                if (i < 3) chip.note += (i ? ", " : "") + image_nodes[i]->name;
+        // The Prepare of pictures or recordings is their steps: one chip naming them.
+        if (jv.job == Job::Prepare && count == 0 && !media_nodes.empty()) {
+            NodeChip chip{media_step + "s", "", {}};
+            for (size_t i = 0; i < media_nodes.size(); ++i) {
+                chip.ids.push_back(media_nodes[i]->id);
+                if (i < 3) chip.note += (i ? ", " : "") + media_nodes[i]->name;
             }
-            if (image_nodes.size() > 3) chip.note += ", \xE2\x80\xA6";
+            if (media_nodes.size() > 3) chip.note += ", \xE2\x80\xA6";
             jv.node_ids = chip.ids;
             jv.chips.push_back(std::move(chip));
         }
@@ -523,8 +554,8 @@ View Build(const Input& in) {
             case Job::Prepare:
                 jv.state = recipes ? Plural(recipes, "recipe", "recipes")
                            : count ? Plural(count, "step", "steps")
-                           // An image graph's steps (Prepare shows its image recipe).
-                           : image_steps ? Plural(image_steps, "image step", "image steps")
+                           // Of pictures or recordings (Prepare shows their recipe).
+                           : media_steps ? Plural(media_steps, media_step.c_str(), (media_step + "s").c_str())
                                          : "none yet";
                 break;
             case Job::Validate:
@@ -576,10 +607,8 @@ View Build(const Input& in) {
                        : !d->unit.empty() ? Thousands(static_cast<int64_t>(d->rows)) + " " + d->unit
                                          : Thousands(static_cast<int64_t>(d->rows)) + " \xC3\x97 " + std::to_string(d->columns);
             if (d->images && row.source_note.empty() && !n.folder_path.empty()) row.source_note = "image folder, class folders";
-            // Audio is never shown as a table: a folder of clips, or a table
-            // file of recordings with their text.
+            // Audio is never shown as a table: a folder of clips.
             if (d->unit == "clips" && row.source_note.empty()) row.source_note = "audio folder";
-            if (d->unit == "recordings with text") row.source_note = "paired speech file";
             row.dataset = d->name;
             row.tone = Tone::Ok;
         } else {
@@ -626,12 +655,13 @@ View Build(const Input& in) {
             item.tip += (item.tip.empty() ? "" : "\n") + std::string("Open its dialog and Apply, or run the graph, to load it.");
         }
         sources.items.push_back(std::move(item));
-        if (!source || !source->images) continue;
-        // Its index table, one row per image, so the table tools work on images.
+        if (!source || source->tabular) continue;
+        // Its index table, one row per image or recording, so the table tools work on them.
         RailItem index;
         index.kind = RailItem::Kind::ImageIndex;
         index.label = source->name + "_index";
-        index.tip = "One row per image: path, label, size, bytes (and quality once measured).";
+        index.tip = source->images ? "One row per image: path, label, size, bytes (and quality once measured)."
+                                   : "One row per recording: path, label, length, sample rate, level, silence, and what was found.";
         if (const Dataset* table = lookup.Named(index.label)) {
             index.dataset = table->name;
             index.meta = Thousands(static_cast<int64_t>(table->rows)) + " \xC3\x97 " + std::to_string(table->columns);

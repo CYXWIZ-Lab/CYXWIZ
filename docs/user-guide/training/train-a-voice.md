@@ -80,8 +80,9 @@ Four losses train it together: the Mel frames (weight 1), the timing means
 2. Beside them, write a table with the columns `file` and `text`. The text is
    what is said, word for word. Write numbers and abbreviations as they are
    spoken: `twenty five`, not `25`.
-3. In the Data Input, choose the table as **Paired speech**, set **Durations** to
-   **Align in the Engine** and **Sample rate** to the recordings'.
+3. In the Data Input, choose the table. On **Columns**, `file` is a **Sound**
+   and `text` a **Text** column. Select `file` and set its **Sample rate** to
+   the recordings'.
 4. In the Mel Spectrogram, keep the settings at 22,050 Hz. At another rate, set
    **FFT size** to about 46 ms and **Hop** to about 12 ms of samples.
 5. In **Pitch**, 65 to 600 Hz fits speech.

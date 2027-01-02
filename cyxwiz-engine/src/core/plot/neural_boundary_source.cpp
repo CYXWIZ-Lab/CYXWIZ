@@ -306,6 +306,7 @@ TrainingConfiguration NeuralBoundaryReadConfig(const TrainingConfiguration& trai
     raw.preprocessing.has_normalization = false;
     raw.preprocessing.norm_measured = false;
     raw.balance_classes = false;
+    raw.loader = {};
     raw.num_workers = 0;
     return raw;
 }
@@ -332,7 +333,7 @@ std::string NeuralBoundaryRefusal(const TrainingConfiguration& t, size_t feature
     if (t.sequence_batch.enabled || t.is_time_series || tokens || t.preprocessing_domain == PreprocessingDomain::Text ||
         t.preprocessing_domain == PreprocessingDomain::Audio || t.input_shape.size() > 1)
         return no + "it reads sequences (text, tokens, audio or time windows), not one row of features.";
-    if (!t.multi_input_layer_node_ids.empty())
+    if (t.HasFields() || !t.multi_input_layer_node_ids.empty())
         return no + "it takes several inputs; a boundary is drawn for a model that reads one row of features.";
     if (sparse_rows)
         return no + "it reads sparse rows (thousands of word counts); two of them say nothing about how it decides.";

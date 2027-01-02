@@ -32,7 +32,7 @@ inline bool ReadAudioClipMode(const std::string& word, AudioClipMode& mode) {
     return false;
 }
 
-// Where a paired speech source's per-character durations (Mel frames) come
+// Where an old graph of recordings with their texts has the characters' lengths
 // from (TOFIX251 251.11): aligned in the Engine, or a column of the file.
 enum class AudioDurationsMode {
     Align,

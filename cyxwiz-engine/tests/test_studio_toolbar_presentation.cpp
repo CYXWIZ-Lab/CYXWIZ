@@ -67,11 +67,21 @@ void CheckCanvasCatalog() {
                 const auto level = canvas::AtZoom(zoom);
                 const auto box = canvas::Card(0, 0, zoom, level);
                 const auto footer = canvas::FooterHeight(box, level);
-                const auto before = draw->VtxBuffer.Size;
-                studio_cards::Draw(*draw, node, {50, 50}, {50 + box.width, 50 + box.height - footer},
-                                   zoom, level, IM_COL32(70, 150, 210, 255), icons, glyph, false, true, 0, {}, footer);
-                Check(draw->VtxBuffer.Size > before, "Card produced draw geometry");
-                ++draws;
+                const auto rows = cyxwiz::studio_toolbar::FitPins(node.outputs.size(), box.height - footer, 14 * zoom);
+                const auto drawn = [&](const std::vector<std::string>& names) {
+                    const auto before = draw->VtxBuffer.Size;
+                    studio_cards::Draw(*draw, node, {50, 50}, {50 + box.width, 50 + box.height - footer},
+                                       zoom, level, IM_COL32(70, 150, 210, 255), icons, glyph, false, true, 0, {}, footer,
+                                       {names, rows.offset, rows.pitch});
+                    ++draws;
+                    return draw->VtxBuffer.Size - before;
+                };
+                const int plain = drawn({});
+                Check(plain > 0, "Card produced draw geometry");
+                if (node.outputs.size() == 4)  // a card with a symbol shows the names, one without does not
+                    Check((drawn({"text", "speaker", "audio", "durations"}) > plain) ==
+                              (level != canvas::Detail::Overview),
+                          "The names of the pins are drawn where the card shows its symbol");
             }
             ImGui::Render();
         }
@@ -311,7 +321,23 @@ int main() {
     canvas::FitCards(vertical, 1);
     Check(vertical[0].Top() > vertical[1].Top() + vertical[1].height, "Vertical neighbors");
     Check(vertical[2].width == 300 && vertical[1].Left() + vertical[1].width < vertical[2].Left(),
-          "Task body and named pin bounds are fixed");
+          "Task bodies are fixed");
+    // The four names of a speech set's Data Loader: on its card wherever a card shows its symbol
+    for (int step = 65; step <= 200; ++step) {
+        const float z = step / 100.f;
+        const auto level = canvas::AtZoom(z);
+        const auto card = canvas::Card(0, 0, z, level);
+        const float height = card.height - canvas::FooterHeight(card, level);
+        const auto rows = FitPins(4, height, 14 * z);
+        const float size = canvas::PinNameSize(rows.pitch, rows.offset, 16, 70, card.width, height);
+        Check(size >= 8 && size <= rows.pitch, "The pins' names are readable, a row each");
+        Check(rows.offset >= height * canvas::kSymbolTop &&
+                  rows.offset + 4 * rows.pitch <= height * canvas::kSymbolBottom,
+              "The names stay between the title and the setting");
+    }
+    Check(canvas::PinNameSize(7, 40, 16, 70, 180, 100) == 0, "No names too small to read");
+    Check(canvas::PinNameSize(14, 46, 16, 100, 180, 148) == 0, "Long names leave the symbol its room");
+    Check(canvas::PinNameSize(14, 11, 16, 70, 180, 78) == 0, "No names over the title of a card made small");
     std::vector<canvas::Box> tight{canvas::Card(0, 0, 1, Detail::Full), canvas::Card(48, 0, 1, Detail::Full), canvas::Card(0, 52, 1, Detail::Full)};
     canvas::FitCards(tight, 1);
     Check(canvas::CompactActions(tight, Detail::Full), "Tight cards trigger the shared compact fallback");

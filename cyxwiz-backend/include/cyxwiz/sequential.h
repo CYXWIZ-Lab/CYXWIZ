@@ -216,6 +216,12 @@ public:
     // with the weights.
     virtual std::vector<std::string> GetStateNames() const { return {}; }
 
+    // The names among GetParameters() that weight decay, and an L1 or L2
+    // penalty in the loss, must leave alone, whatever the training's settings:
+    // single values with a meaning of their own, such as a learned scale,
+    // which a pull towards 0 would change.
+    virtual std::vector<std::string> GetNoDecayNames() const { return {}; }
+
     // For memory estimates: the elements the module keeps from one training
     // step to the next beyond its output, per sample of sample_input_shape (no
     // batch axis): what its forward caches for the backward pass, such as
@@ -2460,6 +2466,11 @@ public:
     // The "layerN.name" keys of GetParameters() that belong to frozen layers:
     // kept and saved, never stepped, and no gradient is reported for them.
     std::set<std::string> GetFrozenParameterNames() const;
+
+    // The "layerN.name" keys of GetParameters() that take no weight decay and
+    // no L1 or L2 penalty, whatever the training's settings
+    // (Module::GetNoDecayNames). UpdateParameters tells the optimizer.
+    std::set<std::string> GetNoDecayParameterNames() const;
 
     /**
      * @brief Apply optimizer to all parameters

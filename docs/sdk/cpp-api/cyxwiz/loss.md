@@ -24,6 +24,7 @@ This header declares nothing of its own. It includes:
 - [`cyxwiz/losses/audio.h`](losses/audio.md)
 - [`cyxwiz/losses/classification.h`](losses/classification.md)
 - [`cyxwiz/losses/loss_base.h`](losses/loss_base.md)
+- [`cyxwiz/losses/matching_pairs.h`](losses/matching_pairs.md)
 - [`cyxwiz/losses/metric_learning.h`](losses/metric_learning.md)
 - [`cyxwiz/losses/probability.h`](losses/probability.md)
 - [`cyxwiz/losses/regression.h`](losses/regression.md)

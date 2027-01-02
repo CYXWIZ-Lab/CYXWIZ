@@ -178,7 +178,7 @@ Inputs, and what each command prints.
   you want to compare in one file. With **Rank inside each**, the rows of one
   group must be together. A blend by **mean** depends on the row alone.
 - **Every row you give is scored.** When the graph's only Data Input has
-  **Limit dataset rows** on, the model learns from those first rows, and the
+  **Limit rows** on, the model learns from those first rows, and the
   package still reads the whole file of new rows. A limit on a CSV or TSV file
   that is one of several, or that comes before another graph, is refused.
 - **Times are read as UTC**, as the Engine reads them, whatever time zone the

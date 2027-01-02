@@ -229,11 +229,11 @@ SmokeCapability CompiledSmokeCapability(const TrainingConfiguration& config) {
         result.alternative = "Use Preflight to check every head, then Train for joint optimization.";
     } else if (config.sequence_batch.enabled) {
         result.reason = "Sequence Batcher needs window and token masks that Smoke Run cannot verify.";
-    } else if (LossComparesRows(config.loss_type)) {
+    } else if (IsTimeToEventLossType(config.loss_type)) {
         result.alternative = "Use Local Debug to inspect peers from one split. Train to evaluate the full risk set.";
         result.reason = "A bounded batch cannot guarantee complete Cox risk sets.";
     } else if (config.HasFields()) {
-        result.reason = "Named input parts need the paired training path.";
+        result.reason = "Smoke Run does not read a Data Loader's named pins.";
     }
     if (!result.reason.empty()) {
         result.supported = false;
@@ -698,8 +698,8 @@ DebugTraceRecord BuildStudioDebuggerRunSummaryTrace(const StudioDebuggerSnapshot
                               {"train_samples", smoke.train_samples},
                               {"samples_seen", smoke.samples_seen},
                               {"batches_seen", smoke.batches_seen},
-                              {"average_loss", smoke.average_loss},
-                              {"last_accuracy", smoke.last_accuracy}};
+                              {"average_loss", smoke.average_loss}};
+    if (IsAccuracy(smoke.last_accuracy)) trace.payload["smoke"]["last_accuracy"] = smoke.last_accuracy;
     if (snapshot.has_debug_result) {
         const auto& debug = snapshot.debug_result;
         nlohmann::json local = {{"success", debug.success},
@@ -789,7 +789,7 @@ bool ApplyStudioDebuggerRunSummaryTrace(StudioDebuggerSnapshot& snapshot) {
             snapshot.smoke_result.samples_seen = smoke.value("samples_seen", 0);
             snapshot.smoke_result.batches_seen = smoke.value("batches_seen", 0);
             snapshot.smoke_result.average_loss = smoke.value("average_loss", 0.0f);
-            snapshot.smoke_result.last_accuracy = smoke.value("last_accuracy", 0.0f);
+            snapshot.smoke_result.last_accuracy = smoke.value("last_accuracy", kNoAccuracy);
         }
         if (payload.contains("local_debug") && payload["local_debug"].is_object()) {
             const auto& local = payload["local_debug"];

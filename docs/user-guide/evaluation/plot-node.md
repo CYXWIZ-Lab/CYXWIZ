@@ -47,6 +47,8 @@ The node is not a pipeline step: training skips it.
 - A Preparation Recipe runs as its steps, as the Data Pipeline runs it: the
   plot reads the recipe's result, and the header names its last step
   (*Data at Check: nothing admitted*).
+- A loaded folder of recordings is read as the list of its files, with each
+  one's class, length, level and what was found in it.
 - A table kept on disk is plotted from a sample of its row groups; the
   node says *N of M rows (sample)*.
 - The data itself is never saved in the graph; it is read again when the
@@ -104,7 +106,7 @@ On an image graph the node shows pictures, not a table:
   table with every table plot type. **Before and after** or **Gallery**
   in the plot-type list goes back to the pictures; while they show, the
   table types are listed but off (*Needs a table: this node gives images*).
-- **Open in Data Studio › Prepare** (or **› Explore › Images** for the
+- **Open in Data Studio › Prepare** (or **› Explore › Samples** for the
   gallery) opens the same images there. **Plot with Python (copy script)**
   copies a matplotlib script of the shown files, as they are on disk.
 - Not loaded yet: *Cats_Dogs Data is not loaded: open it and Apply, then

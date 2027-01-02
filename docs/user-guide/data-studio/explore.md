@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2027-01-02
 related:
   - overview.md
   - query.md
@@ -29,14 +29,14 @@ it, and plot it, before you prepare it for training.
 
 ## The views
 
-Explore has 16 views, and a 17th, **Images**, when an image dataset is
-picked.
+Explore has 16 views, and a 17th, **Samples**, when an image dataset, a set of recordings or a
+table whose Sound column names them is picked.
 
 | View | What it answers | Page |
 | --- | --- | --- |
 | **Query** | Any read-only SQL over the loaded tables | [Query a dataset with SQL](query.md) |
 | **Profile** | Each column's type, role and figures; an image dataset's classes, sizes and quality | [Profile a dataset](profile.md) |
-| **Images** | An image dataset's pictures in a grid, a list or a viewer | [Look at an image dataset](explore-images.md) |
+| **Samples** | An image dataset's pictures, or recordings to look at and play, in a grid, a list or a viewer | [Look at an image dataset](explore-images.md), [Look at and listen to a set of recordings](explore-recordings.md) |
 | **Missing** | Where values are missing, and dropping or filling them | [Find missing values and outliers](missing-values-and-outliers.md) |
 | **Outliers** | Values far from the rest, and flagging, clipping or dropping them | [Find missing values and outliers](missing-values-and-outliers.md#find-outliers) |
 | **Correlation** | How the number columns move together | [Correlation and distribution](correlation-and-distribution.md) |
@@ -84,7 +84,7 @@ Outlier Detector) learn from the Train rows only.
 | --- | --- | --- |
 | **Adds a step** | Every Prepare step; Missing's **Drop these rows** and **Fill in Prepare**; Outliers' **Flag rows** / **Clip values** / **Drop rows**; **Add as a step** in Groups, Projection, Series, Forecast and Signal (Filter, Wavelet); Query's **Turn into SQL step**; Images' **Use in Normalize** | Reads the step's result. Each button says so on hover, and the message after adding one ends with *Training reads its result.* |
 | **Adds a branch** | **Keep as a node** (Tests, Regression, Series' Seasonality / Stationarity / ACF, Groups, Projection, Forecast, Signal's Spectrum); **Keep as Plot node**; dashboards | Does not read it. The branch reads the data and keeps its result with the graph. The message ends with *Training does not read a branch.* |
-| **Sets column roles** | A role set in Profile on a Data Input's table | The role is written into that node (`column_roles`), and training keeps ID, Group, Weight and Ignore columns out of the features (the compile report says which). Group is not used to split, and Weight is not used to weigh rows: every row counts the same, and Compile warns about each Weight column (*CW-C-0208*). |
+| **Sets column roles** | A role set in Profile on a Data Input's table | The role is written into that node (`column_roles`), and training keeps ID, Group, Weight and Ignore columns out of the features (the compile report says which). The Data Split keeps the rows of one Group value in one part. Weight is not used to weigh rows: every row counts the same, and Compile warns about each Weight column (*CW-C-0208*) that is not the Data Loader's **Weight column**. |
 | **Changes nothing** | Query's **Save as Dataset**, every **Export CSV...**, ML readiness, Validate's table; *Treat as missing* (until **Make them empty in Prepare** adds a step) | No change. A failing check stops the run. |
 
 One line above every view says what training makes of the table in front of
@@ -98,7 +98,7 @@ you:
 - *Nothing feeds a Data Split or a Data Loader yet, so training reads no
   table.*
 
-Changed in 1.0.8: the Missing, Outliers, Correlation, Distribution, Images
+Changed in 1.0.8: the Missing, Outliers, Correlation, Distribution, Samples
 and Plugins views, and the line saying what training reads.
 
 ## Related

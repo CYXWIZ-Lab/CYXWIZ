@@ -47,10 +47,6 @@ bool WriteFile(const std::string& path, const std::string& content, std::string*
     return true;
 }
 
-bool Classification(const TestingMetrics& m) {
-    return !m.regression_mode && !m.causal_lm_mode && !MeasuredInsteadOfAccuracy(m.measure);
-}
-
 // The shortest text that reads back as the same number.
 template <typename T>
 std::string Shortest(T value) {
@@ -64,6 +60,12 @@ std::string Shortest(T value) {
 // text ("0.29340887", not the double's "0.2934088706970215").
 std::string RiskText(double risk) { return Shortest(static_cast<float>(risk)); }
 
+// Why the measure is not what was asked for, and what its table leaves out.
+std::string MeasureNote(const RunMeasureValue& value) {
+    const std::string left_out = value.table ? value.table->warning : std::string();
+    return value.note.empty() || left_out.empty() ? value.note + left_out : value.note + " " + left_out;
+}
+
 // The run's own measure (run_measure.h) as summary lines: "C-index,0.718",
 // "C-index (text),...", its named figures and its note.
 void WriteMeasureCsv(std::ostringstream& out, const TestingMetrics& m) {
@@ -73,7 +75,8 @@ void WriteMeasureCsv(std::ostringstream& out, const TestingMetrics& m) {
     if (!m.test_measure.text.empty()) out << Field(name + " (text)") << "," << Field(m.test_measure.text) << "\n";
     for (const RunMeasureFigure& figure : m.test_measure.figures)
         if (!figure.name.empty()) out << Field(figure.name) << "," << figure.value << "\n";
-    if (!m.test_measure.note.empty()) out << Field(name + " note") << "," << Field(m.test_measure.note) << "\n";
+    if (const std::string note = MeasureNote(m.test_measure); !note.empty())
+        out << Field(name + " note") << "," << Field(note) << "\n";
 }
 
 // Pair Metrics over every pair: how many pairs of each kind scored in each
@@ -100,7 +103,7 @@ void WriteMeasureJson(nlohmann::json& j, const TestingMetrics& m) {
     j[key + "_text"] = m.test_measure.text;
     for (const RunMeasureFigure& figure : m.test_measure.figures)
         if (!figure.name.empty()) j[key + "_" + figure.key] = figure.value;
-    if (!m.test_measure.note.empty()) j[key + "_note"] = m.test_measure.note;
+    if (const std::string note = MeasureNote(m.test_measure); !note.empty()) j[key + "_note"] = note;
 }
 
 // The same for JSON, whose numbers are doubles: the double nearest that text.
@@ -128,7 +131,7 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
         out << "Valid target tokens," << m.total_target_values << "\n";
         out << "Token accuracy," << m.test_accuracy << "\n";
     } else if (MeasuredInsteadOfAccuracy(m.measure)) {
-        // The measure's lines alone: no accuracy, MAE or RMSE.
+        // The measure's lines: no accuracy, MAE or RMSE.
     } else if (m.regression_mode) {
         out << "Target values," << m.total_target_values << "\n";
         out << "MAE," << m.test_mae << "\n";
@@ -146,7 +149,7 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
     out << "Samples per second," << m.samples_per_second << "\n";
     WritePairScoresCsv(out, m);
 
-    if (Classification(m)) {
+    if (m.Classifies()) {
         out << "\nPer-class metrics\nClass,Precision,Recall,F1,Found (TP),False alarms (FP),Missed (FN),Support\n";
         for (size_t i = 0; i < m.per_class_metrics.size(); ++i) {
             const auto& c = m.per_class_metrics[i];
@@ -186,7 +189,8 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
             const std::string n = width == 1 ? "" : " " + std::to_string(k + 1);
             out << ",True" << n << ",Predicted" << n << ",Error" << n;
         }
-        out << "\n";
+        const bool own_errors = m.row_errors.size() == rows;
+        out << (own_errors ? ",Row error\n" : "\n");
         for (size_t i = 0; i < rows; ++i) {
             out << i;
             if (by_dataset) {
@@ -202,6 +206,24 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
                 out << ",";
                 if (std::isfinite(y) && std::isfinite(p)) out << Shortest(static_cast<double>(p) - y);
             }
+            if (own_errors) {
+                out << ",";
+                if (std::isfinite(m.row_errors[i])) out << Shortest(m.row_errors[i]);
+            }
+            out << "\n";
+        }
+    } else if (m.regression_mode && !m.row_errors.empty()) {
+        // The values were not kept.
+        const bool by_dataset = m.row_ids.size() == m.row_errors.size();
+        out << "\nRows\nIndex" << (by_dataset ? ",Dataset row" : "") << ",Row error\n";
+        for (size_t i = 0; i < m.row_errors.size(); ++i) {
+            out << i;
+            if (by_dataset) {
+                out << ",";
+                if (m.row_ids[i] >= 0) out << DatasetRowNumber(m.row_ids[i]);
+            }
+            out << ",";
+            if (std::isfinite(m.row_errors[i])) out << Shortest(m.row_errors[i]);
             out << "\n";
         }
     }
@@ -270,11 +292,21 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
                 }
                 row["true"] = std::move(truth);
                 row["predicted"] = std::move(predicted);
+                if (m.row_errors.size() == rows) row["row_error"] = m.row_errors[i];
                 if (m.row_ids.size() == rows && m.row_ids[i] >= 0) row["dataset_row"] = DatasetRowNumber(m.row_ids[i]);
             }
             j["rows"] = std::move(out_rows);
+        } else if (!m.row_errors.empty()) {
+            nlohmann::json::array_t out_rows;
+            out_rows.reserve(m.row_errors.size());
+            for (size_t i = 0; i < m.row_errors.size(); ++i) {
+                auto& row = out_rows.emplace_back();
+                row["row_error"] = m.row_errors[i];
+                if (m.row_ids.size() == m.row_errors.size() && m.row_ids[i] >= 0) row["dataset_row"] = DatasetRowNumber(m.row_ids[i]);
+            }
+            j["rows"] = std::move(out_rows);
         }
-    } else if (Classification(m)) {
+    } else if (m.Classifies()) {
         j["accuracy"] = m.test_accuracy;
         j["macro_precision"] = m.macro_precision;
         j["macro_recall"] = m.macro_recall;
@@ -293,7 +325,7 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
         const auto& r = *m.retrieval_metrics;
         j["retrieval_metrics"] = {{"k", r.k}, {"recall_at_k", r.recall_at_k}, {"mean_reciprocal_rank", r.mean_reciprocal_rank}};
     }
-    if (Classification(m)) {
+    if (m.Classifies()) {
         nlohmann::json classes = nlohmann::json::array();
         for (size_t i = 0; i < m.per_class_metrics.size(); ++i) {
             const auto& c = m.per_class_metrics[i];
@@ -357,7 +389,7 @@ std::string ClassLabel(const TestingMetrics& m, int index) {
 std::vector<RowPrediction> RowPredictionChoices(const TestingMetrics& m) {
     if (m.causal_lm_mode || m.metric_learning_mode) return {};
     if (m.time_to_event_mode || m.regression_mode) return {RowPrediction::Value};
-    if (!Classification(m)) return {};  // its measure alone
+    if (!m.Classifies()) return {};  // its measure
     return {RowPrediction::Class, RowPrediction::Probability};
 }
 
@@ -375,9 +407,9 @@ size_t RowPredictionRows(const TestingMetrics& m, RowPrediction kind) {
         case RowPrediction::Value:
             if (m.time_to_event_mode) return m.risks.size();
             return test_report::KeptRegressionRows(m).count;
-        case RowPrediction::Class: return Classification(m) ? m.predictions.size() : 0;
+        case RowPrediction::Class: return m.Classifies() ? m.predictions.size() : 0;
         case RowPrediction::Probability:
-            return Classification(m) && m.probability_classes > 0
+            return m.Classifies() && m.probability_classes > 0
                        ? m.class_probabilities.size() / static_cast<size_t>(m.probability_classes)
                        : 0;
     }

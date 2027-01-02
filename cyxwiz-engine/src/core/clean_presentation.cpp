@@ -33,6 +33,12 @@ std::string Seconds(double seconds) {
     return number + " s";
 }
 
+std::string LevelDb(float level) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%g dB", level);
+    return text;
+}
+
 std::string PieceText(const CleanModel::Facts& facts) {
     return Seconds(static_cast<double>(facts.pieces.piece) / facts.sample_rate);
 }
@@ -82,7 +88,10 @@ model_window::Description Describe(const CleanModel::Facts& facts, const std::st
         {"Short recordings", facts.any_length ? "as they are" : "with silence after their end, as in training"},
         {"Silence", facts.trained_without_silence
                         ? "stays in the cleaned file: the graph's Voice Activity took it out for training only"
-                        : ""}};
+                        : ""},
+        {"Level", facts.trained_level_db ? "brought to " + LevelDb(*facts.trained_level_db) +
+                                               " for the model, as in training, and back to the recording's own"
+                                         : ""}};
     model.checks = {"The stored weights fit the stored graph",
                     "A recording becomes the model's input as the clips did in training"};
     return model;

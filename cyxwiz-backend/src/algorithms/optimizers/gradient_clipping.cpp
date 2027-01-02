@@ -4,6 +4,7 @@
 
 #include <arrayfire.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -19,6 +20,22 @@ struct ReducedNorm {
     af::array divisor;  // only needed on Float32 devices
 };
 
+// The sum of the squares of `values` (a vector) in Float64, in pieces of 16 MiB:
+// widened at once, a large layer would hold twice its own size beside the step.
+af::array WideSumOfSquares(const af::array& values) {
+    constexpr dim_t piece = dim_t{1} << 21;
+    const auto sum = [](const af::array& part) {
+        const af::array g = part.as(f64);
+        return af::sum(g * g);
+    };
+    const dim_t count = values.elements();
+    if (count <= piece) return sum(values);
+    af::array total = af::constant(0.0, 1, f64);
+    for (dim_t at = 0; at < count; at += piece)
+        total = total + sum(values(af::seq(static_cast<double>(at), static_cast<double>((std::min)(at + piece, count) - 1))));
+    return total;
+}
+
 ReducedNorm GlobalNorm(const std::map<std::string, Tensor>& gradients, bool wide) {
     // Refuse the entire set before constructing a wider reduction or scaling.
     for (const auto& [name, grad] : gradients) {
@@ -29,10 +46,8 @@ ReducedNorm GlobalNorm(const std::map<std::string, Tensor>& gradients, bool wide
     // inputs even the sum of all finite squares fits in Float64.
     af::array total = af::constant(0.0, 1, wide ? f64 : f32);
     if (wide) {
-        for (const auto& [name, grad] : gradients) {
-            const af::array g = af::flat(grad.GetSemanticArray()).as(f64);
-            total = total + af::sum(g * g);
-        }
+        for (const auto& [name, grad] : gradients)
+            total = total + WideSumOfSquares(af::flat(grad.GetSemanticArray()));
         return {af::sqrt(total), {}};
     }
 

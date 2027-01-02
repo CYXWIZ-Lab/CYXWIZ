@@ -1,5 +1,6 @@
 #include "synthetic_batch.h"
 #include "audio_features.h"
+#include "input_as_answer.h"
 #include "spatial_batch_layout.h"
 #include "spatial_sequential_head.h"
 #include "cyxwiz/portable_random.h"
@@ -66,13 +67,16 @@ Tensor MakeBinaryFloat(const std::vector<size_t>& shape, uint32_t seed) {
 }
 
 Tensor MakeFeatures(const TrainingConfiguration& config, uint32_t seed) {
+    // Rows that are their own answer come as a batch has them (input_as_answer.h).
+    const bool as_rows = AnswerShapeOf(config, 0) != AnswerShape::None;
     // Only explicitly constructed spatial entry nodes opt into this contract.
     // Image data feeding Dense keeps its existing flattened input convention.
     if (UsesSpatialSequentialInput(config)) {
         const size_t features = SpatialSampleElements(config.input_shape);
         if (config.input_size != 0 && config.input_size != features)
             throw std::invalid_argument("Spatial synthetic input_size does not match [H,W,C]");
-        return SpatialBatchFromRows(MakeFloatRandom({1, features}, seed), config.input_shape);
+        Tensor rows = MakeFloatRandom({1, features}, seed);
+        return as_rows ? rows : SpatialBatchFromRows(rows, config.input_shape);
     }
     // input_size is the flattened feature count the first layer expects
     // (or seq_len for text). Fall back to 1 to avoid zero-size tensors.
@@ -148,7 +152,7 @@ SyntheticBatch MakeSyntheticBatch(const TrainingConfiguration& config,
                                   uint32_t seed) {
     SyntheticBatch out;
     out.features = MakeFeatures(config, seed);
-    out.labels   = MakeLabels(config, seed);
+    if (config.target.origin != TargetOrigin::Input) out.labels = MakeLabels(config, seed);
 
     auto shape_str = [](const std::vector<size_t>& s) {
         std::string r;

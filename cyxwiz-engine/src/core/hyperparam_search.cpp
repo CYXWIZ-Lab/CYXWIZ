@@ -1,5 +1,6 @@
 #include "hyperparam_search.h"
 #include "cyxwiz/portable_random.h"
+#include "run_measure.h"
 #include <spdlog/spdlog.h>
 #include <cmath>
 #include <random>
@@ -351,8 +352,13 @@ void HyperparamSearch::RunSearchThread() {
 
                 if (is_better) {
                     best_trial_id_ = trial;
-                    spdlog::info("New best trial: {} (val_loss={:.4f}, val_acc={:.2f}%)",
-                                trial, result.val_loss, result.val_accuracy * 100);
+                    spdlog::info("New best trial: {} (val_loss={:.4f}{}{})", trial, result.val_loss,
+                                 IsAccuracy(result.val_accuracy)
+                                     ? fmt::format(", val_acc={:.2f}%", result.val_accuracy * 100)
+                                     : std::string(),
+                                 result.val_measure ? ", val_" + result.measure->key + "=" +
+                                                          FineMeasureText(*result.measure, *result.val_measure)
+                                                    : std::string());
                 }
             }
         }
@@ -438,9 +444,20 @@ TrialResult HyperparamSearch::RunTrial(
     result.val_rmse = outcome.score.val_rmse;
     result.train_loss = outcome.score.train_loss;
     result.train_accuracy = outcome.score.train_accuracy;
+    result.measure = outcome.score.measure;
+    result.val_measure = outcome.score.val_measure;
+    if (result.completed && config_.objective == "val_measure" && !result.val_measure) {
+        result.completed = false;
+        result.error_message = result.measure ? "The Validation rows gave its measure nothing to score: " + result.measure->none_test
+                                              : "This graph has no measure of its own: search by the validation loss instead";
+    }
     if (result.completed && !std::isfinite(ObjectiveValue(config_, result))) {
         result.completed = false;
         result.error_message = "Trial produced a non-finite " + config_.objective + " objective";
+    }
+    if (result.completed && config_.objective == "val_accuracy" && !IsAccuracy(result.val_accuracy)) {
+        result.completed = false;
+        result.error_message = "This graph's loss counts no accuracy: search by the validation loss instead";
     }
     if (!result.completed && TimeLimitReached() && !stop_requested_.load()) {
         result.error_message = "Search time limit reached";
@@ -729,6 +746,7 @@ HyperparamSearch::SampleBayesian() {
 float ObjectiveValue(const SearchConfig& config, const TrialResult& result) {
     if (config.objective == "val_accuracy") return result.val_accuracy;
     if (config.objective == "val_mae") return result.val_mae;
+    if (config.objective == "val_measure") return result.val_measure.value_or(std::numeric_limits<float>::quiet_NaN());
     return result.val_loss;
 }
 
@@ -761,7 +779,10 @@ std::string SearchResultsCsv(const SearchConfig& config, const std::vector<Trial
     std::ostringstream csv;
     csv << "trial,best";
     for (const auto& p : config.space.parameters) csv << ',' << CsvField(p.name);
-    csv << ",val_loss,val_accuracy,val_mae,val_rmse,train_loss,train_accuracy,epochs,seconds,error\n";
+    csv << ",val_loss,val_accuracy,val_mae,val_rmse,train_loss,train_accuracy";
+    const auto measured = std::find_if(results.begin(), results.end(), [](const TrialResult& r) { return r.measure; });
+    if (measured != results.end()) csv << ",val_" << measured->measure->key;
+    csv << ",epochs,seconds,error\n";
     for (const auto& r : results) {
         csv << r.trial_id + 1 << ',' << (r.trial_id == best_trial_id ? "yes" : "");
         for (const auto& p : config.space.parameters) {
@@ -776,10 +797,21 @@ std::string SearchResultsCsv(const SearchConfig& config, const std::vector<Trial
         }
         csv << ',';
         if (r.completed) {
-            csv << r.val_loss << ',' << r.val_accuracy << ',' << r.val_mae << ',' << r.val_rmse << ',' << r.train_loss
-                << ',' << r.train_accuracy;
+            // Empty for a run that has no accuracy.
+            const auto accuracy = [&csv](float value) {
+                if (IsAccuracy(value)) csv << value;
+            };
+            if (std::isfinite(r.val_loss)) csv << r.val_loss;
+            csv << ',';
+            accuracy(r.val_accuracy);
+            csv << ',' << r.val_mae << ',' << r.val_rmse << ',' << r.train_loss << ',';
+            accuracy(r.train_accuracy);
         } else {
             csv << ",,,,,";
+        }
+        if (measured != results.end()) {
+            csv << ',';
+            if (r.completed && r.val_measure) csv << *r.val_measure;
         }
         csv << ',' << r.epochs_completed << ',' << r.duration_seconds << ',' << CsvField(r.error_message) << '\n';
     }

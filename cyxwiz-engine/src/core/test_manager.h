@@ -13,6 +13,11 @@
 
 namespace cyxwiz {
 
+// What a test reads, in words (TestingMetrics::tested_model and tested_dataset).
+struct TestedWords {
+    std::string model, dataset;
+};
+
 /**
  * TestManager - Centralized manager for model testing sessions
  *
@@ -56,6 +61,7 @@ public:
      * @param model Optional pre-trained model (if nullptr, builds from config)
      * @param trained The run that trained the model, when it is kept
      *        (TestExecutor::SetTrainedRun); nullopt for a model loaded from a file
+     * @param tested What is tested, in words, for its results (TestingMetrics)
      * @return true if testing started, false if already testing
      */
     bool StartTesting(
@@ -65,7 +71,8 @@ public:
         std::shared_ptr<IExecutableModel> model = nullptr,
         TestCompleteCallback on_complete = nullptr,
         std::optional<ProcessDeviceSelection> model_device = std::nullopt,
-        std::optional<TrainedRun> trained = std::nullopt
+        std::optional<TrainedRun> trained = std::nullopt,
+        TestedWords tested = {}
     );
 
     /**
@@ -96,7 +103,8 @@ private:
     void TestingThreadFunc(
         std::unique_ptr<TestExecutor> executor,
         int batch_size,
-        TestCompleteCallback on_complete
+        TestCompleteCallback on_complete,
+        TestedWords tested
     );
 
     std::atomic<bool> is_testing_{false};

@@ -111,7 +111,7 @@ TEST_CASE("Upsampling sample inference validates metadata without allocation",
       std::invalid_argument);
   CHECK_THROWS_AS(InferUpsamplingSampleShape(shuffle, {1048576, 0}, {1, 1, 4}),
                   std::invalid_argument);
-  if (sizeof(size_t) == 8) {
+  if constexpr (sizeof(size_t) == 8) {
     // Each axis fits int, input bytes fit size_t, but output bytes do not.
     CHECK_THROWS_AS(
         InferUpsamplingSampleShape(up, {2, 0}, {1000000000, 1000000000, 2}),

@@ -92,6 +92,8 @@ struct TrialResult {
     bool regression = false;
     float train_loss = 0.0f;
     float train_accuracy = 0.0f;
+    std::shared_ptr<const RunMeasure> measure;  // TrialScore's: the run's own, when it judges the run
+    std::optional<float> val_measure;
 
     float duration_seconds = 0.0f;
     bool completed = false;
@@ -110,8 +112,10 @@ struct SearchConfig {
     // and early stopping and the graph's Data Split apply unless varied.
     int max_trials = 20;
 
-    std::string objective = "val_loss";  // "val_loss", "val_accuracy" or "val_mae"
-    bool minimize = true;  // true for loss and MAE, false for accuracy
+    // "val_loss", "val_accuracy", "val_mae", or "val_measure": the run's own
+    // measure (run_measure.h).
+    std::string objective = "val_loss";
+    bool minimize = true;  // true for loss and MAE, false for accuracy; a measure's direction
 
     // Resource limits
     float max_time_seconds = 3600.0f;  // Positive wall-clock budget, including pause time.

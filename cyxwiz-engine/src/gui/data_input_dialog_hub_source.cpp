@@ -543,30 +543,12 @@ void DataInputDialog::ReadSourceAgain() {
     const auto size = fs::file_size(PlaceOf(file_path_), error);
     file_size_ = error ? 0 : static_cast<size_t>(size);
     zip_files_of_.clear();
-    paired_head_for_ = kFactsNotWorkedOut;
 
-    // The columns as they are chosen now, applied or not, by name: the new
-    // content may have others. RefreshColumnList keeps the label's.
-    const auto columns = available_columns_;
-    const auto selected = selected_columns_;
-    const int label = label_column_idx_;
+    // What is chosen for a column stays by its name (the Columns page's). The
+    // names are known only from a preview for some files: as they were till then.
+    auto columns = available_columns_;
     RefreshColumnList();
-    if (available_columns_.empty()) {
-        // They are known only from a preview: as they were, until the next one
-        available_columns_ = columns;
-        selected_columns_ = selected;
-        label_column_idx_ = label;
-    } else if (columns.empty()) {
-        // The file was not here, such as in a graph from another computer, so
-        // nothing was chosen in the dialog: the node's own choices, by name
-        RestoreColumnChoices();
-    } else {
-        std::set<std::string> left_out;
-        for (size_t i = 0; i < columns.size() && i < selected.size(); ++i)
-            if (!selected[i]) left_out.insert(columns[i]);
-        for (size_t i = 0; i < available_columns_.size() && i < selected_columns_.size(); ++i)
-            selected_columns_[i] = !left_out.contains(available_columns_[i]);
-    }
+    if (available_columns_.empty()) available_columns_ = std::move(columns);
     if (IsHdf5Source()) {
         const auto selection = hdf5_inspector_.Selection();
         hdf5_inspector_.Reset();

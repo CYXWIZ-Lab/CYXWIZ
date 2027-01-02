@@ -39,6 +39,8 @@ std::vector<std::string> ImageFileIdentityRows(const ImageSetListing& listing);
 // time and class, and the class names. A resume compares it, since a folder's
 // own time does not tell that a file in it changed.
 std::string ImageSetFingerprint(const DataRegistry::ImageDatasetEntry& entry);
+// The same over a listing; `what` names it in an error.
+std::string ImageSetFingerprint(const ImageSetListing& listing, const std::string& what);
 
 // Cheap: the folder's and its subfolders' times (and the labels CSV's), which
 // change when files are added, removed or renamed.
@@ -134,6 +136,9 @@ std::filesystem::path PreparedImageSetPath(const std::string& key);
 
 // Images done of total; return false to stop.
 using PreparedImageProgress = std::function<bool(size_t done, size_t total)>;
+// A run's: a line in the log for every tenth of the images, and `stop`, when
+// set, ends it.
+PreparedImageProgress LogImageProgress(std::function<bool()> stop);
 
 struct PreparedImageResult {
     std::shared_ptr<const PreparedImageSet> set;  // nullptr: see error
@@ -174,6 +179,13 @@ ImageTransformSplit SplitFixedImageTransforms(const image::ImageAugmentation& co
 // images). Kept in cache/images beside the decoded set; `fixed` empty: the
 // decoded set.
 PreparedImageResult PrepareImageSet(const DataRegistry::ImageDatasetEntry& entry,
+                                    const PreparedImageSpec& spec,
+                                    const std::vector<FixedImageStep>& fixed,
+                                    int threads = 0,
+                                    const PreparedImageProgress& progress = {});
+// The same of files named one by one, wherever they lie (the pictures a table's
+// column names), each with a label.
+PreparedImageResult PrepareImageSet(const ImageSetListing& listing,
                                     const PreparedImageSpec& spec,
                                     const std::vector<FixedImageStep>& fixed,
                                     int threads = 0,

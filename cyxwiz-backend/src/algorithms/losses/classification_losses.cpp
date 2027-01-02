@@ -16,7 +16,6 @@
 #include <vector>
 
 #include <arrayfire.h>
-#include <af/internal.h>
 
 // Undefine Windows macros that conflict with std::max/min and ArrayFire helpers.
 // Must be AFTER all includes (Windows headers define these).
@@ -510,16 +509,6 @@ ClassIndexCrossEntropy PrepareClassIndexCrossEntropy(const af::array& logits, co
     auto prepared = PrepareClassIndexTargets(logits, targets, rank, ignore_index, valid_count);
     PrepareClassIndexScores(prepared, logits);
     return prepared;
-}
-
-// The same device buffer (not just equal values): Backward reuses Forward's
-// log-sum-exp only for the logits and targets it was computed from. The
-// cache holds both arrays, so their buffers cannot be recycled meanwhile.
-bool SameDeviceBuffer(const af::array& a, const af::array& b) {
-    // Views can have the same backing allocation and shape while addressing
-    // different rows. Include the view's starting element and layout.
-    return a.dims() == b.dims() && a.type() == b.type() && af::getRawPtr(a) == af::getRawPtr(b) &&
-           af::getOffset(a) == af::getOffset(b) && af::getStrides(a) == af::getStrides(b);
 }
 
 // Each position's loss, 0 where it is ignored: a column, in the targets' order.

@@ -345,7 +345,7 @@ hyperparameters. See
 ## I
 
 **Image recipe**: the recipe steps for image datasets. See
-[Prepare images with the image recipe](user-guide/data-studio/image-recipe.md).
+[Prepare images with the recipe](user-guide/data-studio/image-recipe.md).
 
 **Info panel**: the panel that describes the selected node. Its menu name
 is **Node Info**.
@@ -565,7 +565,8 @@ explanations. See [Read test results](user-guide/evaluation/test-results.md).
 
 **Resume**: continuing a training run from a checkpoint.
 
-**Row Filter**: a node that keeps rows matching a condition. See
+**Row Filter**: a node that keeps rows matching a condition, or, over a set of
+recordings or images, the files. See
 [Row Filter dialog](main-window/row-filter-dialog.md).
 
 **Run mode**: Code Gen, Data Pipeline or Local Training, picked on the

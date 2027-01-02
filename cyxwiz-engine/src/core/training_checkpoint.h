@@ -28,6 +28,7 @@
 #include "audio_preparation.h"
 #include "checkpoint_manifest.h"
 #include "checkpoint_tokenizer.h"
+#include "run_measure.h"
 #include "label_policy.h"
 #include "metric_totals.h"
 #include "pair_scores.h"
@@ -95,6 +96,11 @@ struct TrainingRunPlan {
     // steps an epoch. Empty: none (a scheduler node's own length does not
     // follow the epochs).
     std::string schedule_over_epochs;
+    // The Data Loader's Stop after (0: no limit); a schedule laid over the
+    // epochs is laid over the steps when they are fewer.
+    int stop_after_steps = 0;
+    int stop_after_minutes = 0;
+    int validation_batch_size = 0;  // 0: batch_size
 };
 
 // A checkpoint taken inside an epoch, for any kind of data (TOFIX242 2.6e):
@@ -143,6 +149,7 @@ struct TrainingResumeRuntime {
     int completed_epoch = 0;
     int optimizer_step_count = 0;
     int scheduler_step_count = 0;
+    double training_seconds = 0.0;    // what Stop after minutes counts (RunClock); 0 in older files
     float best_val_loss = 0.0f;       // +inf when no validation improved yet
     bool best_val_loss_set = false;
     // The run's own measure (run_measure.h) by its key ("c_index": the C-index
@@ -152,6 +159,7 @@ struct TrainingResumeRuntime {
     // histories.<key> and histories.val_<key>.
     std::string measure;
     std::optional<float> best_val_measure;
+    std::shared_ptr<const RunMeasureTable> best_measure_table;  // that epoch's (early_stopping.best_table)
     int epochs_without_improvement = 0;
     std::int64_t model_seed = -1;      // < 0: unseeded run (resume not exact)
     std::int64_t dataloader_seed = -1;
@@ -164,6 +172,7 @@ struct TrainingResumeRuntime {
     // on the device, the path planned and what ran. Empty: not recorded.
     std::string compute_path_json;
     std::vector<float> loss_history, accuracy_history, mae_history, rmse_history;
+    std::vector<int> validated_epochs;  // each epoch that validated (validated_epochs.h)
     std::vector<float> val_loss_history, val_accuracy_history, val_mae_history, val_rmse_history;
     std::vector<double> learning_rate_history;
     // A graph with several losses: each loss's histories, in the losses'
@@ -175,14 +184,16 @@ struct TrainingResumeRuntime {
     std::vector<float> val_margin_history, val_reward_accuracy_history;
     // The measure's; NaN: an epoch with nothing to measure (null in the file).
     std::vector<float> measure_history, val_measure_history;
+    // The scale and bias a Paired Embeddings learned (learned_numbers.h), by
+    // their key: before the first epoch, then after each.
+    std::map<std::string, std::vector<float>> learned_histories;
     std::optional<TrainingEpochProgress> in_epoch;  // set: taken inside an epoch
     std::optional<TrainingBestRecord> best;         // the run's best so far (resume checkpoints)
 };
 // The run's best epoch so far: its best checkpoint's or, for a run that keeps
 // none, the first epoch whose validation value is the best one (the measure's
 // when it judges the run, else the loss: an equal value later does not
-// replace it). 0: not known, also when the run did not validate every epoch
-// (the histories do not number the epochs they hold).
+// replace it). 0: not known.
 int BestEpochSoFar(const TrainingResumeRuntime& runtime);
 
 // Who the checkpoint belongs to; resume refuses a different graph or data.
@@ -236,7 +247,7 @@ struct CheckpointDataSplit {
     float train = 0.8f, val = 0.1f, test = 0.1f;
     bool stratified = false;
     int seed = 42;
-    std::vector<std::string> excluded_files;  // images a Quality node left out
+    std::vector<std::string> excluded_files;  // what a Quality Analyzer or a Row Filter left out
     // The Data Split's own Shuffle (on in checkpoints that did not record it).
     bool shuffle{true};
     // The column whose rows the split kept together (SplitPolicy::group_column);
@@ -255,7 +266,7 @@ struct CheckpointMetadata {
     int epoch = 0;
     int global_step = 0;
     float train_loss = 0.0f;
-    float train_accuracy = 0.0f;
+    float train_accuracy = 0.0f;  // below 0: the run kept none (kNoAccuracy, run_measure.h), as val_accuracy
     float train_mae = 0.0f;
     float train_rmse = 0.0f;
     float val_loss = 0.0f;
@@ -327,6 +338,8 @@ struct CheckpointSummary {
     std::string run_id;
     int completed_epoch = 0;
     int next_batch = 0;  // > 0: taken inside epoch completed_epoch + 1
+    int optimizer_step_count = 0;
+    double training_seconds = 0.0;
     float val_loss = 0.0f;
     bool val_loss_known = false;
     // The run's own measure by its key (run_measure.h; empty: none), its best

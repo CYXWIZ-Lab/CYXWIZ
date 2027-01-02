@@ -61,6 +61,7 @@ const char* NodeTypeName(gui::NodeType type) {
         case gui::NodeType::CosineEmbeddingLoss: return "Cosine Embedding Loss";
         case gui::NodeType::TripletLoss: return "Triplet Loss";
         case gui::NodeType::AngularMarginLoss: return "Angular Margin Loss";
+        case gui::NodeType::MatchingPairsLoss: return "Matching Pairs Loss";
         case gui::NodeType::ClassificationMetricsNode:
             return "Classification Metrics";
         case gui::NodeType::RegressionMetricsNode:
@@ -125,6 +126,7 @@ std::vector<size_t> ExpectedTargetShape(
         case gui::NodeType::NLLLoss:
         case gui::NodeType::AngularMarginLoss:
         case gui::NodeType::PreferencePairLoss:
+        case gui::NodeType::MatchingPairsLoss:  // which item a row is; a text's ids are as many as its characters
             return {1};
         // A time and an event per row.
         case gui::NodeType::CoxLoss:
@@ -180,12 +182,13 @@ nlohmann::json SelectedLossRow(
         {"expected_prediction_shape", expected_prediction},
         {"expected_target_shape", expected_target},
         {"expected_prediction_contract",
-         UsesScalarBinaryTargets(config.loss_type)
+         UsesScalarBinaryTargets(config.loss_type) && !UsesContinuousTargetMetrics(config)
             ? "one scalar probability/logit per sample"
             : (UsesContinuousTargetMetrics(config)
                 ? "prediction shape must match the continuous target shape"
                 : (UsesTimeToEventTargets(config) ? "one log risk per sample; a time and an event target"
                    : UsesSoundTargets(config)     ? "a sound as long as the clean clip"
+                   : UsesPairTargets(config)      ? "two rows per sample from a Paired Embeddings; a text per sample"
                                                   : "one score per class; class-index targets"))},
         {"class_count", ClassCount(config)},
         {"output_width", config.output_size},
@@ -313,6 +316,14 @@ nlohmann::json RuntimeMetricRow(const TrainingConfiguration& config) {
         row["decision_rule"] = "how much closer to the clean clip the sound is after the model than before it";
         row["why_misleading"][1] =
             "The SI-SDR gain does not hear the level: a sound that is much too quiet can have a high gain.";
+        return row;
+    }
+    if (UsesPairTargets(config)) {
+        row["metrics"] = nlohmann::json::array({"mean_recall"});
+        row["decision_rule"] = "each row should score highest with its own partner among the rows of its batch";
+        row["why_misleading"][1] =
+            "The mean recall is a search over the whole validation pass, and says little without its number of rows; the "
+            "loss is over the batch and grows with its size, so losses of two batch sizes do not compare.";
         return row;
     }
     if (UsesContinuousTargetMetrics(config)) {

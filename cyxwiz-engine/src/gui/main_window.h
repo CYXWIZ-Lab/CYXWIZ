@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <utility>
+#include "data_loader_run_hooks.h"
 #include "../core/studio_toolbar_presentation.h"
 #include "../core/menu_presentation.h"
 #include "../core/graph_compiler.h"  // for cyxwiz::ValidationIssue
@@ -23,6 +24,7 @@
 namespace cyxwiz {
 class ProjectManager;
 class TaskProgressPanel;
+class TestedRows;
 class AsyncTask;
 struct DebugArtifactConsistencyInput;
 } // namespace cyxwiz
@@ -223,6 +225,7 @@ private:
     std::shared_ptr<cyxwiz::AsyncTask> test_preparation_task_;
     uint64_t test_model_serial_ = 0;  // the tested model (ActiveModelInfo::serial), kept with its rows
     std::string test_checkpoint_;     // its checkpoint; empty: the model was not saved
+    std::shared_ptr<cyxwiz::TestedRows> tested_rows_;  // reads them again for its results
     std::shared_ptr<int> test_callback_lifetime_ = std::make_shared<int>(0);
     // A launch marked for another runner: Results > Cross-validation / Learning
     // curve (TOFIX129 D4), Hyperparameter Search and Neural Architecture
@@ -231,7 +234,10 @@ private:
     // memory question and preparation, and only the dispatch differs.
     struct MarkedLaunch {
         std::string what;  // "Cross-validation", for the log
-        ::gui::GraphTrainingDispatch dispatch;
+        // Makes the dispatch once the launch's data is loaded, for the graph
+        // as it is then: a load names its dataset anew, so a runner that
+        // kept the graph from the press would look for one nothing has.
+        std::function<::gui::GraphTrainingDispatch(const std::vector<MLNode>&, const std::vector<NodeLink>&)> dispatch_for;
         std::function<void(const std::string&)> not_started;  // it stopped before its dispatch: why
         // The graph launched is the canvas's (its recipes count in the model
         // fingerprint); false: an architecture search's graph.
@@ -292,6 +298,10 @@ private:
         // The graph launched, captured on the UI thread: each fold runs its
         // data steps before the Data Split from it.
         cyxwiz::CrossValidationGraph graph;
+        // The same launch with the graph as it is once its data is loaded.
+        FoldsLaunch Of(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) const {
+            return {view, settings, results_table, {nodes, links, graph.roots}};
+        }
     };
     // The graph's Cross-Validation / Learning Curves node (the first one), read.
     struct FoldsNode {
@@ -381,6 +391,10 @@ private:
     ::gui::GraphTrainingDispatch MakeTrialsDispatch(std::vector<MLNode> nodes, std::vector<NodeLink> links,
                                                     std::function<void(cyxwiz::TrialSetup)> begin,
                                                     std::function<void(const std::string&)> not_started);
+    // The Data Loader dialog's "Find the largest that fits": a marked launch
+    // prepares the open graph's data as Train does, then the search tries batch
+    // sizes on the worker that calls it.
+    ::gui::DataLoaderRunHooks::BatchSizeSearch LargestBatchSearchFromGraph(int first);
     // The Model window's learning rate range test (TOFIX129 D11): a marked
     // launch whose dispatch trains with config.learning_rate_range; the
     // trained model in use is kept. "" when it starts (or waits for the
@@ -535,6 +549,7 @@ private:
     };
     std::vector<DataInputLoad> data_input_loads_;
     std::string data_input_loads_project_;
+    uint64_t data_input_loads_graph_ = 0;  // the graph they load for (NodeEditor::GraphGeneration)
     std::string data_input_loads_names_;
     bool train_after_loads_ = false;
     bool data_items_after_loads_ = false;  // a debugger view waits for the loads
@@ -604,7 +619,7 @@ private:
 
     // New panel system
     std::unique_ptr<cyxwiz::ToolbarPanel> toolbar_;
-    std::unique_ptr<cyxwiz::AudioPlayer> audio_player_;  // one sound at a time, whatever window plays it
+    std::shared_ptr<cyxwiz::AudioPlayer> audio_player_;  // one sound at a time, whatever window plays it
     std::unique_ptr<cyxwiz::AssetBrowserPanel> asset_browser_;
     std::shared_ptr<cyxwiz::TrainingPlotPanel> training_plot_panel_;
     std::unique_ptr<cyxwiz::ScriptEditorPanel> script_editor_;

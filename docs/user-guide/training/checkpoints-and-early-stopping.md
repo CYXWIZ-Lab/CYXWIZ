@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-25
+last_reviewed: 2026-12-31
 related:
   - train-and-watch.md
   - start-from-pretrained-weights.md
@@ -95,12 +95,62 @@ the stop code is `validation_eer_plateau_patience_3`. The best checkpoint also k
 the threshold and the scores of the Test pairs. See [Tell people apart by
 voice](tell-people-apart-by-voice.md).
 
+A graph with a **Matching Pairs Loss** is judged by its
+[mean recall](recall-of-matching-pairs.md) over the validation rows: the highest is
+the best epoch, and the stop code is `validation_mean_recall_plateau_patience_3`.
+
 A plugin can also end a run early; Run details then shows
 `plugin_requested_early_stop`.
 
 To lower the learning rate when the validation loss stalls, instead of
 stopping, use the **Reduce LR** scheduler node; see
 [Learning-rate schedulers](../../reference/nodes/categories/training.md#learning-rate-schedulers).
+
+## Stop after a number of steps or minutes
+
+Two settings of the **Data Loader** end a run before its **Epochs** do. Both
+are 0 (off) unless you set them, and the first of the three a run reaches ends
+it.
+
+| Setting | The run ends |
+| --- | --- |
+| **Stop after steps** | after so many optimizer steps, counted from the start of the run |
+| **Stop after minutes** | at the first finished optimizer step after so many minutes of training |
+
+The run ends in order, as it does after its last epoch:
+
+- With **Gradient accumulation** above 1 it ends when an optimizer step is
+  finished, so no batch's gradients are lost.
+- An epoch it ends in the middle of is validated, counts for the best
+  checkpoint, and is a point on the curves. It does not count as a check for
+  **Early stop patience**, nor for a scheduler that moves once an epoch: both
+  count whole epochs.
+- The best checkpoint is loaded back, and a resume checkpoint holds the step it
+  ended on.
+- The optimizer's learning rate schedule (`one_cycle`, `warmup_cosine` ...) is
+  laid over the steps the run will train, so with **Stop after steps** it
+  reaches its end when the run does. It cannot know where **Stop after minutes**
+  will end the run: Compile says so.
+
+The Training Dashboard says why it ended ("it trained the 5000 optimizer steps
+of Stop after steps"), and Run details shows the stop code
+`stop_after_steps_5000` or `stop_after_minutes_30`.
+
+**What the minutes count.** Training from the first epoch on: its batches, its
+validations, its checkpoints and its generation previews. They do not count the
+time before the first epoch (reading the data, waiting for the GPU), the time a
+run stands paused or held at a Studio Debugger breakpoint, nor the test after
+the last epoch. A checkpoint keeps the minutes trained, so a resumed run goes on
+counting. One saved by an earlier version holds none: the count then starts at
+the resume.
+
+To train such a run further, raise the setting (or set it to 0) and
+[resume it](#continue-a-stopped-run): it goes on from the step it ended on, as
+if it had not ended there. While the setting is what it was, the run is
+complete, and the resume list says so. One case cannot go on: a schedule of the
+optimizer that was laid over **Stop after steps** has ended with it, so another
+number of steps is refused by name. A scheduler node keeps its own length and
+does go on.
 
 ## Where the checkpoint files are
 
@@ -209,13 +259,16 @@ continued run then writes its own checkpoints and ends on its own best.
   A changed setting is named first ("the learning rate is 0.02; the
   checkpoint's run trained with 0.05"); "the checkpoint belongs to a
   different graph" is the reason only when no named setting changed.
+- A table whose number columns were renamed, moved, added or removed is refused
+  by the first that differs, also when it has no file: a model knows them by
+  their place.
 - A folder of images or recordings is checked by the files the run read
   from it. A checkpoint saved before the Engine recorded them cannot
   continue a run that reads a folder: start the run again, or, for images,
   warm start from the checkpoint to keep its weights.
 - A resumed run does not use the Data Loader's **Start from**: the checkpoint
   holds the weights.
-- A run whose target is padded (a paired speech set's durations or audio,
+- A run whose target is padded (a Number list or a Sound pin,
   see [Padded targets](losses-and-optimizers.md#padded-targets)) keeps in
   the checkpoint how many real values the epoch had counted: the resumed
   epoch's loss, MAE and RMSE are the uninterrupted run's.
@@ -275,6 +328,7 @@ Runs. Then run **Train > Test > Run Test** (F8).
 
 ## Changes
 
+- Changed in 1.0.8: a run can end after a number of steps or minutes.
 - Changed in 1.0.8: **Start from** offers **A weights file**.
 - Changed in 1.0.8: a run keeps resume checkpoints and continues with
   **Train > Resume a run...**; the best checkpoint keeps the optimizer and

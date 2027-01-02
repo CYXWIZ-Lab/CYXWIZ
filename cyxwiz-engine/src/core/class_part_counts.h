@@ -33,6 +33,17 @@ struct ClassPartCounts {
 // known here. A table's label column is read once per loaded table and split.
 ClassPartCounts CountClassParts(const TrainingConfiguration& config, bool steps_first);
 
+// How the split that keeps the rows of one value of a column together
+// (SplitPolicy::group_column) divides the table a run reads, in memory or on
+// disk: the run's own split, made once per loaded table, column and split.
+struct GroupPartCounts {
+    bool known = false;  // false without a problem: no table to count, or its rows are marked already
+    std::string problem;  // why the split cannot be made
+    size_t groups = 0;
+    std::array<size_t, 3> rows{};  // in Train, Validation, Test; none when the parts are whole classes
+};
+GroupPartCounts CountGroupParts(const TrainingConfiguration& config);
+
 // What the classes are called on screen: people in recordings (the reason to
 // keep whole classes apart there is that a voice is never in two parts),
 // classes elsewhere.

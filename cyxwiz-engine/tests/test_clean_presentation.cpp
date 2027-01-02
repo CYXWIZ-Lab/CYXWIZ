@@ -106,9 +106,13 @@ void TestModel() {
     other.input.clear();
     const auto raw = clean::Describe(other, "");
     Same(raw.line, "Gives the sound itself \xC2\xB7 16000 Hz");
-    Check(raw.details.front().value == "the raw waveform" &&
-              raw.details.back().value ==
-                  "stays in the cleaned file: the graph's Voice Activity took it out for training only",
+    const auto of_raw = [&raw](const std::string& key) {
+        for (const auto& line : raw.details)
+            if (line.key == key) return line.value;
+        return std::string("(no line)");
+    };
+    Check(of_raw("Reads") == "the raw waveform" &&
+              of_raw("Silence") == "stays in the cleaned file: the graph's Voice Activity took it out for training only",
           "a model of the raw waveform, and what its Voice Activity does not do here");
 }
 

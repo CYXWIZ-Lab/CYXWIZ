@@ -15,7 +15,7 @@
 //    the optimizer fixture's float32 tolerance; the resumed run is the
 //    Engine's straight run bit for bit on the CPU.
 // 2. Engine against Engine, every kind of data the executor trains (tabular,
-//    text, series, image, audio, paired speech on named pins (a speaker
+//    text, series, image, audio, a table of recordings on named pins (a speaker
 //    classifier, and a durations model on a padded target), sparse, a
 //    causal LM and a token tagger), each with what makes a resume hard for
 //    it: dropout, image flips and audio noise, the speech set's fitted
@@ -34,6 +34,7 @@
 #include "training_oracle_test.h"
 #include "../paired_speech_graph_test_util.h"
 #include "../role_transform_test_util.h"
+#include "../table_file_test_util.h"
 #include "train_oracle_support.h"
 #include "../../src/core/audio_manifest.h"
 #include "../../src/core/audio_clip_policy.h"
@@ -48,12 +49,13 @@
 #include "../../src/core/image_dataset_batcher.h"
 #include "../../src/core/loss_node_types.h"
 #include "../../src/core/paired_speech_text.h"
+#include "../../src/core/path_text.h"
 #include "../../src/core/pipeline_executor.h"
 #include "../../src/core/prepared_image_set.h"
 #include "../../src/core/sample_split.h"
 #include "../../src/core/sequence_arrow_batcher.h"
 #include "../../src/core/sequence_length_readers.h"
-#include "../../src/core/speech_batcher.h"
+#include "../../src/core/sound_reader.h"
 #include "../../src/core/training_batcher_setup.h"
 #include "../../src/core/training_checkpoint.h"
 #include "../../src/core/training_executor.h"
@@ -792,64 +794,45 @@ void RunAudioClips() {
     CheckKindResumes("audio, whole clips", whole, runs(entry, preprocessing, {0.84f, 0.16f, 0.0f, false, 7}));
 }
 
-// Paired speech (TOFIX251 251.13): the six fixture recordings with their
-// texts and speakers (hum, tone) in a pipe file, through the speech batcher
-// on a paired Data Loader's named pins: the acceptance graph (text ->
-// Embedding -> pool, audio -> Mel -> pool, Concatenate -> Dense -> Cross
-// Entropy on the speaker pin), shuffled batches of one. The resume reads the
-// checkpoint's vocabulary and speaker map, and skips the epoch's batches by
-// place. Then the same recordings with durations made with a Mel's settings,
-// a durations model on them (TOFIX251 251.14: a masked MSE on log(1 +
-// durations), the Mel unread): its epochs' MAE and RMSE count the real tokens
-// before the stop, kept with the checkpoint.
+// A table of recordings (TOFIX251 251.13): the six fixture recordings with their
+// texts and speakers (hum, tone) in a pipe file, a pin of the Data Loader for
+// each column: the acceptance graph (text -> Embedding -> pool, audio -> Mel ->
+// pool, Concatenate -> Dense -> Cross Entropy on the speaker pin), shuffled
+// batches of one. The resume reads the checkpoint's vocabulary and speakers,
+// and skips the epoch's batches by place. Then the same recordings with
+// durations made with a Mel's settings, a durations model on them (TOFIX251
+// 251.14: a masked MSE on log(1 + durations), the Mel unread): its epochs' MAE
+// and RMSE count the real tokens before the stop, kept with the checkpoint.
 void RunSpeech() {
     const fs::path work = WorkFolder("speech_set");
     fs::remove_all(work);
     fs::create_directories(work);
+    cyxwiz::TypesOfData::Instance().SetReader(cyxwiz::kSoundType, cyxwiz::MakeSoundReader);
     // file, text, speaker
     const std::vector<std::array<const char*, 3>> rows = {
         {"hum/h0.wav", "a low hum", "hum"},    {"tone/t0.wav", "a high tone", "tone"},
         {"hum/h1.wav", "hum again", "hum"},    {"tone/t1.wav", "tone again", "tone"},
         {"hum/h2.wav", "the last hum", "hum"}, {"tone/t2.wav", "the last tone", "tone"}};
+    const auto path_of = [](const char* file) { return cyxwiz::PathText(ModelDir() / "audio" / file); };
     {
         std::ofstream out(work / "metadata.csv", std::ios::binary);
         out << "file|text|speaker\n";
-        for (const auto& [file, text, speaker] : rows) out << file << '|' << text << '|' << speaker << "\n";
+        for (const auto& [file, text, speaker] : rows) out << path_of(file) << '|' << text << '|' << speaker << "\n";
     }
-    cyxwiz::DataRegistry::AudioDatasetEntry entry;
-    entry.paired = true;
-    entry.labeled_subdirs = false;
-    entry.csv_path = work / "metadata.csv";
-    entry.folder_path = ModelDir() / "audio";
-    entry.target_sr = LoadJson(FixtureRoot() / "data_parity_audio.json").at("sample_rate").get<int>();
-    entry.clip_mode = cyxwiz::AudioClipMode::Whole;
-    entry.durations_mode = cyxwiz::AudioDurationsMode::Align;
-    cyxwiz::LoadAudioManifest(entry);
-    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("oracle_resume_speech", entry);
-    // The compiler reads a paired Data Input's category as the loaders give it.
-    const cyxwiz::GraphCompilerDatasetHooks kept = cyxwiz::GetGraphCompilerDatasetHooks();
-    cyxwiz::GraphCompilerDatasetHooks hooks = kept;
-    hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
-        return category == "paired_speech";
-    };
-    hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
-        if (category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
-        return std::nullopt;
-    };
-    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
+    const cyxwiz::test::LoadedTable loaded("oracle_resume_speech", work / "metadata.csv");
     namespace paired = cyxwiz::test::paired_graph;
     paired::Acceptance a = paired::AcceptanceGraph(
         "speaker", {}, "64",
         paired::PairedBase({}, "oracle_resume_speech", {}, {{"batch_size", "1"}, {"shuffle", "true"}}));
     a.g.Node(a.adam).parameters["learning_rate"] = "0.005";
-    cyxwiz::TrainingConfiguration config = paired::Compile(a.g);
+    const cyxwiz::TrainingConfiguration config = paired::Compile(a.g);
 
     // The durations as the target (TOFIX251 251.14): text -> Embedding ->
     // Time Distributed 1, a masked MSE on log(1 + durations), the audio pin
     // to a Mel the model does not read; the durations made with its settings.
     paired::Graph timed = paired::DurationsGraph(
         {{gui::NodeType::MelSpectrogram, "Mel"}},
-        paired::PairedBase({{"audio_durations", "column"}}, "oracle_resume_timed", {},
+        paired::PairedBase({}, "oracle_resume_timed", {},
                            {{"batch_size", "1"}, {"shuffle", "true"}}, gui::NodeType::MSELoss));
     timed.Node(timed.loss).parameters[cyxwiz::kLossTargetsParameter] = cyxwiz::kLossTargetsLog1p;
     cyxwiz::AudioPreprocessingConfig mel;
@@ -857,55 +840,34 @@ void RunSpeech() {
         if (node.type == gui::NodeType::MelSpectrogram) cyxwiz::ReadAudioFeatureNode(node, mel);
         if (node.type == gui::NodeType::Adam) node.parameters["learning_rate"] = "0.005";
     }
-    const cyxwiz::audio::AudioFeatureSpec spec = cyxwiz::AudioFeatureSpecOf(mel, entry.target_sr);
+    constexpr int kRate = 8000;  // the files'
+    const cyxwiz::audio::AudioFeatureSpec spec = cyxwiz::AudioFeatureSpecOf(mel, kRate);
+    const auto sounds = cyxwiz::SoundsOfColumn(loaded.Table()->GetColumnByName("file"), {}, kRate);
     {
         std::ofstream out(work / "metadata_timed.csv", std::ios::binary);
         out << "file|text|speaker|durations\n";
         for (size_t i = 0; i < rows.size(); ++i) {
             const auto& [file, text, speaker] = rows[i];
             const int64_t frames =
-                cyxwiz::audio::FrameCount(spec, cyxwiz::RecordingSamples(entry.manifest->rows.at(i), entry.target_sr));
+                cyxwiz::audio::FrameCount(spec, cyxwiz::RecordingSamples(*sounds->Of(i), kRate));
             const size_t characters = std::string(text).size();
             std::vector<int32_t> d(characters, static_cast<int32_t>(frames / static_cast<int64_t>(characters)));
             d.back() += static_cast<int32_t>(frames % static_cast<int64_t>(characters));
-            out << file << '|' << text << '|' << speaker << '|' << cyxwiz::SpeechDurationsText(d) << "\n";
+            out << path_of(file) << '|' << text << '|' << speaker << '|' << cyxwiz::SpeechDurationsText(d) << "\n";
         }
     }
-    cyxwiz::DataRegistry::AudioDatasetEntry timed_entry = entry;
-    timed_entry.csv_path = work / "metadata_timed.csv";
-    timed_entry.durations_mode = cyxwiz::AudioDurationsMode::Column;
-    cyxwiz::LoadAudioManifest(timed_entry);
-    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("oracle_resume_timed", timed_entry);
-    cyxwiz::TrainingConfiguration timed_config = paired::Compile(timed);
-    cyxwiz::SetGraphCompilerDatasetHooks(kept);
+    const cyxwiz::test::LoadedTable loaded_timed("oracle_resume_timed", work / "metadata_timed.csv");
+    const cyxwiz::TrainingConfiguration timed_config = paired::Compile(timed);
 
-    // As the speech recipe finishes a run: the features' shape.
-    const auto speech_runs = [](const cyxwiz::DataRegistry::AudioDatasetEntry& set) {
-        return [set](const cyxwiz::TrainingConfiguration& c) {
-            std::shared_ptr<cyxwiz::IBatcher> shared =
-                cyxwiz::MakeSpeechTrainingBatcher(set, c, c.batch_size, cyxwiz::AudioTrainingSplit(c));
-            return cyxwiz::RunBatchers::Roles(cyxwiz::RoleBatchers{shared, shared, shared});
-        };
+    const MakeRun batches = [](const cyxwiz::TrainingConfiguration& c) {
+        const std::shared_ptr<cyxwiz::IBatcher> shared = cyxwiz::test::BatcherOf(c, c.batch_size);
+        return cyxwiz::RunBatchers::Roles(cyxwiz::RoleBatchers{shared, shared, shared});
     };
     Check(!config.HasErrors() && config.HasFields(), "speech: the graph compiles: " + paired::ErrorsOf(config));
-    if (!config.HasErrors()) {
-        cyxwiz::ApplyAudioInputShape(
-            cyxwiz::MakeSpeechTrainingBatcher(entry, config, config.batch_size, cyxwiz::AudioTrainingSplit(config))
-                ->FeatureShape(),
-            config);
-        CheckKindResumes("speech", config, speech_runs(entry));
-    }
+    if (!config.HasErrors()) CheckKindResumes("speech", config, batches);
     Check(!timed_config.HasErrors() && !timed_config.losses.empty() && timed_config.losses.front().target_part == "durations",
           "speech, durations: the graph compiles: " + paired::ErrorsOf(timed_config));
-    if (!timed_config.HasErrors()) {
-        cyxwiz::ApplyAudioInputShape(cyxwiz::MakeSpeechTrainingBatcher(timed_entry, timed_config, timed_config.batch_size,
-                                                                       cyxwiz::AudioTrainingSplit(timed_config))
-                                         ->FeatureShape(),
-                                     timed_config);
-        CheckKindResumes("speech, durations", timed_config, speech_runs(timed_entry));
-    }
-    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("oracle_resume_timed");
-    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("oracle_resume_speech");
+    if (!timed_config.HasErrors()) CheckKindResumes("speech, durations", timed_config, batches);
     fs::remove_all(work);
 }
 

@@ -104,18 +104,21 @@ classes than the label's is marked **Conflicting** (training refuses it);
 more trains, and the row notes that an output no row has is never chosen.
 The count is read once per loaded table, not on every look.
 
-A paired speech Data Input lists its columns, durations (with **Counted in**
-when they come from a column) and **Lower case**
-(the Durations row in Align mode is marked unsupported only while the
-**durations** pin of its Data Loader is wired), and under **What it does**
-a **Parts** row that names the Data Loader its parts leave by, or says how
-to link one. The Data Loader after it says the set leaves by its text,
-speaker, audio and durations pins and that it sets the batch size, epochs,
-shuffle and drop-last, and has under **What it does** a row per pin: its
-type, what it is wired to (*not wired* when nothing is) and, after Compile,
-the layers that read its lengths. A Data Loader whose pins do not fit the
-Data Input upstream says so in the warning colour, in Compile's words. See [Load recordings with their
-text](../user-guide/training/speech-data.md).
+A Data Input saved by an older version, with recordings and their texts as a
+use of their own, has a **Columns** row that says to open its dialog and
+**Apply**. See [Load recordings with their
+text](../user-guide/training/speech-data.md#open-a-graph-saved-by-an-older-version).
+
+A Data Loader lists its **Pins** above its settings: a tick to use or remove
+each one, its name, the type of data and what it is wired to (*nothing yet* in
+the warning colour). A link under them counts the columns of the file that no
+pin reads and opens the dialog, where a column gets a pin. Under **What it
+does** each pin has a row with its type and its wire; for recordings with their
+text also, after Compile, the layers that read its lengths. A setting that does
+nothing for the data at hand is dimmed, and says why. A Data Loader whose pins
+do not fit the Data Input upstream says so in the warning colour, in Compile's
+words. See [Data Split and Data Loader
+dialogs](data-split-and-loader-dialogs.md#pins).
 
 A node with no settings says **No editable settings for this node type**.
 Plot and Dashboard nodes show the settings saved by their window, in words;

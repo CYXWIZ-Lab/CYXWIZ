@@ -18,7 +18,7 @@
 //      its parameters are compared with the fixture's, put in the Engine's
 //      layouts by the same matcher.
 //
-// The model on a paired speech Data Loader's named pins (speech_named_inputs)
+// The model on the named pins of a table of recordings (speech_named_inputs)
 // is trained the same way from its parts, its padded durations target
 // through the masked loss; its first step (output, loss, every gradient) is
 // held to torch's before the trajectory. The model with two losses on one
@@ -33,7 +33,10 @@
 // held exactly at every step, and each search's closest decision is kept
 // past a score bound so rounding cannot pick another path. A model that takes
 // noise out of recordings (noise_removal, 251.21d) trains 20 steps on two
-// losses that compare sounds, held in the same way.
+// losses that compare sounds, held in the same way. Two models of two encoders
+// that learn matching pairs (matching_pairs_softmax, matching_pairs_sigmoid,
+// TOFIX222) train 20 steps each on a text and a recording of every row, texts
+// that repeat in a batch and a smaller last batch among them.
 //
 //   test_oracle_train                      compare with the committed fixture
 //   test_oracle_train --profile-first-batch  time the first MLP and its negative control
@@ -114,9 +117,10 @@ struct ZooModel : cyxwiz::test::TrainGraph {
     std::vector<size_t> input_shape;  // one row, as the Data node gives it
     bool image_rows = false;          // rows are [H, W, C] images; torch takes them [C, H, W]
     int token_ids = 0;                // > 0: rows are token ids below it (torch takes them as integers)
-    // "classification" (an integer label per row), "regression", or
-    // "token_classification" (a label per token; the Engine trains it through
-    // the sequence batcher, padded positions carry the ignore index)
+    // "classification" (an integer label per row), "regression", "own_input" (no
+    // label: the model learns the rows it reads), or "token_classification" (a
+    // label per token; the Engine trains it through the sequence batcher, padded
+    // positions carry the ignore index)
     std::string task;
     int classes = 0;                  // classification
     // Rows are token ids padded at the end with 0, a Text Tokenizer's table:
@@ -798,13 +802,54 @@ ZooModel WindowBranches() {
     return With(g, model);
 }
 
+// The model's Data on the loss's Targets too: no label anywhere (TOFIX222).
+ZooModel LearnsItsRows(GraphBuilder& g, const std::vector<size_t>& shape, const std::vector<int>& layers) {
+    const int loader = g.Chain(g.Data(shape), {g.Add(NodeType::DataLoader, "Loader")});
+    const int loss = g.Add(NodeType::MSELoss, "Loss"), adam = g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.02"}});
+    g.Connect(g.Chain(loader, layers), loss, 0, 0);
+    g.Connect(loader, loss, 0, 1);
+    g.Connect(loss, adam);
+    ZooModel model;
+    model.input_shape = shape;
+    model.task = "own_input";
+    model.rows = 40;
+    model.batch_size = 8;
+    model = With(g, model);
+    for (gui::MLNode& node : model.nodes)
+        if (node.type == NodeType::DataInput) node.outputs.resize(1);  // no label to give
+    return model;
+}
+ZooModel OwnRows() {
+    GraphBuilder g;
+    const auto dense = [&g](const std::string& name, const char* units) { return g.Add(NodeType::Dense, name, {{"units", units}}); };
+    const std::vector<int> layers = {dense("Wide", "7"), g.Add(NodeType::Tanh, "Tanh"), dense("Narrow", "2"), dense("Out", "5")};
+    ZooModel model = LearnsItsRows(g, {5}, layers);
+    model.name = "own_rows";
+    model.summary = "rows of 5 numbers, Dense 7 + Tanh, Dense 2, Dense 5; mean squared error against the rows themselves; Adam";
+    return model;
+}
+// Height, width and channels all differ: a value compared with another's is seen.
+ZooModel OwnPictures() {
+    GraphBuilder g;
+    const auto conv = [&g](const std::string& name, const char* filters) {
+        return g.Add(NodeType::Conv2D, name, {{"filters", filters}, {"kernel_size", "3"}, {"padding", "same"}});
+    };
+    const std::vector<int> layers = {conv("Look", "4"), g.Add(NodeType::Tanh, "Tanh"), conv("Narrow", "1"), conv("Draw", "3")};
+    ZooModel model = LearnsItsRows(g, {4, 5, 3}, layers);
+    model.name = "own_pictures";
+    model.summary = "4 x 5 x 3 images, Conv 4 + Tanh, Conv 1, Conv 3; mean squared error against the images themselves; Adam";
+    model.image_rows = true;
+    return model;
+}
+
 std::vector<ZooModel> Zoo() {
     return {MlpBatchNorm(),          GruRegressor(),          TransformerClassifier(),  ResNetBlock(),
             BiLstmClassifier(),      BiLstmTagger(),          LstmTextPadded(),         TransformerTextPadded(),
             MhaTextPadded(),         MlpSoftmaxHead(),        PooledTextPadded(true),   PooledTextPadded(false),
             Conv1DRows(),            Conv1DTextPadded(),        Conv1DBatchNormTextPadded(), LstmWindows(),
             TextCnnBranches(),       Conv1DResidual(),        Conv1DFlattenBranches(),  Conv1DLstm(),
-            Conv1DAttention(),       EncoderConv1DRecurrent(), WindowBranches()};
+            Conv1DAttention(),       EncoderConv1DRecurrent(), WindowBranches(),
+            OwnRows(),               OwnPictures()};
 }
 
 // The run's token contract, as the Engine's data gives it: a token-tagging
@@ -854,7 +899,7 @@ json Spec(const ZooModel& model, const cyxwiz::GraphCodeExport& exported) {
 
 // ------------------------------------------------------ named pins --
 
-// A graph on a paired speech Data Loader's named pins (TOFIX251 251.13) with a
+// A graph on the named pins of a table of recordings (TOFIX251 251.13) with a
 // padded target (251.14, design section 12): text -> Embedding 12 x 8 ->
 // Transformer Encoder (d 8, 2 heads, ff 16; the text's lengths), plus
 // speaker -> Embedding 3 x 8 -> Unsqueeze (a size-1 token axis), added to
@@ -871,7 +916,7 @@ const char* const kNamedInputsModel = "speech_named_inputs";
 
 cyxwiz::test::paired_graph::Graph NamedInputsGraph() {
     namespace paired = cyxwiz::test::paired_graph;
-    paired::Graph g = paired::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, NodeType::MSELoss);
+    paired::Graph g = paired::PairedBase({}, "speech", {}, {}, NodeType::MSELoss);
     g.Node(g.loss).parameters[cyxwiz::kLossTargetsParameter] = cyxwiz::kLossTargetsLog1p;
     for (auto& node : g.nodes)
         if (node.type == NodeType::Adam) {
@@ -950,7 +995,7 @@ const char* const kTwoHeadsModel = "speech_two_heads";
 
 cyxwiz::test::paired_graph::Graph TwoHeadsGraph() {
     namespace paired = cyxwiz::test::paired_graph;
-    paired::Graph g = paired::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, NodeType::MSELoss);
+    paired::Graph g = paired::PairedBase({}, "speech", {}, {}, NodeType::MSELoss);
     g.Node(g.loss).parameters[cyxwiz::kLossTargetsParameter] = cyxwiz::kLossTargetsLog1p;
     g.Node(g.loss).parameters[cyxwiz::kLossWeightParameter] = "0.1";
     int adam = -1;
@@ -1021,7 +1066,7 @@ const char* const kLengthRegulatorModel = "speech_length_regulator";
 
 cyxwiz::test::paired_graph::Graph LengthRegulatorGraph() {
     namespace paired = cyxwiz::test::paired_graph;
-    paired::Graph g = paired::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, NodeType::L1Loss);
+    paired::Graph g = paired::PairedBase({}, "speech", {}, {}, NodeType::L1Loss);
     int adam = -1;
     for (auto& node : g.nodes)
         if (node.type == NodeType::Adam) {
@@ -1124,6 +1169,31 @@ cyxwiz::test::paired_graph::Graph PitchTrainingGraph() {
     return a.g;
 }
 
+// Two encoders that learn matching pairs (TOFIX222): the graph of
+// paired_speech_graph_test_util.h, MatchingPairsGraph, with an Embedding of 24, a
+// model for each form of the loss. AdamW excludes nothing from its weight decay,
+// so the learned scale and bias stay out of it by the layer's own rule. The
+// Softmax model starts at the usual scale of CLIP, 1 / 0.07. The Sigmoid model
+// starts at a scale of 99, and at a bias so low that a larger scale always helps:
+// the scale reaches 100 and is held there.
+const char* const kSoftmaxPairsModel = "matching_pairs_softmax";
+const char* const kSigmoidPairsModel = "matching_pairs_sigmoid";
+
+cyxwiz::test::paired_graph::Graph PairsTrainingGraph(const std::string& name) {
+    auto m = cyxwiz::test::paired_graph::MatchingPairsGraph(
+        name == kSigmoidPairsModel ? cyxwiz::test::paired_graph::Params{{"form", "sigmoid"}, {"start_scale", "99"}, {"start_bias", "-100"}}
+                                   : cyxwiz::test::paired_graph::Params{{"form", "softmax"}, {"start_scale", "14.285714"}},
+        {{"batch_size", "8"}});
+    m.g.Node(m.embedding).parameters["num_embeddings"] = "24";
+    m.g.Node(m.adam).type = NodeType::AdamW;
+    m.g.Node(m.adam).parameters = {{"learning_rate", "0.01"}, {"weight_decay", "0.01"}, {"weight_decay_exclude", "none"}};
+    return m.g;
+}
+
+// The audio GRU's width is the Mel's 12 bands, which Compile knows only from a
+// loaded set. The run reads the fixture's rows, not these.
+void InstallPairsRecordings() { cyxwiz::test::paired_graph::InstallPairedSpeechSet("matching pairs"); }
+
 // Noise taken out of whole recordings (TOFIX251 251.21d): the graph of
 // noise_removal_graph_test_util.h at a small FFT, its loader's `clean` part the
 // targets of both losses. The batches hold the features scaled, so the graph
@@ -1177,7 +1247,7 @@ json NoiseRemovalSpec(const cyxwiz::test::paired_graph::Graph& g, const cyxwiz::
             {"losses", json::array({{{"name", "head1"}, {"weight", 1.0}}, {{"name", "head2"}, {"weight", 0.5}}})}};
 }
 
-// The generator's spec for the four (the rows are made there: the text with
+// The generator's spec for the others (the rows are made there: the text with
 // no id twice in a row, the audio's features from templates of the
 // characters, each recording as many frames as its durations sum to, padded
 // to its batch's longest), each run's steps and its tolerance.
@@ -1251,6 +1321,40 @@ json SpeechPartsSpec(const std::string& name, const cyxwiz::test::paired_graph::
                                       {{"name", "prior"}, {"weight", 1.0}},
                                       {{"name", "aligned_durations"}, {"weight", 1.0}},
                                       {{"name", "average_pitch"}, {"weight", 0.1}}});
+    } else if (name == kSoftmaxPairsModel || name == kSigmoidPairsModel) {
+        const bool sigmoid = name == kSigmoidPairsModel;
+        spec["summary"] =
+            "two encoders that learn matching pairs on a paired speech Data Loader's named pins: text (pad 0, lengths "
+            "1-5) -> Embedding 24 x 8 -> GRU 8 over each row's own characters -> Dense 6; the recording's 12 Mel bands "
+            "-> GRU 8 over its own frames -> Dense 6; Paired Embeddings (" +
+            std::string(sigmoid ? "Sigmoid, from a scale of 99 and a bias of -100: the scale is held at 100"
+                                : "Softmax, from a scale of 14.29") +
+            ") -> Matching Pairs Loss, the rows with the same text left out; AdamW, weight decay 0.01 on every weight but "
+            "the layer's own; batches of 8, texts that repeat in the first and in the last ones, the last of " +
+            std::string(sigmoid ? "3 rows" : "1 row") + "; 20 steps";
+        spec["task"] = "matching_pairs";
+        spec["batch_size"] = 8;
+        spec["rows"] = 19 * 8 + (sigmoid ? 3 : 1);
+        // In the first batches and in the last ones: the Sigmoid model's bias keeps
+        // every wrong pair far below 0 at first, and one more costs nothing there.
+        json repeated = json::array({{3, 0}, {6, 0}, {21, 17}, {131, 128}, {140, 136}, {147, 144}});
+        if (sigmoid) repeated.push_back({154, 152});
+        // The limits of the models beside these, held on the CPU, CUDA and
+        // OpenCL (GTX 1050 Ti) when they were written. The first step: at most
+        // 2e-6 in the Softmax model and 8e-6 in the Sigmoid model, whose numbers
+        // reach 100 (that is two float32 steps of the number it is on, -42.06).
+        // The 20 steps: at most 0.003 (Softmax) and 0.008 (Sigmoid) of the 1e-4
+        // below. PyTorch's own run moves by 0.09 of it when its start is moved by
+        // rounding, and a decayed scale by more than ten times it.
+        spec["step_one"] = {{"tolerance", 1e-5}, {"gradient_tolerance", 1e-4}};
+        spec["speech_parts"] = {{"data_seed", 0},
+                                {"text", {{"ids", 12}, {"steps", 5}}},
+                                {"repeated_texts", repeated},
+                                {"durations_top", 2},
+                                {"audio", {{"bins", 12}, {"scale", 1.0}, {"noise", 0.3}}},
+                                {"pairs", {{"form", sigmoid ? "sigmoid" : "softmax"}, {"steps_at_100", sigmoid ? 10 : 0}}},
+                                {"held_rows", true}};
+        spec["losses"] = json::array({{{"name", "text"}, {"weight", 1.0}}});
     } else {
         spec["summary"] =
             "a Monotonic Alignment on a paired speech Data Loader's named pins: text (pad 0, lengths 1-5) -> "
@@ -1328,18 +1432,19 @@ int WriteExports(const fs::path& dir) {
     std::ofstream(dir / (two_name + ".py"), std::ios::binary) << two_exported.code;
     std::ofstream(dir / (two_name + ".json"), std::ios::binary) << TwoHeadsSpec(two, two_exported).dump(2) << "\n";
     std::cout << "wrote " << (dir / (two_name + ".py")).string() << "\n";
-    for (const auto& [speech_name, speech_graph] :
-         std::vector<std::pair<std::string, cyxwiz::test::paired_graph::Graph>>{
-             {kLengthRegulatorModel, LengthRegulatorGraph()},
-             {kAlignerModel, AlignerTrainingGraph()},
-             {kVoiceModel, VoiceTrainingGraph()},
-             {kPitchModel, PitchTrainingGraph()}}) {
-        const auto speech_exported = NamedInputsExport(speech_graph);
+    const auto write_speech = [&dir](const std::string& speech_name, const cyxwiz::test::paired_graph::Graph& graph) {
+        const auto speech_exported = NamedInputsExport(graph);
         std::ofstream(dir / (speech_name + ".py"), std::ios::binary) << speech_exported.code;
         std::ofstream(dir / (speech_name + ".json"), std::ios::binary)
-            << SpeechPartsSpec(speech_name, speech_graph, speech_exported).dump(2) << "\n";
+            << SpeechPartsSpec(speech_name, graph, speech_exported).dump(2) << "\n";
         std::cout << "wrote " << (dir / (speech_name + ".py")).string() << "\n";
-    }
+    };
+    write_speech(kLengthRegulatorModel, LengthRegulatorGraph());
+    write_speech(kAlignerModel, AlignerTrainingGraph());
+    write_speech(kVoiceModel, VoiceTrainingGraph());
+    write_speech(kPitchModel, PitchTrainingGraph());
+    InstallPairsRecordings();
+    for (const char* pairs : {kSoftmaxPairsModel, kSigmoidPairsModel}) write_speech(pairs, PairsTrainingGraph(pairs));
     InstallNoiseRemovalRecordings();
     const auto noisy = NoiseRemovalTrainingGraph();
     const auto noisy_exported = NamedInputsExport(noisy);
@@ -1369,7 +1474,8 @@ std::shared_ptr<arrow::Array> IntColumn(const std::vector<int64_t>& values) {
     return array;
 }
 
-// The fixture's rows as a table: one float column per input value, then "label".
+// The fixture's rows as a table: one float column per input value, then "label"
+// where the rows have one.
 std::shared_ptr<cyxwiz::ArrowDataset> Rows(const json& c) {
     const auto x = c.at("x").at("values").get<std::vector<float>>();
     const size_t rows = c.at("rows").get<size_t>();
@@ -1387,7 +1493,7 @@ std::shared_ptr<cyxwiz::ArrowDataset> Rows(const json& c) {
     if (c.at("task") == "classification") {
         fields.push_back(arrow::field("label", arrow::int64()));
         columns.push_back(IntColumn(c.at("y").get<std::vector<int64_t>>()));
-    } else {
+    } else if (c.contains("y")) {
         const bool windows = c.value("window_rows", false);
         fields.push_back(arrow::field(windows ? "y" : "label", arrow::float32()));
         columns.push_back(FloatColumn(c.at("y").get<std::vector<float>>()));
@@ -1428,11 +1534,11 @@ std::unique_ptr<cyxwiz::IBatcher> TokenRows(const json& c, int batch_size) {
     return std::make_unique<cyxwiz::SequenceBatcher>(std::move(samples), batcher);
 }
 
-// A named-parts fixture's rows as the speech batcher hands them out
-// (speech_batcher.cpp): the text Int64 [B, steps] padded with 0 and its
+// A named-parts fixture's rows as a run on a table of recordings hands them out
+// (pins_batcher.cpp): the text Int64 [B, steps] padded with 0 and its
 // lengths, the speaker Int64 [B], the durations Int32 [B, steps] padded with
 // 0 and the text's lengths; in order, Train only. Every batch keeps the
-// fixture's width (the speech batcher pads to the batch's longest row; the
+// fixture's width (a run pads to the batch's longest row; the
 // encoder and the loss read the same real tokens either way, and the output
 // keeps torch's shape).
 class NamedPartsBatches final : public cyxwiz::IBatcher {
@@ -1497,10 +1603,10 @@ private:
 
 // A speech-parts fixture's rows (speech_length_regulator, speech_aligner,
 // speech_conv_voice, speech_pitch) as
-// the speech batcher hands them out: the text Int64 [B, steps] padded with 0
+// the recordings batcher hands them out: the text Int64 [B, steps] padded with 0
 // and its lengths; the durations Int32 [B, steps] with the text's lengths,
 // where the fixture has them; the audio's features Float32 [B, frames, bins]
-// padded with 0 to the batch's longest recording (the speech batcher's
+// padded with 0 to the batch's longest recording (the recordings batcher's
 // padding: a Length Regulator's frame count is that width) and each
 // recording's frames; the pitch and voiced Float32 [B, frames, 1] on the same
 // frames, where the fixture has them; in order, Train only.
@@ -1703,7 +1809,7 @@ std::unique_ptr<cyxwiz::TrainingExecutor> MakeExecutor(const cyxwiz::TrainingCon
     }
     if (c.at("task") == "token_classification")
         return std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Sequence(TokenRows(c, batch_size), TagNames(c)));
-    return std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Table(Rows(c), "label"));
+    return std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Table(Rows(c), c.contains("y") ? "label" : ""));
 }
 
 struct Trajectory {
@@ -2434,17 +2540,12 @@ void CheckSpeechPartsTraining(const json& fixture, const std::string& name, cyxw
     fs::remove_all(work);
 }
 
-// What the Studio's loader tells the compiler about a dataset: a paired speech
-// set is audio (the Mel node is on its graphs' training path).
+// What the Studio's loader tells the compiler about a dataset.
 void RegisterDatasetHooks() {
     cyxwiz::GraphCompilerDatasetHooks hooks;
     hooks.is_dataset_registered = [](const std::string&) { return false; };
-    hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
-        return category == "paired_speech";
-    };
     hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
         if (category == "timeseries") return cyxwiz::PreprocessingDomain::TimeSeries;
-        if (category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
         return std::nullopt;
     };
     cyxwiz::SetGraphCompilerDatasetHooks(hooks);
@@ -2502,7 +2603,12 @@ int main(int argc, char** argv) {
         CheckSpeechPartsTraining(fixture, kVoiceModel, VoiceTrainingGraph());
         CheckNamedExport(fixture, kPitchModel, PitchTrainingGraph());
         CheckSpeechPartsTraining(fixture, kPitchModel, PitchTrainingGraph());
-        // Last: the loaded recordings its Compile reads stand in for every audio set after them.
+        // Last: the loaded recordings that Compile reads stand in for every audio set after them.
+        InstallPairsRecordings();
+        for (const char* pairs : {kSoftmaxPairsModel, kSigmoidPairsModel}) {
+            CheckNamedExport(fixture, pairs, PairsTrainingGraph(pairs));
+            CheckSpeechPartsTraining(fixture, pairs, PairsTrainingGraph(pairs));
+        }
         InstallNoiseRemovalRecordings();
         CheckNamedExport(fixture, kNoiseRemovalModel, NoiseRemovalTrainingGraph());
         CheckSpeechPartsTraining(fixture, kNoiseRemovalModel, NoiseRemovalTrainingGraph());

@@ -54,7 +54,8 @@ inline bool BoolParameter(const std::map<std::string, std::string>& parameters, 
 
 // The model's input is a sequence: audio features, [frames, bins] per clip, or
 // the raw waveform, [samples, 1] (before the set is loaded the shape is not
-// known yet, and audio is a sequence either way).
+// known yet, and audio is a sequence either way; a model read back for use has
+// [0, values] then).
 inline bool InputIsSequenceSteps(const TrainingConfiguration& config) {
     return ReadsFrameSequences(config) ||
            (config.preprocessing_domain == PreprocessingDomain::Audio && config.input_shape.empty());
@@ -141,6 +142,48 @@ inline SequenceStepRule SequenceStepRuleOf(gui::NodeType type, const std::map<st
             // values) ends the sequence.
             if (spatial::IsShapePreservingLayer(type)) return {false, true, true};
             return {};
+    }
+}
+
+// A layer of this kind takes a sequence whatever its number of steps: its
+// weights and what it gives follow from the values of a step. Any other
+// (Flatten, Dense, Reshape, a 2-D convolution ...) needs that number.
+inline bool ReadsAnyStepCount(const TrainingConfiguration& config, gui::NodeType type,
+                              const std::map<std::string, std::string>& parameters) {
+    switch (type) {
+        // They end the steps: each row's last one, or all of them pooled.
+        case gui::NodeType::LSTM:
+        case gui::NodeType::GRU:
+        case gui::NodeType::RNN:
+        case gui::NodeType::AttentivePool:
+        case gui::NodeType::GlobalAvgPool:
+        case gui::NodeType::GlobalMaxPool:
+        // One duration for each step of its Means.
+        case gui::NodeType::MonotonicAlignment:
+            return true;
+        // On a Conv1D's steps it normalises each channel (SequenceStepRuleAt).
+        case gui::NodeType::BatchNorm:
+            return HasSequenceWindowLayer(config);
+        // Over the steps (0), or over every value (-1).
+        case gui::NodeType::TensorSum:
+        case gui::NodeType::TensorMean:
+        case gui::NodeType::TensorMax:
+        case gui::NodeType::TensorMin:
+        case gui::NodeType::TensorProd:
+        case gui::NodeType::TensorVar:
+        case gui::NodeType::TensorStd: {
+            const auto dim = parameters.find("dim");
+            return dim == parameters.end() || dim->second == "0" || dim->second == "-1";
+        }
+        // The steps it picks, such as the first.
+        case gui::NodeType::TensorIndexSelect: {
+            const auto dim = parameters.find("dim");
+            return dim == parameters.end() || dim->second == "0";
+        }
+        default: {
+            const SequenceStepRule rule = SequenceStepRuleOf(type, parameters);
+            return rule.starts || rule.keeps;
+        }
     }
 }
 

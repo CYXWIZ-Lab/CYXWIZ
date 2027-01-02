@@ -34,7 +34,9 @@ void CheckGraphImportNameContract(
     const auto import_names = gui::GetNodeTypeImportNames();
     Check(gui::ResolveNodeTypeImportName("SQLQuery") == gui::NodeType::SQLQuery,
           "a training template can name its SQL preparation step");
-    Check(import_names.size() == 290,  // + ten optimizers (TOFIX260 pass 73), + CombinePredictions (TOFIX274 274.4a); + AttentivePool, CosineDense, AngularMarginLoss (TOFIX251 251.21e); + ApplyMask, SISDRLoss, MultiResolutionStftLoss (TOFIX251 251.21d); + VoiceActivity (TOFIX251 251.21b); + KaldiFilterbank, Chroma (TOFIX251 251.21a); + Pitch, DurationAverage (TOFIX251 251.20b); + MelToAudio (TOFIX251 251.18); + SQLQuery (TOFIX260), + CoxModel (TOFIX269 269.2); + MonotonicAlignment (TOFIX251 251.16a); + CoxLoss (TOFIX269 269.1); + LengthRegulator (TOFIX251 251.16); + PreferencePairLoss; + MaxPool1D, AvgPool1D (TOFIX251 251.10b); + the five task nodes (TOFIX257); - DatasetInput and its "Input" alias (retired, TOFIX178 4f); + PortfolioWeights (TOFIX129 D10), + TruncatedSVD, Whitening, LinearSolve, LinearProjection (TOFIX129 D9), + ClassicModelPredictor (TOFIX145), ConvTranspose2D, WordEmbeddings (TOFIX152), TestEvaluationNode (TOFIX157),
+    Check(gui::ResolveNodeTypeImportName("FilterRows") == gui::NodeType::FilterRows,
+          "a training template can name a Row Filter over its files");
+    Check(import_names.size() == 294,  // + EvenLevel, FilterRows (TOFIX137); + PairedEmbeddings, MatchingPairsLoss (TOFIX222); + ten optimizers (TOFIX260 pass 73), + CombinePredictions (TOFIX274 274.4a); + AttentivePool, CosineDense, AngularMarginLoss (TOFIX251 251.21e); + ApplyMask, SISDRLoss, MultiResolutionStftLoss (TOFIX251 251.21d); + VoiceActivity (TOFIX251 251.21b); + KaldiFilterbank, Chroma (TOFIX251 251.21a); + Pitch, DurationAverage (TOFIX251 251.20b); + MelToAudio (TOFIX251 251.18); + SQLQuery (TOFIX260), + CoxModel (TOFIX269 269.2); + MonotonicAlignment (TOFIX251 251.16a); + CoxLoss (TOFIX269 269.1); + LengthRegulator (TOFIX251 251.16); + PreferencePairLoss; + MaxPool1D, AvgPool1D (TOFIX251 251.10b); + the five task nodes (TOFIX257); - DatasetInput and its "Input" alias (retired, TOFIX178 4f); + PortfolioWeights (TOFIX129 D10), + TruncatedSVD, Whitening, LinearSolve, LinearProjection (TOFIX129 D9), + ClassicModelPredictor (TOFIX145), ConvTranspose2D, WordEmbeddings (TOFIX152), TestEvaluationNode (TOFIX157),
                                        // MaxAbsScaler, QuantileTransform, PowerTransform (TOFIX129 D2), HypothesisTest (D3), TSNENode, UMAPNode (D5),
                                        // the seven OpenCV image steps (TOFIX178 1.3f), Random Resized Crop, Random Affine,
                                        // Random Perspective, Gaussian Noise, Random Grayscale (TOFIX178 1.6b), IFFTNode, WaveletTransform (TOFIX129 D7),
@@ -155,7 +157,11 @@ void CheckParameterSchema(const cyxwiz::NodeMetadata& metadata) {
         if (parameter.type == "column") {
             const std::string empty = cyxwiz::ColumnParameterEmptyChoice(metadata.type, parameter.name);
             const bool strata = parameter.name == "strata_column";
-            const char* want = !strata ? "(the Data Input's label)"
+            const bool weights = metadata.type == gui::NodeType::DataLoader && parameter.name == "weight_column";
+            const bool together = metadata.type == gui::NodeType::DataSplit && parameter.name == "group_column";
+            const char* want = weights ? "None"  // no weights, not another column
+                               : together ? "(the Data Input's Group column)"
+                               : !strata ? "(the Data Input's label)"
                                : metadata.type == gui::NodeType::CoxLoss ? "(none)"
                                : metadata.type == gui::NodeType::CrossValidationNode ? "(the Cox Loss's strata column)"
                                                                                        : "";

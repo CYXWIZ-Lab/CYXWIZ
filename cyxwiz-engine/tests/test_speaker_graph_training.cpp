@@ -48,6 +48,7 @@
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/training_recipe.h"
+#include "../src/core/trial_runner.h"
 #include "../src/core/voice_model.h"
 #include "../src/gui/loaders/data_loader.h"
 
@@ -447,6 +448,21 @@ void CheckRecordings(const fs::path& root) {
               m.restored_checkpoint_epoch == m.best_measure_epoch,
           "each epoch's equal error rate over people not in Train, the first of the lowest kept:" + rates);
     Check(best != m.val_measure_history.end() && *best < 0.45f, "it tells people apart whom it never heard");
+
+    // A trial of a search has the rate and neither a loss nor an accuracy.
+    TrialSetup search;
+    search.nodes = s.g.nodes;
+    search.links = s.g.links;
+    search.launched = config;
+    search.recipe = AudioTrainingRecipe(entry);
+    const TrialOutcome trial = RunTrial(search, {}, {});
+    Check(trial.ok && trial.epochs == 4 && trial.score.has_validation && trial.score.measure &&
+              trial.score.measure->key == kEqualErrorRateKey && trial.score.val_measure &&
+              *trial.score.val_measure >= 0.0f && *trial.score.val_measure <= 1.0f &&
+              std::isnan(trial.score.val_loss) && !IsAccuracy(trial.score.val_accuracy) &&
+              std::isfinite(trial.score.train_loss),
+          "a trial of it is scored by the rate: " +
+              std::to_string(trial.score.val_measure.value_or(-1.0f)) + " " + trial.error);
     Check(m.test_measure.value && std::isnan(m.test_loss) && m.test_pair_scores && m.test_pair_scores->rows == 18 &&
               m.test_pair_scores->classes == 3 && m.test_pair_scores->same_pairs == 45 &&
               m.test_pair_scores->other_pairs == 108 && m.test_pair_scores->people &&

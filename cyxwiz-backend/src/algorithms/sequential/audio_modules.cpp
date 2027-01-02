@@ -10,6 +10,7 @@
 #include <cyxwiz/audio_layers.h>
 
 #include "../audio_dsp_internal.h"
+#include "../shape_text.h"
 
 #include <arrayfire.h>
 
@@ -26,12 +27,6 @@ namespace {
 
 [[noreturn]] void ThrowDeviceError(const char* what, const af::exception& e) {
     throw std::runtime_error(std::string("Apply Mask: ") + what + " failed on the ArrayFire device: " + e.what());
-}
-
-std::string ShapeText(const std::vector<size_t>& shape) {
-    std::string text = "[";
-    for (size_t i = 0; i < shape.size(); ++i) text += (i ? ", " : "") + std::to_string(shape[i]);
-    return text + "]";
 }
 
 // A [batch, samples, 1] tensor as (samples, clips).

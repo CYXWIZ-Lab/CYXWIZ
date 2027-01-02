@@ -41,6 +41,11 @@
    "generator": "reference/generate_audio_kaldi_fixtures.py",
    "generator_sha256": "c798144fb6c6a8f389fad5ca0597ca147de46c3f72c35818b7b487bf6a6e271f"
   },
+  "audio_level_reference.json": {
+   "fixture_sha256": "0e470faa56fdd6cbbd4de68c30085af92912896d3da065cc2ec40a7545c0db6d",
+   "generator": "reference/generate_audio_level_fixtures.py",
+   "generator_sha256": "96c8b31ad32348c29cf9c5228befb2659793d745dada595442bfab8a1b0a9a28"
+  },
   "audio_measures_librosa.json": {
    "fixture_sha256": "8618a5f34504842db4d863f457ec3133fa56929abbf56ded44eca8cfa636e9fc",
    "generator": "reference/generate_audio_measures_fixtures.py",
@@ -194,7 +199,7 @@
   "data_parity_speech.json": {
    "fixture_sha256": "64824f18e33f227a86955dfd40a042d0140e06286adb72d67e10ed7ad874cb2e",
    "generator": "reference/generate_speech_parity_fixtures.py",
-   "generator_sha256": "e54c3a94ded2252667941ee25d7770c451e3060084a33ca66e9def874ae463fa",
+   "generator_sha256": "a6a0e89ff7da5177a75a9c90b94a4f08f9db978aa4bcfe39d4ff3054a3d51da7",
    "note": "also writes the paired speech file and its WAVs under data_parity/speech/ (run with torchaudio); imports grouped_split from generate_grouped_split_fixtures.py, training_epoch_seed from generate_data_parity_fixtures.py and the epoch shuffle from portable_random.py; test_paired_speech_source (rows, text, Mel set, batches) and test_oracle_data (the speech replay)"
   },
   "data_parity_tabular_pytorch.json": {
@@ -295,6 +300,11 @@
    "fixture_sha256": "ae919e6c3cc393c736641fd994d30e3eb2b5562cb4f750f73f9fcababfb1d32f",
    "generator": "reference/generate_linear_attention_fixtures.py",
    "generator_sha256": "2658e68e59764434d6f35c82c1ce806dcdd91d8d33abfd549d4eb5f162771bde"
+  },
+  "matching_pairs_pytorch.json": {
+   "fixture_sha256": "a315d88de451c827980cb57cf899709bf0dea5ac4d4facf8813ba6fd0439a861",
+   "generator": "reference/generate_matching_pairs_fixtures.py",
+   "generator_sha256": "6466a6cf220d4f1d8960ff27a8feba86adff497afa52cb67af001b98ab6a3c75"
   },
   "metric_graph_pytorch.json": {
    "fixture_sha256": "21ebfe9470feb0cd0c53910828602c2c748d2b586690526e5d169d98a06220b5",
@@ -463,6 +473,11 @@
    "generator": "reference/generate_round_training_fixtures.py",
    "generator_sha256": "472c89402a66ca071bbd982ea48d519afdcef2b66658d5258062bc7c4e4c5910"
   },
+  "row_search_numpy.json": {
+   "fixture_sha256": "e1350f939a8503d4011d61283cc2a24027dba5f209dec4e2b6e98431ff52500f",
+   "generator": "reference/generate_row_search_fixtures.py",
+   "generator_sha256": "4881dc8340789bfbd82cda6902283b19dc7b310e238f83d67ed8b3351af427ec"
+  },
   "sac_pytorch.json": {
    "fixture_sha256": "70165aa21d853caf4ae251d7baee21dab51c57a27ef847dfc1bc83ad1772e05a",
    "generator": "reference/generate_sac_fixtures.py",
@@ -600,9 +615,9 @@
    "generator_sha256": "b3a5819f87adc8d81cbcb3d0bae11222d2e10a094488aeae84f64f04e5d56853"
   },
   "train_trajectory_pytorch.json": {
-   "fixture_sha256": "942e290ba26d767305fe7af479724d6e1790f29a539b7020cf6187a0149fde3c",
+   "fixture_sha256": "7547dc31a59d60c47c0eec60fa4e56a37634e3ac1705b596d4e8b826e1d492e5",
    "generator": "reference/generate_train_trajectory_fixtures.py",
-   "generator_sha256": "f9130a6f5c00d0fb0531f4387da134495d3dbe899f79213f648f64bb89ce309d",
+   "generator_sha256": "ab4ec3fa4d5f0ccfc5084ef029d47f6eff668e64cce597bd89de2c11074120a2",
    "note": "made from the committed exports in train_trajectory/ (test_oracle_train --write-exports); the test checks a fresh export equals them and the fixture's export_sha256"
   },
   "training_core_pytorch.json": {

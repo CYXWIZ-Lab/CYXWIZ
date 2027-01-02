@@ -14,6 +14,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cstring>
 #include <exception>
 #include <map>
 #include <string>
@@ -119,6 +120,14 @@ std::vector<layer_capture::Request> CaptureRequestsFor(const ModelLayers& layers
 }
 
 void Mix(uint64_t& h, std::string_view text) {
+    // Eight bytes at a time: this runs on every frame, and a Row Filter that
+    // names its files can hold megabytes.
+    for (; text.size() >= sizeof(uint64_t); text.remove_prefix(sizeof(uint64_t))) {
+        uint64_t word = 0;
+        std::memcpy(&word, text.data(), sizeof(word));
+        h = (h ^ word) * 0x9E3779B97F4A7C15ULL;
+        h ^= h >> 32;
+    }
     for (unsigned char c : text) {
         h ^= c;
         h *= 0x100000001b3ULL;

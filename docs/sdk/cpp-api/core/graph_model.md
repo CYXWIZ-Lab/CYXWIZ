@@ -895,6 +895,15 @@ Node types for ML model building.
 - `LanguagePairs`
 - `LanguageFitReward`
 - `LanguageOutput`
+
+**Appended matching pairs**
+
+- `PairedEmbeddings`: the end of two encoders: both sides at length 1, with the learned scale (CLIP, SigLIP)
+- `MatchingPairsLoss`: which rows of the batch belong together, every row against every other
+
+**Appended recording level**
+
+- `EvenLevel`: every recording brought to one level, before a clip is cut from it
 - `Unknown`: Special sentinel value.
 
 ## PinType

@@ -95,6 +95,8 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/speech/tiny_tts_pitch.cyxgraph`: audio_text_to_speech_pitch
 - `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice
 - `examples/cyxgraph/speaker_verification/speaker_verification.cyxgraph`: audio_speaker_verification
+- `examples/cyxgraph/matching_pairs/matching_pairs_softmax.cyxgraph`: audio_matching_pairs_softmax
+- `examples/cyxgraph/matching_pairs/matching_pairs_sigmoid.cyxgraph`: audio_matching_pairs_sigmoid
 - `examples/cyxgraph/audio/test_08_mel_conv1d_cnn.cyxgraph`: Audio: Conv1D CNN on mel (whole clips)
 - `examples/cyxgraph/audio/test_09_mfcc_tdnn.cyxgraph`: Audio: TDNN on MFCC (whole clips)
 - `examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph`: Audio: M5-style CNN on the raw waveform (whole clips)
@@ -207,8 +209,8 @@ as 4, needs padding `valid`.
   rows, the steps after a row's own are 0 in it.
 - The PyTorch export writes such a graph. It refuses, by name, two branches that
   keep different steps of a padded row, a **PReLU** with more than one slope on
-  the steps, and a graph with several inputs that are not a paired speech set's
-  or with word + part-of-speech fusion.
+  the steps, and a graph with several inputs that are not the pins of
+  recordings with their texts, or with word + part-of-speech fusion.
 
 ## Padded rows
 

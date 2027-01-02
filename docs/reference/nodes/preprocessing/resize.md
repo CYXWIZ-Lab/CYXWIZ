@@ -17,7 +17,7 @@ related:
 
 The size every image is decoded to for training.
 
-Every image is decoded once at this width and height when training starts (mode: exact stretches, fit pads, fill crops, center cuts out the middle unscaled) and kept in the project's cache/images; the compiler takes the model's input shape [H, W, C] from it, so the convolution layers after it know their sizes. Required for an image Data Input.
+Every image is decoded once at this width and height when training starts (mode: exact stretches, fit pads, fill crops, center cuts out the middle unscaled) and kept in the project's cache/images; the compiler takes the model's input shape [H, W, C] from it, so the convolution layers after it know their sizes. Required for an image Data Input, and behind each Picture pin of a Data Loader, where it and the picture steps after it change that pin alone.
 
 | | |
 | --- | --- |
@@ -29,7 +29,7 @@ Every image is decoded once at this width and height when training starts (mode:
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Input** | Tensor | Yes | 1 | Images from the Data Input |
+| **Input** | Tensor | Yes | 1 | Images from the Data Loader, or a Picture pin of it |
 
 ## Outputs
 

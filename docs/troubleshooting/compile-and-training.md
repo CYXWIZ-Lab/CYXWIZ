@@ -101,6 +101,25 @@ Code `[CW-M-0703]`.
 more rows on the Data Split. A batch size above half the train rows is a
 warning: each epoch then has few steps.
 
+A graph with a **Matching Pairs Loss** or a **Sound** pin takes a larger batch
+size: each epoch is then one batch of every Train row.
+
+## "'...' needs rows of one length, and each row of the pin '...' has its own"
+
+Code `[CW-C-0301]`. The rows of a Text, Sound or Number list pin are filled up
+to the longest of their batch, so a **Flatten** or a **Dense** over all steps
+would change its size with every batch. Do one of these:
+
+- End the steps first with an LSTM, GRU or RNN with return sequences off, a
+  Global Avg / Max Pool or an Attentive Pool.
+- Set **Shorter rows** of the pin to filled up to the longest of the set, when
+  the pin offers it.
+
+The warning "also reads the steps that fill up the shorter rows" is about a
+Tensor Mean, Sum, Max or Index Select over the steps. It trains, but a row's
+result changes with the rows beside it. A Global Avg / Max Pool and an
+Attentive Pool read each row's own steps only.
+
 ## "Validation split is 0 - training will run without validation metrics"
 
 A warning. Train runs, but the dashboard has no validation curve and early
@@ -145,7 +164,7 @@ Code `[CW-T-0501]`.
 **Cause:** a training or validation step failed. The words before the
 colon name the batch (*Batch 3 of epoch 1*, or *Batch 2 of the evaluation
 after epoch 1* for the validation rows) and what it held: each part's
-name, type and shape. A graph on a paired speech set's Data Loader pins lists
+name, type and shape. A graph on several of the Data Loader's pins lists
 its parts (*text Int64 [4, 37], speaker Int64 [4], audio Float32 [4, 412,
 40]*). The error after the colon names the layer.
 
@@ -156,8 +175,8 @@ the frames first with an LSTM, GRU or RNN or a pool.
 
 ## "Local Debug runs one input; a graph with several runs in training"
 
-**Cause:** the graph reads several named parts of one Data Input (the
-text, speaker and audio pins of a paired speech set's Data Loader). Local Debug runs one
+**Cause:** the graph reads several pins of one Data Loader (the texts, the
+speakers and the sounds of a table of recordings). Local Debug runs one
 sample through one input.
 
 **Fix:** train the graph; see

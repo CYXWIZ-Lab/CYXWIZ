@@ -155,6 +155,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::DurationAverage:
         case NodeType::ApplyMask:
         case NodeType::CosineDense:
+        case NodeType::PairedEmbeddings:
             return "Core Layers";
 
         // Convolutional
@@ -280,6 +281,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::SISDRLoss:
         case NodeType::MultiResolutionStftLoss:
         case NodeType::AngularMarginLoss:
+        case NodeType::MatchingPairsLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
@@ -378,6 +380,25 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Last in a model that tells people apart: Dense(192) -> Cosine Dense -> Angular Margin Loss",
             "Comparing two recordings uses the layer before it, not its classes",
             "Its width has to be the number of Train classes"
+        },
+        "Core Layers"
+    };
+
+    docs_[NodeType::PairedEmbeddings] = {
+        "Paired Embeddings",
+        "Ends two encoders that learn which rows belong together, such as recordings and their texts. Both sides are "
+        "scaled to length 1 and leave together, with the learned scale of their scores, for a Matching Pairs Loss.",
+        "score of row i of A with row j of B = scale x cos(A_i, B_j), plus a learned bias in the Sigmoid form",
+        {
+            {"form", "Sigmoid (each pair on its own) or Softmax (each row picks its partner in the batch)"},
+            {"start_scale", "The scale training starts from, above 0 and at most 100 (10 is usual, 14.29 for Softmax)"},
+            {"start_bias", "The bias training starts from (Sigmoid only; -10 is usual)"}
+        },
+        {
+            "End both encoders with a Dense of the same size",
+            "Give each side its own part of the row: a part that reaches both gives the answer away",
+            "The Matching Pairs Loss after it takes the form from here",
+            "Weight decay and a regularization node leave the scale and the bias alone"
         },
         "Core Layers"
     };
@@ -911,8 +932,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Means [characters, F] and Frames [frames, F] in, Durations [characters] out. It scores every recording "
         "frame under every character's Mel mean (a unit-variance Gaussian) and keeps the path through the "
         "characters in order with the highest total score: every character gets at least one frame, and each "
-        "row's durations sum to its frames; 0 after the text. For a paired speech set in Align mode (no "
-        "durations column). No gradient flows through it: the Means learn through the prior loss. A graph: "
+        "row's durations sum to its frames; 0 after the text. For a table of texts and their recordings "
+        "without a column of durations. No gradient flows through it: the Means learn through the prior loss. A graph: "
         "the encodings into a Time Distributed with as many units as the Mel node has bins give the Means; the "
         "Data Loader's audio pin through the Mel node gives the Frames; a Length Regulator of the Means by these "
         "Durations into an MSE Loss on the audio is the prior loss; a second Length Regulator of the encodings by "
@@ -1427,12 +1448,12 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "branch; merge the branches again with Concatenate, Add, Multiply or Average.",
         {
             {"split_size", "Entries in Output 1 (at least 1, less than the dimension's size)"},
-            {"dim", "Batched dimension to split: 1 = features, -1 = last; 0 (the batch) is refused"}
+            {"dim", "Batched dimension to split: 1 = features, 3 = the channels of pictures, -1 = last; 0 (the batch) is refused"}
         },
         {
             "An unused output passes a zero gradient back",
             "Inverse of Concatenate on the same dim",
-            "In a CNN, split after Flatten"
+            "Among convolutions, dim 3 gives each branch some of the channels"
         },
         "Shape Operations"
     };
@@ -1444,12 +1465,13 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "All tensors must have same shape except in the concat dimension.",
         "Common for skip connections (DenseNet) and merging branches.",
         {
-            {"dim", "Batched dimension to join on: 1 the features of rows, 2 the channels of a Conv1D's steps, -1 the last"}
+            {"dim", "Batched dimension to join on: 1 the features of rows, 2 the channels of a Conv1D's steps, 3 the channels of pictures, -1 the last"}
         },
         {
             "Use for DenseNet-style skip connections",
             "Increases channel count",
-            "Conv1D branches: dim 1 after their global pools; dim 2 on their steps, the same for every row"
+            "Conv1D branches: dim 1 after their global pools; dim 2 on their steps, the same for every row",
+            "Conv2D branches: dim 3 puts their channels side by side, when their height and width agree"
         },
         "Merge Operations"
     };
@@ -1740,6 +1762,26 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Loss Functions"
     };
 
+    docs_[NodeType::MatchingPairsLoss] = {
+        "Matching Pairs Loss",
+        "Teaches two encoders which rows belong together: each row of one side has to find its own row of the other "
+        "side among the rows of its batch.",
+        "Softmax form: the mean of two cross entropies over scale x cosine, A to B and B to A (CLIP). Sigmoid form: "
+        "each pair on its own, matching or not (SigLIP). Rows with the same text are left out of each other's wrong "
+        "answers.",
+        {},
+        {
+            "Takes a Paired Embeddings only, and its form from there",
+            "Wire the Data Loader's text to Same item",
+            "A larger batch is a harder and better task; its memory grows with the square of the batch",
+            "It trains alone: a graph with this loss has no other",
+            "The run is judged by its mean recall over the whole Validation part, not by an accuracy; the best epoch and "
+            "early stopping follow it",
+            "Read a recall beside the number of rows and what luck gives: recall@10 of 20 rows is 50 % by luck"
+        },
+        "Loss Functions"
+    };
+
     docs_[NodeType::SoftDiceLoss] = {
         "Soft Dice Loss",
         "Dice overlap loss for segmentation-style probability masks. "
@@ -1801,7 +1843,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"momentum", "Momentum coefficient in [0, 1)"},
             {"nesterov", "Look-ahead momentum; needs momentum above 0"},
             {"weight_decay", "L2 decay added to the gradient; 0 = off"},
-            {"weight_decay_exclude", "none, or norms_and_biases (1-D tensors skip the decay)"}
+            {"weight_decay_exclude", "none, or norms_and_biases (1-D tensors skip the decay); a Paired Embeddings' learned scale "
+                                     "and bias never decay"}
         },
         {
             "Use momentum >= 0.9 for better convergence",
@@ -1838,7 +1881,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
             {"beta1", "First-moment decay coefficient"},
             {"beta2", "Second-moment decay coefficient"},
             {"epsilon", "Positive numerical-stability constant"},
-            {"weight_decay", "Weight decay coefficient (0.01 typical)"}
+            {"weight_decay", "Weight decay coefficient (0.01 typical); a Paired Embeddings' learned scale and bias never "
+                             "decay"}
         },
         {
             "Preferred over Adam when using weight decay",
@@ -2004,8 +2048,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "L1 Regularization (Lasso)",
         "Adds lambda x the sum of absolute parameter values to the training loss. Pushes weights "
         "towards exactly zero. Wire it between the loss and the optimizer: Loss -> L1 -> Optimizer.",
-        "loss = loss + lambda * sum(|w|) over every trainable parameter (weights and biases); the "
-        "gradient lambda * sign(w) joins every optimizer step before gradient clipping, as PyTorch's "
+        "loss = loss + lambda * sum(|w|) over every trainable parameter (weights and biases; a Paired Embeddings' "
+        "learned scale and bias are left out); the gradient lambda * sign(w) joins every optimizer step before gradient clipping, as PyTorch's "
         "loss + lam * sum(p.abs().sum() for p in model.parameters()).",
         {
             {"lambda", "Penalty strength (0 or above)"}
@@ -2021,8 +2065,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "L2 Regularization (Ridge)",
         "Adds lambda x the sum of squared parameter values to the training loss. Keeps weights small. "
         "Wire it between the loss and the optimizer: Loss -> L2 -> Optimizer.",
-        "loss = loss + lambda * sum(w^2) over every trainable parameter (weights and biases); the "
-        "gradient 2 * lambda * w joins every optimizer step before gradient clipping.",
+        "loss = loss + lambda * sum(w^2) over every trainable parameter (weights and biases; a Paired Embeddings' "
+        "learned scale and bias are left out); the gradient 2 * lambda * w joins every optimizer step before gradient clipping.",
         {
             {"lambda", "Penalty strength (0 or above)"}
         },
@@ -2039,7 +2083,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Adds a mix of the L1 and L2 penalties to the training loss. Wire it between the loss and the "
         "optimizer: Loss -> Elastic Net -> Optimizer.",
         "loss = loss + lambda * (l1_ratio * sum(|w|) + (1 - l1_ratio) * sum(w^2)) over every trainable "
-        "parameter. l1_ratio 1 is L1 Regularization, 0 is L2 Regularization.",
+        "parameter but a Paired Embeddings' learned scale and bias. l1_ratio 1 is L1 Regularization, 0 is L2 Regularization.",
         {
             {"lambda", "Penalty strength (0 or above)"},
             {"l1_ratio", "Share of the L1 term, 0 to 1"}
@@ -2114,20 +2158,25 @@ void NodeDocumentationManager::InitializeDocumentation() {
     // ===== Data Pipeline Nodes =====
     docs_[NodeType::DataLoader] = {
         "Data Loader",
-        "Creates runtime batchers from the resolved Dataset partitions. "
-        "Train updates weights; Validation/Test batchers are owned by runtime evaluation.",
-        "Consumes one Partitions Dataset contract and emits model-facing batched Data/Labels; under a paired "
-        "speech Data Input, the set's text, speaker, audio and durations pins instead.",
+        "Gives the model its batches: a pin for each column it uses, with the type of data the column holds. "
+        "Train updates weights; Validation and Test are read by the run's own checks.",
+        "Takes the Partitions of a Data Split and gives a pin for each column in use. What a pin is for is said by "
+        "its wire: into the model, or to the loss's Targets.",
         {
+            {"pins", "The columns the model reads, each with its name, its type, how shorter rows are filled and where "
+                     "longer ones are cut. Saved as a list: a wire stays on its pin when the list changes"},
             {"batch_size", "Samples per batch"},
             {"shuffle", "Randomize training order each epoch (a table on disk mixes several row groups)"},
-            {"drop_last", "Drop incomplete final training batch"}
+            {"drop_last", "Drop incomplete final training batch"},
+            {"similar_lengths", "Rows of about one length share a batch, so less of it is filler"},
+            {"rows_to_use", "All Train rows, a share for a quick try, or one batch to see that the model can learn at all"},
+            {"stop_after_steps", "End the run after so many steps, or minutes (stop_after_minutes)"}
         },
         {
-            "Training shuffle/balancing applies to Train only",
-            "Validation and Test are resolved from the partition manifest, not separate canvas branches",
-            "The pins follow the Data Input upstream while none is wired; Compile names a Data Loader whose pins "
-            "do not fit its source"
+            "See a batch, in its dialog, shows the rows a run would read, with their texts, pictures and sounds",
+            "Match to the data again says what it would change before it does it, and never removes a wired pin",
+            "Shuffle and balancing apply to Train only",
+            "Validation and Test come from the Data Split, not from branches of their own on the canvas"
         },
         "Data Pipeline"
     };

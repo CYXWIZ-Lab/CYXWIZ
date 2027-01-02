@@ -17,7 +17,10 @@
 #include "training_scheduler_controller.h"
 #include "training_randomness.h"
 #include "training_checkpoint.h"
+#include "run_limit.h"
 #include "run_measure.h"
+#include "run_notes.h"
+#include "learned_numbers.h"
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/optimizer.h>
 #include <cyxwiz/sequential.h>
@@ -173,6 +176,7 @@ struct TrainingRunLive {
     RunMeasureValue test_measure;
     std::optional<float> best_val_measure;
     int best_measure_epoch = 0;
+    std::shared_ptr<const RunMeasureTable> best_measure_table;  // the best epoch's, when the measure has one
     // The best epoch so far of a run its validation loss judges (every other
     // validated run); 0: none yet.
     int best_loss_epoch = 0;
@@ -181,6 +185,11 @@ struct TrainingRunLive {
     float epoch_time_seconds = 0.0f;   // the epoch's training and validation
     float samples_per_second = 0.0f;   // over the training pass alone (TOFIX242 2.2e)
     int64_t samples_trained = 0;       // by this run: its batches' sizes summed
+    // The share of the latest epoch's training pass spent waiting for its
+    // batches, 0 to 1 (below 0: no epoch yet). In words: DataWaitWords.
+    float data_wait_share = -1.0f;
+    LoaderSample last_batch_made;      // how the epoch's last batch was made
+    std::string try_note;              // why the scores are not the model's (TryRunNote); empty for a whole run
 
     // State
     bool is_training = false;
@@ -223,6 +232,7 @@ struct TrainingRunSeries {
     std::vector<float> accuracy_history;
     std::vector<float> mae_history;
     std::vector<float> rmse_history;
+    std::vector<int> validated_epochs;  // each epoch that validated: the numbers of the val_ series' values
     std::vector<float> val_loss_history;
     std::vector<float> val_accuracy_history;
     std::vector<float> val_mae_history;
@@ -231,6 +241,8 @@ struct TrainingRunSeries {
     // when a pass had nothing to measure; empty without a measure.
     std::vector<float> measure_history;
     std::vector<float> val_measure_history;
+    // The scale and bias a Paired Embeddings learns; empty for other models.
+    std::vector<LearnedNumber> learned;
     // Preference Loss (DPO): one entry an epoch (validation: an epoch that
     // validated); empty for any other loss.
     std::vector<float> margin_history;
@@ -271,11 +283,22 @@ struct TrainingStepInput;
 class TrainingPassBatches;
 class PreferenceScoreCache;
 class RunObjective;
+struct TriedRows;
 
 // An epoch's validation loss, as the callbacks and hooks below get it, is of
 // an epoch that validated: NaN when validation skipped it (a loss in dB is
 // below 0, so no number says "none").
 inline bool EpochValidated(float val_loss) { return !std::isnan(val_loss); }
+
+// The metrics a run starts with: no accuracy from the start when it will
+// count none, so no record of a run that ends early holds one.
+inline TrainingMetrics StartMetrics(const TrainingConfiguration& config) {
+    TrainingMetrics m;
+    if (TrainMeasuredOnly(RunMeasureOf(config)))
+        m.train_accuracy = m.report_accuracy = m.val_accuracy = m.test_accuracy = kNoAccuracy;
+    m.try_note = TryRunNote(config.loader);
+    return m;
+}
 
 /**
  * Callback types for training progress
@@ -412,6 +435,13 @@ public:
     // this executor). An executor that ran Train takes no rounds.
     RoundRunResult TrainRound(const RoundRun& round, int batch_size, RunBatchers batchers);
 
+    // One try of a batch size (FindLargestBatch): two optimizer steps on the
+    // batch of `batch_size` rows that needs the most memory (TakeLargestBatch),
+    // the second beside the optimizer state the first one made. The model is
+    // built for the try; nothing is validated or saved. When it returns, however
+    // it ended, the executor holds nothing on the device and trains no more.
+    RoundRunResult TryBatchSize(int batch_size, TriedRows& rows);
+
     /**
      * Start training (blocking - should be called from a background thread)
      * @param epochs Number of epochs to train
@@ -474,6 +504,9 @@ public:
     // not the epoch. It bridges the epoch only: it comes on top of the `keep`
     // others, and the next checkpoint replaces it. Set before Train.
     void SetResumeCheckpointInterval(std::chrono::milliseconds interval) { resume_every_time_ = interval; }
+    // What the run's training time (Stop after minutes) is measured with, for
+    // tests; the steady clock otherwise. Set before Train.
+    void SetRunClock(std::function<RunClock::Time()> now) { run_clock_.SetNow(std::move(now)); }
     // One-shot debugger evidence, after the readers have prepared their
     // device-specific caches and before the first optimizer update.
     void SetPreparedReaderCheck(std::function<void(RunIdentity&)> check) {
@@ -668,6 +701,7 @@ private:
     // Graph lr_schedule (optimizer node): attached when the first epoch knows
     // its batch count, because the schedule is defined over optimizer updates.
     bool graph_schedule_pending_ = false;
+    int graph_schedule_steps_ = 0;  // the updates it was laid over; 0: not attached
     // Resume checkpoints (TOFIX118 P4e) and the run folder (2.6d).
     bool resume_enabled_ = false;
     std::filesystem::path run_folder_override_;
@@ -722,6 +756,7 @@ private:
     int resume_model_seed_ = -1;
     float resume_best_val_loss_ = 0.0f;
     std::optional<float> resume_best_val_measure_;  // the best so far of a run its measure judges
+    std::shared_ptr<const RunMeasureTable> resume_best_measure_table_;
     int resume_epochs_without_improvement_ = 0;
     // The Train role's transform (its batcher's), kept in checkpoints.
     std::optional<RoleTransform> train_role_transform_;
@@ -739,6 +774,12 @@ private:
     // saved.
     bool SaveBestCheckpoint(int epoch, float val_loss);
     bool empty_validation_reported_ = false;  // warned once per run
+    // Stop after steps / minutes (run_limit.h): looked at on a completed
+    // optimizer step and at an epoch's end, never in ShouldStop: the run ends
+    // as its last epoch does, with its validation, best checkpoint and test.
+    RunClock run_clock_;
+    double TrainedSeconds();
+    RunLimit ReachedLimit();
     int training_epochs_ = 1;
     void AttachGraphScheduleIfPending(size_t batches_per_epoch);
     void ConfigureWeightDecayExclusions();
@@ -860,6 +901,8 @@ private:
         return round_run_->train_seconds > 0.0 && std::chrono::steady_clock::now() >= round_deadline_;
     }
     const RoundRun* round_run_ = nullptr;
+    TriedRows* tried_rows_ = nullptr;  // set while TryBatchSize runs
+    void GiveDeviceBack();
     bool round_started_ = false;
     uint64_t round_steps_ = 0;
     uint64_t round_samples_ = 0;

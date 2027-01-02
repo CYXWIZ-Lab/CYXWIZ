@@ -1,5 +1,7 @@
 #include "compiled_node_presentation.h"
 #include "frozen_layers.h"
+#include "graph_topology_utils.h"
+#include "input_as_answer.h"
 #include "loss_node_types.h"
 #include "model_parameter_count.h"
 #include "noise_removal.h"
@@ -22,13 +24,6 @@ namespace cyxwiz {
 namespace {
 
 constexpr unsigned long long kBytesPerElement = 4;  // float32 activations and weights
-
-const gui::MLNode* NodeById(const std::vector<gui::MLNode>& nodes, int id) {
-    for (const auto& node : nodes) {
-        if (node.id == id) return &node;
-    }
-    return nullptr;
-}
 
 std::string Param(const std::map<std::string, std::string>& params, const char* key) {
     const auto it = params.find(key);
@@ -104,6 +99,27 @@ std::string GroupThousands(std::string digits) {
     const size_t start = digits.front() == '-' ? 1 : 0;
     for (size_t end = digits.size(); end > start + 3; end -= 3) digits.insert(end - 3, 1, ',');
     return digits;
+}
+
+// The OpenCV step of node `node_id` with the picture steps it is one of: those of
+// the run's images, or of a pin of pictures of the Data Loader.
+struct CvStep {
+    const CvImageStep* step = nullptr;
+    const image::ImageAugmentation* changes = nullptr;
+    const std::vector<CvImageStep>* steps = nullptr;
+    image::ImageShape decoded;  // what enters the first of them
+};
+std::optional<CvStep> CvStepAt(const TrainingConfiguration& config, int node_id) {
+    const auto among = [node_id](const image::ImageAugmentation& changes, const std::vector<CvImageStep>& steps,
+                                 const image::ImageShape& decoded) -> std::optional<CvStep> {
+        for (const CvImageStep& step : steps)
+            if (step.node_id == node_id) return CvStep{&step, &changes, &steps, decoded};
+        return std::nullopt;
+    };
+    if (auto found = among(config.image_augmentation, config.image_cv_steps, DecodedImageShape(config))) return found;
+    for (const auto& [pin, pictures] : config.loader_pins.pictures)
+        if (auto found = among(pictures.changes, pictures.cv_steps, DecodedImageShape(pictures.size))) return found;
+    return std::nullopt;
 }
 
 }  // namespace
@@ -315,7 +331,9 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
     }
     // A data-only graph (a data recipe: no model layers, loss or optimizer)
     // has nothing to train; the training compile rejecting it is not a fault.
-    const bool no_model = config->layers.empty() && config->loss_node_id < 0 && config->optimizer_node_id < 0;
+    // One with a loss is a training graph that was refused before its layers were read.
+    const bool no_model = config->layers.empty() && config->loss_node_id < 0 && config->optimizer_node_id < 0 &&
+                          std::none_of(nodes.begin(), nodes.end(), [](const gui::MLNode& n) { return IsBuiltInLossNodeType(n.type); });
     if (!config->is_valid && no_model) {
         // Its training-graph complaints (an output nothing consumes, ...)
         // stay in the Compile popup; they are not faults of a data step.
@@ -463,7 +481,7 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
                                                     (several ? " (the total is each loss times its weight)"
                                                              : " (the run trains and reports weight x loss)"));
         }
-        // A loss on a named part of a paired speech set (TOFIX251 251.14):
+        // A loss on a pin of the Data Loader (TOFIX251 251.14):
         // what it averages over, and what it compares with. Each loss of the
         // graph has its own card (251.15).
         if (config->HasFields() && loss->target_part == kCleanPart) {
@@ -473,8 +491,7 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             card.details.emplace_back("Reduction", IsSoundLossType(node->type)
                                                        ? std::string("mean over the clips, each over its own samples")
                                                        : (reduction.empty() ? std::string("mean") : reduction) +
-                                                             " over real " + PaddedPartStepsWord(kCleanPart) +
-                                                             " (each clip's own)");
+                                                             " over real samples (each clip's own)");
             const auto maker = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& n) {
                 const CompiledFieldPin* clean = config->FieldNamed(kCleanPart);
                 return clean && n.type == gui::NodeType::AudioAugmentation && !n.inputs.empty() &&
@@ -488,22 +505,25 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         } else if (const CompiledFieldPin* target = config->FieldNamed(loss->target_part); target && config->HasFields()) {
             const std::string reduction = Param(node->parameters, "reduction");
             const std::string over =
-                target->lengths_padded && LossReadsTargetLengths(node->type)
-                    ? std::string(" over real ") + PaddedPartStepsWord(target->name) + " (the " +
-                          (target->name == "audio" ? "audio" : "text") + " lengths)"
-                    : std::string(" over every row");
+                !target->lengths_padded || !LossReadsTargetLengths(node->type) ? " over every row" : " over the real steps of each row";
             card.details.emplace_back("Reduction", (reduction.empty() ? std::string("mean") : reduction) + over);
+            const gui::MLNode* source = NodeById(nodes, config->field_node_id);
+            card.details.emplace_back(LossComparesPairs(node->type) ? "Same item" : "Target",
+                                      "'" + target->name + "' of '" +
+                                          (source ? source->name : std::string("the Data Loader")) + "'" +
+                                          (LossTargetsLog1p(node->parameters) ? ", as log(1 + target)" : ""));
+        } else if (!config->HasFields() && LearnsItsInput(*config, *loss)) {
             const gui::MLNode* source = NodeById(nodes, config->data_source_node_id);
-            card.details.emplace_back("Target", "'" + target->name + "' of '" +
-                                                    (source ? source->name : std::string("the Data Input")) + "'" +
-                                                    (LossTargetsLog1p(node->parameters) ? ", as log(1 + target)" : ""));
+            card.details.emplace_back("Target", "The rows the model reads" +
+                                                    (source ? " from '" + source->name + "'" : std::string()) +
+                                                    ", after their steps and Normalize");
         } else if (loss->target_made_by && config->HasFields()) {
             // Its target made inside the model (TOFIX251 251.16a, 251.20b): a
             // Monotonic Alignment's Durations or a Duration Average's pitch,
             // one per character, over the text's lengths.
             const std::string reduction = Param(node->parameters, "reduction");
             card.details.emplace_back("Reduction", (reduction.empty() ? std::string("mean") : reduction) +
-                                                       " over real " + PaddedPartStepsWord("text") +
+                                                       " over real tokens"
                                                        " (the text lengths)");
             const gui::MLNode* maker = NodeById(nodes, loss->target_made_by.node_id);
             const bool pitch = loss->target_made_by.part == kSpeechPitchField;
@@ -577,14 +597,13 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             card.details.emplace_back("Statistics", pre.norm_per_channel ? "from the training rows, each channel"
                                                                          : "from the training rows, one value");
         }
-    } else if (const auto step = std::find_if(config->image_cv_steps.begin(), config->image_cv_steps.end(),
-                                              [&](const CvImageStep& s) { return s.node_id == node_id; });
-               step != config->image_cv_steps.end()) {
+    } else if (const auto cv = CvStepAt(*config, node_id)) {
         // An OpenCV image step (TOFIX178 1.3f): its shapes from the steps before it.
         card.role = "Done once when the images are prepared: OpenCV on the CPU workers, in canvas order. "
                     "Every epoch reads the result.";
-        image::ImageShape in = DecodedImageShape(*config);
-        for (const auto& before : MergeImageSteps(config->image_augmentation, config->image_cv_steps)) {
+        const CvImageStep* const step = cv->step;
+        image::ImageShape in = cv->decoded;
+        for (const auto& before : MergeImageSteps(*cv->changes, *cv->steps)) {
             const auto* cv_step = std::get_if<CvImageStep>(&before);
             if (cv_step && cv_step->node_id == node_id) break;
             in = cv_step ? CvImageShapeAfter(*cv_step, in) : image::ImageShapeAfter(std::get<image::ImageOp>(before), in);
@@ -639,20 +658,27 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             card.notes.push_back("Left out before the split: " +
                                  FormatCompiledCount(static_cast<long long>(split.unreadable)) + " unreadable, " +
                                  FormatCompiledCount(static_cast<long long>(split.left_out)) +
-                                 " by the Quality node.");
+                                 " by the graph's steps.");
         card.show_split_link = true;
     } else {
         const bool on_path = std::any_of(config->graph_plan.nodes.begin(), config->graph_plan.nodes.end(),
                                          [&](const CompiledGraphNode& n) { return n.node_id == node_id; });
-        // A paired speech feature node the model does not read (TOFIX251
-        // 251.14): Compile reads its settings for the frames all the same.
-        const bool gives_frames = !on_path && config->audio_preprocessing.has_feature_node &&
-                                  config->audio_preprocessing.feature_node_id == node_id;
+        // A feature node behind a pin of sounds that the model does not read
+        // (TOFIX251 251.14): Compile reads its settings for the frames all the same.
+        const auto makes_frames = [&](const AudioPreprocessingConfig& sound) { return sound.has_feature_node && sound.feature_node_id == node_id; };
+        const bool gives_frames = !on_path && (makes_frames(config->audio_preprocessing) ||
+                                               std::any_of(config->loader_pins.sounds.begin(), config->loader_pins.sounds.end(),
+                                                           [&](const auto& sound) { return makes_frames(sound.second.features); }));
         card.role = on_path        ? "On the training path; not a model layer"
                     : node->type == gui::NodeType::MelToAudio ? "Speak only"
                     : gives_frames ? "Gives each recording's frames, which durations are counted in; the model does "
                                      "not read them"
                                    : "Not on the training path";
+        for (const MediaRowFilterResult& filter : config->row_filters)
+            if (filter.node_id == node_id)
+                card.notes.push_back("Leaves out " + FormatCompiledCount(static_cast<long long>(filter.left_out)) + " of " +
+                                     FormatCompiledCount(static_cast<long long>(filter.read)) +
+                                     " files before the split: no part has them.");
     }
 
     if (errors > 0) {

@@ -269,8 +269,8 @@ void CheckExamples() {
     Check(outcome["Cox pipeline"].size() == 3, "the three Cox pipeline examples have no neural loss");
     Check(outcome["SQL pipeline"].size() == 1, "the named SQL join has no neural loss");
     // Analyses without a loss, graphs that are wrong on purpose, an extension that is not installed,
-    // four audio graphs whose clips are not loaded.
-    Check(outcome["does not compile"].size() <= 16, "at most 16 examples do not compile without their data");
+    // six audio graphs whose clips are not loaded.
+    Check(outcome["does not compile"].size() <= 18, "at most 18 examples do not compile without their data");
     std::cout << files.size() << " examples, " << tally.tensors << " tensors compared, " << tally.unknown_shapes
               << " of unknown shape\n";
 }
@@ -515,9 +515,9 @@ void CheckSpeech() {
     Check(c.losses.size() == 2 && c.losses[0].reads_target_lengths && c.losses[1].reads_target_lengths,
           "both losses read their targets' lengths");
     CheckCrossing("speech", c, "Regulator",
-                  {"activation 'Text embedding' [11,8] gradient -> 'Regulator'", "input durations [?] -> 'Regulator'",
+                  {"activation 'Text embedding' [11,8] gradient -> 'Regulator'", "input durations [11] -> 'Regulator'",
                    "activation 'Duration head' [11,1] -> 'Regulator'", "lengths text [] -> 'Regulator'",
-                   "lengths audio [] -> 'Regulator', 'Frames head'", "target audio [?] -> 'Frames head'"});
+                   "lengths audio [] -> 'Regulator', 'Frames head'", "target audio [14,12] -> 'Frames head'"});
     const auto aligner_config = test::paired_graph::Compile(AlignerGraph().g);
     Check(!aligner_config.HasErrors(), "the aligner graph compiles: " + ErrorsOf(aligner_config));
     const auto a = Describe("aligner", aligner_config);
@@ -551,6 +551,34 @@ void CheckSpeech() {
           "the average reads the pitch, the voiced frames and the text's lengths: " + into);
     const std::string out = crossing(UnitNamed(p, "Pitch conv"), " 'Pitch average' ");
     Check(!out.empty() && out.find("gradient") == std::string::npos, "nothing before the average is trained by it: " + out);
+}
+
+// Two encoders that learn matching pairs: the texts that say which rows are the
+// same go to the last unit, and each batch is one task.
+void CheckMatchingPairs() {
+    using namespace test::paired_graph;
+    InstallPairedSpeechSet("pairs", 48);
+    for (const char* form : {"softmax", "sigmoid"}) {
+        const auto config = test::paired_graph::Compile(MatchingPairsGraph({{"form", form}}).g);
+        Check(!config.HasErrors(), "the matching pairs graph compiles: " + ErrorsOf(config));
+        const auto c = Describe(std::string("matching pairs, ") + form, config);
+        const size_t pairs = UnitNamed(c, "Pairs");
+        const bool sigmoid = std::string(form) == "sigmoid";
+        Check(c.units[pairs].state.size() == (sigmoid ? 2u : 1u), "the scale, and the Sigmoid form's bias");
+        std::vector<std::string> lines;
+        for (const auto& value : c.cuts[pairs - 1].crossing) lines.push_back(ValueText(c, value));
+        for (const char* line : {"activation 'Text row' [6] gradient -> 'Pairs'", "activation 'Audio row' [6] gradient -> 'Pairs'"})
+            Check(std::find(lines.begin(), lines.end(), line) != lines.end(),
+                  std::string("before the pairs crosses ") + line + ": " + Joined(lines));
+        Check(std::any_of(lines.begin(), lines.end(), [](const std::string& l) { return l.rfind("target text ", 0) == 0; }) &&
+                  std::any_of(lines.begin(), lines.end(), [](const std::string& l) { return l.rfind("lengths text ", 0) == 0; }),
+              "and the texts with their lengths: " + Joined(lines));
+        Check(c.losses.size() == 1 && c.losses[0].type == "MatchingPairs" && c.losses[0].needs_whole_batch == true &&
+                  c.losses[0].reads_target_lengths,
+              "the loss needs the whole batch, and each text's length");
+        Check(Says(MayCutBetweenMachines(c, pairs), CutVerdict::WithCare, "compares the batch's rows"),
+              "a cut before the pairs: with care");
+    }
 }
 
 // Apply Mask reads the noisy sound itself, which no layer before it needs: a
@@ -678,6 +706,7 @@ int main() {
     run("versions", CheckVersions);
     // Last: they tell the compiler of a speech set, and of recordings, under every name.
     run("speech", CheckSpeech);
+    run("matching pairs", CheckMatchingPairs);
     run("noise removal", CheckNoiseRemoval);
     std::cout << checks << " checks, " << failures << " failed\n";
     return failures == 0 ? 0 : 1;

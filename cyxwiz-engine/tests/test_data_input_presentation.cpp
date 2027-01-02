@@ -1,5 +1,5 @@
 // The Data Input dialog's data strip (TOFIX129 B-2), on the sentiment
-// project's real numbers.
+// project's real numbers, and the hint for a file that is read wrong.
 #include "core/data_input_presentation.h"
 
 #include <cstdlib>
@@ -129,15 +129,23 @@ void CheckLoaded() {
     Check(s.facts.size() == 3 && s.facts[0].value == "400" && s.facts[1].value == "2" &&
               s.facts[1].label == "left out (see Audit)",
           "audio: what is left out");
-    // Paired speech: recordings with their text, no classes.
-    audio.paired_speech = true;
-    audio.classes = 0;
-    audio.dataset_name = "ds_speech";
-    s = BuildStrip(audio);
-    Check(s.facts.size() == 2 && s.facts[0].label == "recordings with text" && s.facts[1].value == "2" &&
-              s.detail == "as ds_speech (paired speech)" &&
-              s.note == "prepared once into cache/audio when training starts; it trains through the Data Loader's named pins",
-          "paired speech: recordings with text, no classes, prepared as audio and trained through its pins: " + s.note);
+
+    // A table whose cells Apply reads: that it does, then how many rows are usable.
+    StripInput table = SentimentCsv();
+    table.loaded = true;
+    table.rows = 360;
+    table.cols = 4;
+    table.backend = Backend::ArrowMemory;
+    Check(BuildStrip(table).usable.empty(), "a table whose cells are not read says nothing of them");
+    table.checking = true;
+    table.usable = "9 of 9 rows usable";
+    s = BuildStrip(table);
+    Check(s.usable.empty() && s.note.find("are read now") != std::string::npos, "while its rows are read no count is shown: " + s.note);
+    table.checking = false;
+    table.usable = "358 of 360 rows usable";
+    table.all_usable = false;
+    s = BuildStrip(table);
+    Check(s.usable == "358 of 360 rows usable" && !s.all_usable && s.facts[0].value == "360", "the usable rows are shown beside all of them");
 
     StripInput disk = SentimentCsv();
     disk.loaded = true;
@@ -183,6 +191,30 @@ void CheckCloudSource() {
     Check(s.note.find("without a copy here") != std::string::npos, "cloud note: " + s.note);
 }
 
+// A file that is read wrong says so by its first line.
+void CheckFormatHints() {
+    const TableFormat usual;
+    const auto hint = HintOfFormat("LJ001-0001|Printing, in the only sense, differs \"from\" most arts.|Printing, in the only sense", usual);
+    Check(hint && hint->format == TableFormat{'|', false, '\0'}, "a name and a text between pipes, with no names for them, are read so");
+    Check(!HintOfFormat("LJ001-0001|Printing, in the only sense, differs from most arts.", hint->format), "nothing is said once it is read so");
+    Check(!HintOfFormat("file,text,speaker,durations", usual), "a first line that names the columns is right as it is");
+    Check(!HintOfFormat("text", usual), "one column needs no delimiter");
+
+    const auto pipes = HintOfFormat("file|text|speaker", usual);
+    Check(pipes && pipes->format == TableFormat{'|', true, '"'} && pipes->words.find("no comma but 2 pipes") != std::string::npos,
+          "another delimiter is found: " + (pipes ? pipes->words : std::string("nothing")));
+    const auto tabs = HintOfFormat("a\tb, c\td", TableFormat{';', true, '"'});
+    Check(tabs && tabs->format.delimiter == '\t', "the one that is there most is taken");
+
+    const auto named = HintOfFormat("\"wavs/0_a.wav\",zero", usual);
+    Check(named && !named->format.has_header && named->format.delimiter == ',' && named->words.find("'wavs/0_a.wav'") != std::string::npos,
+          "a first line that names a sound file is a row: " + (named ? named->words : std::string("nothing")));
+    const auto both = HintOfFormat("faces/1.png;cat", usual);
+    Check(both && both->format == TableFormat{';', false, '"'}, "so is one that names a picture, with its own delimiter");
+    Check(!HintOfFormat("faces/1.png;cat", both->format), "a hint that is taken is gone");
+    Check(!HintOfFormat("", usual), "an empty file says nothing");
+}
+
 // Files chosen on Kaggle or Hugging Face: nothing to apply until they are here
 void CheckHubSource() {
     const std::string choose = "Choose the files to download. Nothing is downloaded before you press Download.";
@@ -206,23 +238,9 @@ void CheckHubSource() {
     Check(BuildStrip(in).tone == LoadTone::Loaded, "hub: a loaded set stays loaded");
 }
 
-// The links an Apply removed with the node's paired speech pins are shown in
-// every state, in order, under the note.
-void CheckRemovedLinks() {
-    const std::vector<std::string> removed = {
-        "Removed the link 'Speech' text -> 'Embed' Input 1 (link #12): 'Speech' no longer gives paired speech",
-        "Removed the link 'Speech' speaker -> 'Speaker' Input 1 (link #13): 'Speech' no longer gives paired speech"};
-    StripInput in = SentimentCsv();
-    in.removed_links = removed;
-    Check(BuildStrip(in).removed_links == removed, "not loaded: the removed links, in order");
-    in.loading = true;
-    Check(BuildStrip(in).removed_links == removed, "loading: the removed links stay shown");
-    Check(BuildStrip(SentimentCsv()).removed_links.empty(), "no Apply removed a link: no line");
-}
-
 int main() {
     CheckFormatting();
-    CheckRemovedLinks();
+    CheckFormatHints();
     CheckNotLoaded();
     CheckLoadingAndFailed();
     CheckLoaded();

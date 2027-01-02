@@ -5,6 +5,7 @@
 // the time words. The panel (gui/panels/training_plot_panel.cpp) draws them;
 // test_training_dashboard_presentation checks them on a real run's numbers.
 
+#include "learned_numbers.h"
 #include "missing_columns.h"
 #include "run_measure.h"
 #include "training_run_comparison_record.h"
@@ -64,6 +65,7 @@ struct RunFacts {
     int current_epoch = 0;
     int total_epochs = 0;
     int last_executed_epoch = 0;
+    int restored_epoch = 0;  // the run ended with this epoch's model; 0: with its last one
     int current_batch = 0;
     int total_batches = 0;
     std::optional<double> remaining_seconds;  // the ETA, once it has a rate
@@ -88,8 +90,14 @@ struct RunFacts {
         RunMeasureValue latest_val;
         int best_epoch = 0;
         std::optional<double> best;
+        std::shared_ptr<const RunMeasureTable> best_table;  // the best epoch's
+        // The scale and bias a Paired Embeddings learns, before the first epoch
+        // and after each.
+        std::vector<LearnedNumber> learned;
     };
-    std::optional<Measure> measure;
+    // Not changed once it is here: the panel builds the facts every frame, and a
+    // copy would be of every epoch's values.
+    std::shared_ptr<const Measure> measure;
     // The run's training rows show its measure and no accuracy.
     bool MeasuredOnly() const { return measure && TrainMeasuredOnly(measure->what); }
 };
@@ -114,6 +122,37 @@ struct Card {
     Tone line3_tone = Tone::Plain;
 };
 std::vector<Card> BuildCards(const RunFacts& facts);
+
+// The table of the run's measure ("Recall of the Validation rows"), of the best
+// epoch or of the last one that validated.
+struct MeasureTableView {
+    std::string title;                // empty: the run has none
+    std::vector<std::string> epochs;  // the switch: "Best epoch, 59", "Last epoch, 60"
+    int epoch = 0;                    // the one of them that is shown
+    std::shared_ptr<const RunMeasureTable> table;
+    std::string about;  // under it
+};
+MeasureTableView BuildMeasureTable(const RunFacts& facts, bool last_epoch);
+
+// What stands beside the curves of the measure's own chart: what luck gives, and
+// the epoch that is the best one so far.
+struct MeasureMarks {
+    std::optional<double> chance;
+    std::string chance_text;  // "chance 14.8 %"
+    std::optional<Point> best;
+    std::string best_text;  // "best, epoch 59: 97.2 %"
+};
+MeasureMarks BuildMeasureMarks(const RunFacts::Measure& measure);
+
+// A learned number before the first epoch (x = 0) and after each; an epoch a
+// checkpoint had no value of is left out.
+Series LearnedCurve(const LearnedNumber& number);
+// The Scale chart's; empty for a run without one.
+Series ScaleCurve(const RunFacts::Measure& measure);
+// Theme series colours. The accuracy's are the measure's too, where that has a
+// chart of its own; no other curve of a run has the scale's or the bias's.
+constexpr int kTrainAccuracyColour = 3, kValAccuracyColour = 2;
+constexpr int kScaleColour = 0, kBiasColour = 5;
 
 // The dashboard before it has a figure: with no run, how to start one; during
 // a run, what it waits for.
@@ -181,7 +220,7 @@ struct HeaderFacts {
     std::string preparation_error;
     double preparation_progress = 0.0;
     std::string terminal_status;  // "completed", "early_stopped", "cancelled", "stopped", "failed"
-    std::string terminal_reason;  // "completed_all_epochs", "validation_loss_plateau_patience_3", ...
+    std::string terminal_reason;  // "completed_all_epochs", "stop_after_steps_1000", "validation_loss_plateau_patience_3", ...
     // Borrowed for BuildHeader. The panel owns the columns under data_mutex_.
     std::span<const MissingColumn> missing_columns;
     std::optional<Route> route;
@@ -225,6 +264,8 @@ struct HeaderFacts {
     int resumed_after_epoch = 0;
     bool resume_exact = false;
     std::string resume_not_exact_reason;
+    std::string try_note;   // why the scores are not the model's (TryRunNote); empty for a whole run
+    std::string data_wait;  // the latest epoch's wait for its batches (DataWaitWords); empty before one ended
 };
 
 struct DetailRow {
@@ -249,7 +290,7 @@ struct Header {
     std::string data;           // "digits_8x8 · 1,433 training, 176 validation, 188 test rows · batches of 128"
     std::string now;            // while training: "Latest batches: loss 0.5287 · accuracy 90.70%"
     std::string now_detail;     // "(batch 10 of 12, 204 batches/s)"
-    std::string outcome;        // "Finished: every epoch ran."
+    std::string outcome;        // "Finished: every epoch ran.", with the try's note behind it
     Tone outcome_tone = Tone::Plain;
     std::string active_model;   // "Active model: the best validation checkpoint, epoch 10"
     // "(validation loss 0.2554, accuracy 92.61%)"; a run its own measure judges:
@@ -262,13 +303,18 @@ struct Header {
     std::vector<DetailRow> run_rows;
 };
 Header BuildHeader(const RunFacts& run, const HeaderFacts& facts);
+
+// Whose weights a model holds, from TrainingMetrics::active_model_provenance
+// and that state's epoch (0: not known): "the best validation checkpoint, epoch
+// 10", "the final state of the run, epoch 12". Empty for another provenance.
+std::string ActiveModelWords(const std::string& provenance, int epoch);
 // Only these states consume the last trace's route, warnings and run details.
 bool ShowsRunTrace(const RunFacts& run, const HeaderFacts& facts);
 // The engine tasks as rows: up to three ("Engine task": "name · 55% · status"),
 // then "Engine tasks": "and N more".
 std::vector<DetailRow> TaskRows(const std::vector<EngineTask>& tasks);
 
-// The Runs card (B4-5): this session's runs, best test accuracy first. The
+// The Runs card (B4-5): this session's runs, best test result first. The
 // key columns come first; "All columns" shows the rest.
 struct RunCell {
     std::string text;

@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: evaluation
-last_reviewed: 2026-12-26
+last_reviewed: 2026-12-31
 related:
   - test-a-trained-model.md
   - test-results.md
@@ -60,9 +60,10 @@ trained once per fold, with fresh weights each time:
   These runs keep no files: the project's prepared data, models and
   exports stay as they are;
 - each fold trains on all of its training rows and is scored on all of the
-  rows it holds out;
-- each fold trains with the graph's epochs, batch size, optimizer and
-  device. Without a **Validation part** it trains every epoch and is scored
+  rows it holds out. With the Data Loader's **Rows to use** set to a share or to
+  one batch it trains on those only, and the results say the folds are a try;
+- each fold trains with the graph's epochs (or its **Stop after**), batch size,
+  optimizer and device. Without a **Validation part** it trains every epoch and is scored
   at the last: early stopping and the best-epoch restore would pick the
   epoch by the fold being scored. With one, the fold keeps part of its
   training rows (with the same class or event shares) to pick the best
@@ -169,7 +170,7 @@ Model and boosted trees; its README compares the blend with each of them.
   steps make 'event')*, or *event shares not kept*); before the rows are
   loaded it says *event shares kept if the rows hold an event column*.
 - **Keep class shares** does the same for classes, by the model's **Target
-  column**, else by the Data Input's own **Label column**. Numbers have no
+  column**, else by the Data Input's own **Label**. Numbers have no
   shares to keep.
 - **Strata column** (time to event) is the setting's alone (there is no Cox
   Loss to take one from): **None** gives one C-index per fold. A strata

@@ -769,6 +769,13 @@ enum class NodeType {
     LanguageFitReward,
     LanguageOutput,
 
+    // ===== Appended matching pairs (TOFIX222) =====
+    PairedEmbeddings,     // the end of two encoders: both sides at length 1, with the learned scale (CLIP, SigLIP)
+    MatchingPairsLoss,    // which rows of the batch belong together, every row against every other
+
+    // ===== Appended recording level (TOFIX222) =====
+    EvenLevel,            // every recording brought to one level, before a clip is cut from it
+
     // Special sentinel value
     Unknown
 };

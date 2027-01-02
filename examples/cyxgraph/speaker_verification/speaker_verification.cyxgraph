@@ -5,7 +5,7 @@
  "evaluation_table_contract_version": 2,
  "classical_tree_table_contract_version": 2,
  "framework": 0,
- "execution_mode": 1,
+ "execution_mode": 2,
  "workflow_description": "Tells people apart by voice, also people it never heard. Mini LibriSpeech (54 people; python examples/datasets/make_librispeech_voices.py downloads it): three seconds of each recording -> Mel Spectrogram -> three Conv1D blocks with Squeeze-Excitation -> Attentive Pool -> 128 numbers, the voice -> a Cosine Dense over the people in Train with an Angular Margin Loss. Whole people are kept apart, so the run is judged by the equal error rate of Pair Metrics over people it never heard. Train, then Tools > Compare Voices. See README.md beside this graph.",
  "groups": [],
  "annotations": [],

@@ -122,7 +122,7 @@ the selected row. Its training, validation and test counts cover the
 prepared table before class balancing. Changing **Sample** and running
 again changes the row you inspect without changing the split.
 
-For a paired speech graph with one loss, Local Debug takes a real sample
+For a graph on sounds beside their texts with one loss, Local Debug takes a real sample
 and reads the parts wired to the model and the loss. It uses each part's
 recorded length to handle padding. If the named sample is unavailable,
 check the dataset and target connection before running again.
@@ -160,6 +160,9 @@ weights and the number of samples.
 
 - Cox Loss uses the highest available validation C-index. A batch can
   report loss before there are enough results to calculate concordance.
+- A model of matching pairs uses the highest validation mean recall, and one
+  that takes out noise the highest validation SI-SDR gain. Matching pairs have
+  no recall on their training rows, so those show the loss alone.
 - For classification, read accuracy as a percentage. For regression,
   read MAE and RMSE in the target units. These runs select checkpoints
   by the lowest validation loss.

@@ -21,10 +21,13 @@ namespace cyxwiz {
 
 std::shared_ptr<arrow::Table> PredictionsTableFromMetrics(const TestingMetrics& m, uint64_t model_serial) {
     if (m.causal_lm_mode) return nullptr;
+    // A regression kept by its errors alone takes its mean error along.
+    const bool errors_only = m.regression_mode && m.regression_truth.empty();
     const test_predictions_detail::SourceView source{
-        m.row_ids, m.source_dataset, m.test_loss, m.total_time_seconds, m.partial, m.row_files, model_serial};
+        m.row_ids, m.source_dataset, m.test_loss, m.total_time_seconds, m.partial, m.row_files, model_serial,
+        errors_only ? std::optional<double>(m.test_mae) : std::nullopt};
     if (m.regression_mode)
-        return source.Regression(m.regression_truth, m.regression_predictions, m.regression_width);
+        return source.Regression(m.regression_truth, m.regression_predictions, m.regression_width, m.row_errors);
     if (m.ground_truth.empty() || m.predictions.size() != m.ground_truth.size() ||
         m.confidences.size() != m.ground_truth.size()) return nullptr;
     std::vector<std::string> class_names;
@@ -198,6 +201,22 @@ bool ReadRegression(const arrow::Table& table, TestingMetrics& m, std::string& e
     } else {
         for (int t = 0; table.GetColumnByName("true_" + std::to_string(t)); ++t)
             targets.emplace_back("true_" + std::to_string(t), "predicted_" + std::to_string(t));
+    }
+    if (NumericColumn row_error{table.GetColumnByName("row_error")}; row_error.ValidFor(table)) {
+        m.row_errors.reserve(rows);
+        double squared = 0.0;
+        for (size_t i = 0; i < rows; ++i) {
+            const double e = row_error.Next();
+            m.row_errors.push_back(static_cast<float>(e));
+            squared += e * e;
+        }
+        if (targets.empty()) {
+            m.regression_mode = true;
+            m.test_rmse = static_cast<float>(std::sqrt(squared / static_cast<double>(rows)));
+            const std::string mae = MetadataValue(table, kTestPredictionsMaeKey);
+            m.test_mae = mae.empty() ? NAN : std::strtof(mae.c_str(), nullptr);
+            return true;
+        }
     }
     if (targets.empty()) {
         error = "the table has neither class columns (true_class) nor target columns (true_value)";

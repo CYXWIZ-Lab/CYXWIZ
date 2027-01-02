@@ -33,7 +33,9 @@ struct View;
 View BuildUnrankedView(const TestingMetrics& m, const TestingMetrics* previous);
 
 // Return bias across finite pairs and the requested prefix of the panel's
-// mean absolute error ranking. A row with no finite pair comes last.
+// ranking: by each row's own error where the test has one (row_errors, also of
+// rows whose values were not kept), else by its mean absolute error. A row with
+// neither comes last.
 // Cancellation or a shape mismatch clears the order and returns NaN.
 double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t limit, std::vector<int>& order);
 double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t limit, std::vector<int>& order,

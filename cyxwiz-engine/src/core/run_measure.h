@@ -1,11 +1,11 @@
 #pragma once
 
 // A run's own measure beside its loss: a time-to-event run's C-index, a noise
-// removal run's SI-SDR gain, a voice model's equal error rate. One mechanism
-// for all of them: the epoch's log line, the Dashboard's cards and curves, the
-// best checkpoint and early stopping, Run Test, the test export and the
-// checkpoints read the measure from here, under its own key, name, unit and
-// direction.
+// removal run's SI-SDR gain, a voice model's equal error rate, the mean recall of
+// a run that learns matching pairs. One mechanism for all of them: the epoch's log
+// line, the Dashboard's cards and curves, the best checkpoint and early stopping,
+// Run Test, the test export and the checkpoints read the measure from here, under
+// its own key, name, unit and direction.
 //
 // A new measure is a RunMeasure (what it is), the branch of RunMeasureOf that
 // says which runs have it, and its values where a pass is read
@@ -46,6 +46,9 @@ struct RunMeasure {
     // Data Split of whole classes, TOFIX251 251.21e): they have no loss and no
     // accuracy, only the measure. The Train rows keep both.
     bool held_out_classes = false;
+    // The Train rows have a value too, measured as they trained; false: only
+    // Validation and Test have one, and nothing shows a Train value.
+    bool has_train_value = true;
     // The curves' chart, with the unit: "SI-SDR gain (dB)". Empty: they are
     // drawn with the run's other metrics (Custom Metrics).
     std::string chart_title;
@@ -54,7 +57,7 @@ struct RunMeasure {
     std::string val_curve;
 
     // The cards' hover: "<val_what> after epoch 3: <val_about>" and
-    // "<train_what> in epoch 3, <train_about>".
+    // "<train_what> in epoch 3, <train_about>" (empty without a Train value).
     std::string val_what, val_about;
     std::string train_what, train_about;
     // Run Test's sentence about it.
@@ -73,6 +76,25 @@ struct RunMeasureFigure {
     std::string name;
     std::string text;
     std::string detail;
+    // One cell of the pass's table: no tile of its own there.
+    bool in_table = false;
+};
+
+// Figures of a pass that read best together: how often each side finds the
+// other among its first 1, 5 and 10 rows.
+struct RunMeasureTable {
+    struct Row {
+        std::string name;
+        std::vector<std::string> cells;  // one a column, in words
+    };
+    std::string title;      // "Recall"
+    std::string row_title;  // over the rows' names: "Its own partner is among the"
+    std::vector<std::string> columns;
+    std::vector<Row> rows;
+    Row chance;           // what a guess gives, shown dimmed; no cells: none
+    std::string about;    // what the numbers are over and how they make the measure's value
+    std::string warning;  // a part of the rows was left out
+    std::optional<double> chance_value;  // the measure of a guess; none: not known
 };
 
 // A pass's value (Train, Validation or Test).
@@ -85,6 +107,8 @@ struct RunMeasureValue {
     std::string log_extra;  // the end of the epoch's log line: ", batches without an event=0 of 4"
     std::string note;       // why it is not what was asked for, when it is not
     std::vector<RunMeasureFigure> figures;
+    // Shared: a run's live state is copied each batch and each frame.
+    std::shared_ptr<const RunMeasureTable> table;  // null: no table
 
     const RunMeasureFigure* Figure(std::string_view key) const;
     // The figure as a count, 0 without it.
@@ -121,10 +145,19 @@ inline bool MeasuredInsteadOfAccuracy(const std::shared_ptr<const RunMeasure>& m
 inline bool MeasuresHeldOutClasses(const std::shared_ptr<const RunMeasure>& measure) {
     return measure && measure->held_out_classes;
 }
-// The Train rows show the measure and no accuracy, MAE or RMSE.
+// The Train rows show their loss, with the measure where they have a value of it
+// (has_train_value), and no accuracy, MAE or RMSE.
 inline bool TrainMeasuredOnly(const std::shared_ptr<const RunMeasure>& measure) {
     return MeasuredInsteadOfAccuracy(measure) && !MeasuresHeldOutClasses(measure);
 }
+
+// The run's answers are counted as right or wrong.
+bool HasAccuracy(const TrainingConfiguration& config);
+
+// An accuracy that is not there: the run counts none, or the epoch did not
+// validate. What shows or keeps an accuracy leaves out one below 0.
+inline constexpr float kNoAccuracy = -1.0f;
+inline bool IsAccuracy(double accuracy) { return accuracy >= 0.0; }
 
 // The measure's name inside a sentence: "equal error rate"; "C-index" and
 // "SI-SDR gain" stay as they are.
@@ -139,7 +172,8 @@ bool BecomesBest(const RunMeasure& measure, const std::optional<double>& value, 
 // decimals there.
 std::string MeasureText(const RunMeasure& measure, double value);
 std::string FineMeasureText(const RunMeasure& measure, double value);
-// A change between two values: "1.2 dB", "0.0210" (without its sign).
+// A change between two values: "1.2 dB", "0.0210", "1.4 points" of a measure in
+// percent (without its sign).
 std::string MeasureChangeText(const RunMeasure& measure, double change);
 // A pass's value in words, none_log when it has none.
 const std::string& MeasureWords(const RunMeasure& measure, const RunMeasureValue& value);

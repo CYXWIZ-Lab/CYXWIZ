@@ -5,6 +5,7 @@
 #include <cctype>
 
 #include "rl_device_presentation.h"
+#include "run_limit.h"
 #include "training_progress_estimate.h"
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <set>
+#include <utility>
 
 namespace cyxwiz::training_dashboard {
 
@@ -82,6 +84,34 @@ Series Measured(const Series& s) {
 std::string Best(const Series& s, bool lower_is_better, const char* format) {
     const size_t best = BestIndex(s, lower_is_better);
     return "best " + Format(format, s.y[best]) + " at epoch " + EpochText(s.x[best]);
+}
+
+// The scale's or bias's card: the last epoch's value, or the best epoch's once
+// the run ended with that model.
+void LearnedCard(std::vector<Card>& cards, const LearnedNumber& number, const RunFacts& facts, int colour) {
+    const std::vector<float>& values = number.history;  // [0]: before the first epoch
+    size_t last = values.size();
+    while (last > 0 && !std::isfinite(values[last - 1])) --last;
+    if (last < 2) return;  // no epoch yet
+    --last;
+    const auto text = [&number](double value) { return LearnedText(number, value); };
+    const size_t best = facts.restored_epoch > 0 ? static_cast<size_t>(facts.restored_epoch) : values.size();
+    const bool at_best = !facts.training && best < values.size() && std::isfinite(values[best]);
+    Card card;
+    card.id = "##kpi_learned_" + number.key;
+    card.label = number.name;
+    card.colour = colour;
+    card.tooltip = number.about + "\nAfter epoch " + std::to_string(last) + ": " + text(values[last]);
+    if (at_best) {
+        card.value = text(values[best]);
+        card.change = "at the best epoch";
+        card.tooltip += "\nAt the best epoch, " + std::to_string(best) + ": " + text(values[best]);
+    } else {
+        card.value = text(values[last]);
+        card.change = "after epoch " + std::to_string(last);
+    }
+    if (std::isfinite(values.front())) card.line2 = "started at " + LearnedStartText(values.front());
+    cards.push_back(std::move(card));
 }
 
 // A training card (loss or accuracy): the finished epoch's value; while the
@@ -164,9 +194,11 @@ std::string Trend(const Series& epochs, bool training, bool lower_is_better) {
                                                   : (training ? "rising every epoch" : "rose every epoch")) + range;
     const double slope = Slope(epochs, 5);
     const double threshold = lower_is_better ? 0.002 : 0.05;
-    if (std::abs(slope) < threshold) return "flat lately" + range;
+    // "Lately" is the last epochs; the two values are the whole run's.
+    const std::string run_range = " (" + value(epochs.y[0]) + " to " + value(epochs.y[n - 1]) + " over the run)";
+    if (std::abs(slope) < threshold) return "flat lately" + run_range;
     const bool improving = lower_is_better ? slope < 0.0 : slope > 0.0;
-    return std::string(improving ? "improving lately" : "getting worse lately") + range;
+    return std::string(improving ? "improving lately" : "getting worse lately") + run_range;
 }
 
 }  // namespace
@@ -254,6 +286,60 @@ std::string FileSafe(const std::string& label) {
     }
     while (!out.empty() && out.back() == '_') out.pop_back();
     return out.empty() ? "loss" : out;
+}
+
+Series LearnedCurve(const LearnedNumber& number) {
+    Series all;
+    for (size_t i = 0; i < number.history.size(); ++i) {
+        all.x.push_back(static_cast<double>(i));
+        all.y.push_back(number.history[i]);
+    }
+    return Measured(all);
+}
+
+MeasureTableView BuildMeasureTable(const RunFacts& facts, bool last_epoch) {
+    MeasureTableView view;
+    if (!facts.measure || !facts.measure->what) return view;
+    const RunFacts::Measure& m = *facts.measure;
+    std::vector<std::shared_ptr<const RunMeasureTable>> tables;
+    if (m.best_table && m.best_epoch > 0) {
+        tables.push_back(m.best_table);
+        view.epochs.push_back("Best epoch, " + std::to_string(m.best_epoch));
+    }
+    if (m.latest_val.table && !m.val.Empty()) {
+        tables.push_back(m.latest_val.table);
+        view.epochs.push_back("Last epoch, " + EpochText(m.val.x[m.val.Size() - 1]));
+    }
+    if (tables.empty()) return view;
+    view.epoch = last_epoch ? static_cast<int>(tables.size()) - 1 : 0;
+    view.table = tables[static_cast<size_t>(view.epoch)];
+    view.title = view.table->title + " of the Validation rows";
+    view.about = view.table->about + (m.what->judges_run ? ": it picks the best epoch." : ".");
+    return view;
+}
+
+MeasureMarks BuildMeasureMarks(const RunFacts::Measure& m) {
+    MeasureMarks marks;
+    if (!m.what) return marks;
+    // Until a resumed run validates again, only the best epoch's table is known.
+    std::optional<double> chance;
+    if (const RunMeasureFigure* latest = m.latest_val.Figure("chance")) chance = latest->value;
+    else if (m.best_table) chance = m.best_table->chance_value;
+    if (chance) {
+        marks.chance = *chance * m.what->scale;
+        marks.chance_text = "chance " + MeasureText(*m.what, *chance);
+    }
+    if (m.best_epoch > 0 && m.best && std::isfinite(*m.best)) {
+        marks.best = Point{static_cast<double>(m.best_epoch), *m.best * m.what->scale};
+        marks.best_text = "best, epoch " + std::to_string(m.best_epoch) + ": " + MeasureText(*m.what, *m.best);
+    }
+    return marks;
+}
+
+Series ScaleCurve(const RunFacts::Measure& measure) {
+    for (const LearnedNumber& number : measure.learned)
+        if (number.key == "scale") return LearnedCurve(number);
+    return {};
 }
 
 EmptyWords EmptyWordsOf(bool run_under_way) {
@@ -366,6 +452,8 @@ std::vector<Card> BuildCards(const RunFacts& facts) {
             if (std::isfinite(latest)) Change(Measured(t), !what.higher_is_better, amount, card);
             cards.push_back(std::move(card));
         }
+        for (const LearnedNumber& number : m.learned)
+            LearnedCard(cards, number, facts, number.key == "scale" ? kScaleColour : kBiasColour);
         // A Cox Loss batch without an event teaches nothing (TOFIX269 269.1).
         const size_t batches = m.latest_train.Count("batches");
         if (what.key == kCIndexKey && batches > 0) {
@@ -450,71 +538,75 @@ Insights BuildInsights(const RunFacts& facts) {
     const Series& val = facts.val_loss;
     if (!train.Empty()) out.rows.push_back({"Training loss", Trend(train, facts.training, true), Tone::Plain});
 
+    // What picks the run's best epoch: the measure that judges it, else the
+    // validation loss. `watched` is that series, turned so that lower is better.
+    const RunMeasure* judge = facts.measure && facts.measure->what && facts.measure->what->judges_run
+                                  ? facts.measure->what.get() : nullptr;
+    const Series judged = judge ? Measured(facts.measure->val) : Series{};
+    if (judged.Empty()) judge = nullptr;  // nothing measured yet
+    Series watched = judge ? judged : val;
+    if (judge && judge->higher_is_better)
+        for (double& y : watched.y) y = -y;
+
     double gap = 0.0;
     bool has_gap = false;
     if (!val.Empty()) {
         std::string text = Trend(val, facts.training, true);
         if (const auto t = At(train, val.x[val.Size() - 1])) {
             gap = val.y[val.Size() - 1] - *t;
-            has_gap = true;
+            has_gap = !judge;
             Tone tone = Tone::Plain;
             text += "; " + GapWords(gap, tone);
         }
         out.rows.push_back({"Validation loss", text, has_gap && gap > kLargeGap ? Tone::Bad : Tone::Plain});
+    }
+    if (judge) {
+        const size_t best = BestIndex(watched, true);
+        out.rows.push_back({"Validation " + MeasureMidName(*judge),
+                            "epoch " + EpochText(judged.x.back()) + ": " + MeasureText(*judge, judged.y.back()),
+                            Tone::Plain});
+        out.rows.push_back({"Best validation",
+                            "epoch " + EpochText(judged.x[best]) + ": " + MeasureText(*judge, judged.y[best]),
+                            Tone::Plain});
+    } else if (!val.Empty()) {
         const size_t best = BestIndex(val, true);
         std::string best_text = "epoch " + EpochText(val.x[best]) + ": loss " + Format("%.4f", val.y[best]);
         if (const auto acc = At(facts.val_accuracy, val.x[best])) best_text += ", accuracy " + Format("%.2f%%", *acc);
         out.rows.push_back({"Best validation", best_text, Tone::Plain});
     }
-    // A run without a validation loss is followed by the measure that judges it.
-    Series judged;
-    bool judged_lower = true;
-    if (val.Empty() && facts.measure && facts.measure->what && facts.measure->what->judges_run) {
-        const RunMeasure& what = *facts.measure->what;
-        judged = Measured(facts.measure->val);
-        judged_lower = !what.higher_is_better;
-        if (!judged.Empty()) {
-            const size_t best = BestIndex(judged, judged_lower);
-            out.rows.push_back({"Validation " + MeasureMidName(what),
-                                "epoch " + EpochText(judged.x.back()) + ": " + MeasureText(what, judged.y.back()),
-                                Tone::Plain});
-            out.rows.push_back({"Best validation",
-                                "epoch " + EpochText(judged.x[best]) + ": " + MeasureText(what, judged.y[best]),
-                                Tone::Plain});
-        }
-    }
 
-    // Validation loss rising twice in a row after its best epoch.
-    double rising_since = -1.0;
-    if (val.Size() >= 3) {
+    // It got worse twice in a row after its best epoch.
+    const std::string watched_name = "validation " + (judge ? MeasureMidName(*judge) : std::string("loss"));
+    const bool falls = judge && judge->higher_is_better;  // worse is lower
+    double worse_since = -1.0;
+    if (watched.Size() >= 3) {
         int streak = 0;
-        for (size_t i = BestIndex(val, true) + 1; i < val.Size(); ++i) {
-            streak = val.y[i] > val.y[i - 1] ? streak + 1 : 0;
+        for (size_t i = BestIndex(watched, true) + 1; i < watched.Size(); ++i) {
+            streak = watched.y[i] > watched.y[i - 1] ? streak + 1 : 0;
             if (streak >= 2) {
-                rising_since = val.x[i - 1];
+                worse_since = watched.x[i - 1];
                 break;
             }
         }
     }
-    if (rising_since >= 0.0)
-        out.rows.push_back({"Rising", "validation loss has risen since epoch " + EpochText(rising_since), Tone::Bad});
+    if (worse_since >= 0.0)
+        out.rows.push_back({falls ? "Falling" : "Rising",
+                            watched_name + (falls ? " has fallen since epoch " : " has risen since epoch ") +
+                                EpochText(worse_since),
+                            Tone::Bad});
 
-    const bool has_validation = !val.Empty() || !facts.val_accuracy.Empty() || !judged.Empty();
-    const double judged_slope = Slope(judged, 5);
-    const bool val_worse = Slope(val, 5) > 0.0 || Slope(facts.val_accuracy, 5) < 0.0 ||
-                           (judged_lower ? judged_slope > 0.0 : judged_slope < 0.0);
-    const Series& last = val.Empty() ? judged : val;
+    const bool has_validation = !watched.Empty() || !facts.val_accuracy.Empty();
+    const bool val_worse = Slope(watched, 5) > 0.0 || (!judge && Slope(facts.val_accuracy, 5) < 0.0);
     const bool val_improving_last =
-        last.Size() >= 2 && (val.Empty() && !judged_lower ? last.y[last.Size() - 1] > last.y[last.Size() - 2]
-                                                          : last.y[last.Size() - 1] < last.y[last.Size() - 2]);
+        watched.Size() >= 2 && watched.y[watched.Size() - 1] < watched.y[watched.Size() - 2];
     const bool train_improving_last =
         train.Size() >= 2 && train.y[train.Size() - 1] < train.y[train.Size() - 2];
     std::string short_word, sentence;
-    if (has_validation && rising_since >= 0.0 && Roughness(val, 5) > 0.02) {
+    if (has_validation && worse_since >= 0.0 && Roughness(watched, 5) > 0.02) {
         short_word = "consider stopping early";
-        sentence = "consider stopping early: validation loss keeps rising";
+        sentence = "consider stopping early: " + watched_name + (falls ? " keeps falling" : " keeps rising");
         out.suggestion_tone = Tone::Bad;
-    } else if (has_validation && ((has_gap && gap > kLargeGap) || val_worse || rising_since >= 0.0)) {
+    } else if (has_validation && ((has_gap && gap > kLargeGap) || val_worse || worse_since >= 0.0)) {
         short_word = "look at validation";
         sentence = "look at the validation curve: it is not following training";
         out.suggestion_tone = Tone::Bad;
@@ -590,6 +682,7 @@ std::string Outcome(RunState state, const HeaderFacts& h, Tone& tone) {
     switch (state) {
     case RunState::Completed:
         tone = Tone::Good;
+        if (const std::string limit = RunLimitWords(h.terminal_reason); !limit.empty()) return "Finished: " + limit + ".";
         return "Finished: every epoch ran.";
     case RunState::EarlyStopped: {
         tone = Tone::Bad;
@@ -653,6 +746,15 @@ std::string Rows(const HeaderFacts& h) {
 bool ShowsRunTrace(const RunFacts& run, const HeaderFacts& h) {
     const RunState state = StateOf(run, h);
     return state == RunState::Training || state == RunState::Paused || Ended(state);
+}
+
+std::string ActiveModelWords(const std::string& provenance, int epoch) {
+    std::string words;
+    if (provenance == "loaded_checkpoint_for_testing") words = "a checkpoint loaded for testing";
+    else if (provenance == "restored_best_checkpoint") words = "the best validation checkpoint";
+    else if (provenance == "run_final_state") words = "the final state of the run";
+    if (!words.empty() && epoch > 0) words += ", epoch " + std::to_string(epoch);
+    return words;
 }
 
 Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
@@ -782,6 +884,7 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
     }
 
     out.outcome = Outcome(out.state, h, out.outcome_tone);
+    if (ended && !h.try_note.empty()) out.outcome += " " + h.try_note;
     out.missing_values = out.state == RunState::Failed && !h.missing_columns.empty();
 
     // The active model, once no run trains.
@@ -789,15 +892,12 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
         const bool loaded = out.state == RunState::ModelLoaded || h.active_model_provenance == "loaded_checkpoint_for_testing";
         const bool restored = h.active_model_provenance == "restored_best_checkpoint" ||
                               (h.active_model_provenance.empty() && h.checkpoint_epoch > 0 && !h.checkpoint_path.empty());
-        const std::string epoch = h.checkpoint_epoch > 0 ? ", epoch " + std::to_string(h.checkpoint_epoch) : "";
-        if (loaded) {
-            out.active_model = "Active model: a checkpoint loaded for testing" + epoch;
-        } else if (restored) {
-            out.active_model = "Active model: the best validation checkpoint" + epoch;
-        } else if (ended && (!h.active_model_provenance.empty() || !h.checkpoint_path.empty())) {
-            out.active_model = "Active model: the final state of the run";
-            if (run.last_executed_epoch > 0) out.active_model += ", epoch " + std::to_string(run.last_executed_epoch);
-        }
+        if (loaded || restored)
+            out.active_model = "Active model: " + ActiveModelWords(loaded ? "loaded_checkpoint_for_testing"
+                                                                          : "restored_best_checkpoint",
+                                                                   h.checkpoint_epoch);
+        else if (ended && (!h.active_model_provenance.empty() || !h.checkpoint_path.empty()))
+            out.active_model = "Active model: " + ActiveModelWords("run_final_state", run.last_executed_epoch);
         if ((loaded || restored) && h.checkpoint_epoch > 0) {
             std::string figures;
             const auto add = [&figures](const std::string& figure) {
@@ -810,7 +910,7 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
                 add(MeasureMidName(*h.measure) + " " + MeasureText(*h.measure, *h.checkpoint_val_measure));
             if (h.has_checkpoint_validation) {
                 add("loss " + Format("%.4f", h.checkpoint_val_loss));
-                if (h.classification && !MeasuredInsteadOfAccuracy(h.measure))
+                if (h.classification && !MeasuredInsteadOfAccuracy(h.measure) && IsAccuracy(h.checkpoint_val_accuracy))
                     add("accuracy " + Format("%.2f%%", h.checkpoint_val_accuracy * 100.0));
             }
             if (!figures.empty()) out.active_model_detail = "(validation " + figures + ")";
@@ -820,7 +920,7 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
         if (MeasuredInsteadOfAccuracy(h.measure)) {
             out.test = "Held-out test: " + MeasureHeaderWords(*h.measure, h.test_measure);
             if (!MeasuresHeldOutClasses(h.measure)) out.test += ", loss " + Format("%.4f", h.test_loss);
-        } else if (h.classification) {
+        } else if (h.classification && IsAccuracy(h.test_accuracy)) {
             out.test = "Held-out test: accuracy " + Format("%.2f%%", h.test_accuracy * 100.0) + ", loss " +
                        Format("%.4f", h.test_loss);
         } else {
@@ -863,16 +963,25 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
         out.run_rows.push_back({"Batches", batches});
     }
     if (running && run.current_batch > 0) out.run_rows.push_back({"Last batch loss", Format("%.4f", h.last_batch_loss)});
+    if ((running || ended) && !h.data_wait.empty()) out.run_rows.push_back({"Waited for data", h.data_wait});
+    if ((running || ended) && !h.try_note.empty()) out.run_rows.push_back({"Rows used", h.try_note});
     for (DetailRow& row : TaskRows(h.tasks)) out.run_rows.push_back(std::move(row));
     return out;
 }
 
 namespace {
 
+constexpr const char* kNoRunAccuracy = "This run has no accuracy: its loss counts no right or wrong answers";
+constexpr const char* kMeasureInstead = "The run's own measure, in place of an accuracy: its loss counts no right or wrong answers";
 constexpr const char* kHeldOutClasses =
     "The classes of this part are not in Train, so the model has no loss or accuracy for them.";
 
-RunCell Missing(const char* tooltip = "Not recorded") { return {"\xE2\x80\x94", tooltip, Tone::Faint}; }
+RunCell Missing(std::string tooltip = "Not recorded") { return {"\xE2\x80\x94", std::move(tooltip), Tone::Faint}; }
+
+// A run that ended before its test did has Test rows and no result.
+const char* NoTestResult(const TrainingRunComparisonRecord& r) {
+    return r.test_sample_count > 0 ? "No test result" : "No test rows";
+}
 
 RunCell Result(const std::string& status) {
     if (status == "completed" || status == "complete") return {"Completed", "Status code: " + status, Tone::Good};
@@ -920,13 +1029,18 @@ RunsTable BuildRunsTable(const std::vector<TrainingRunComparisonRecord>& records
         RunCell run;
         const std::string& what = r.dataset_name.empty() ? r.run_id : r.dataset_name;
         run.text = r.finished_at.empty() ? what : r.finished_at + kDot + what;
-        run.tooltip = "Run " + r.run_id + (r.dataset_name.empty() ? "" : "\nDataset " + r.dataset_name);
+        if (!r.try_note.empty()) run.text += " (a try)";
+        run.tooltip = "Run " + r.run_id + (r.dataset_name.empty() ? "" : "\nDataset " + r.dataset_name) +
+                      (r.try_note.empty() ? "" : "\n" + r.try_note);
         row.push_back(run);
         row.push_back(Result(r.run_status));
         if (r.has_validation_metrics) {
             row.push_back({Format("%.4f", r.best_val_loss), "At epoch " + std::to_string(r.best_val_loss_epoch)});
-            row.push_back({Format("%.2f%%", r.best_val_accuracy * 100.0),
-                           "At epoch " + std::to_string(r.best_val_accuracy_epoch)});
+            row.push_back(IsAccuracy(r.best_val_accuracy)
+                              ? RunCell{Format("%.2f%%", r.best_val_accuracy * 100.0),
+                                        "At epoch " + std::to_string(r.best_val_accuracy_epoch)}
+                          : !r.val_measure.empty() ? RunCell{r.val_measure, kMeasureInstead}
+                                                   : Missing(kNoRunAccuracy));
         } else if (!r.val_measure.empty()) {
             row.push_back({r.val_measure, kHeldOutClasses});
             row.push_back(Missing(kHeldOutClasses));
@@ -935,15 +1049,19 @@ RunsTable BuildRunsTable(const std::vector<TrainingRunComparisonRecord>& records
             row.push_back(Missing("No validation rows"));
         }
         if (r.has_test_metrics) {
-            row.push_back({Format("%.2f%%", r.final_test_accuracy * 100.0),
-                           "Loss " + Format("%.4f", r.final_test_loss) +
-                               (r.test_sample_count > 0
-                                    ? " on " + Thousands(static_cast<double>(r.test_sample_count)) + " test rows"
-                                    : std::string())});
+            const std::string loss = "Loss " + Format("%.4f", r.final_test_loss) +
+                                     (r.test_sample_count > 0
+                                          ? " on " + Thousands(static_cast<double>(r.test_sample_count)) + " test rows"
+                                          : std::string());
+            row.push_back(IsAccuracy(r.final_test_accuracy)
+                              ? RunCell{Format("%.2f%%", r.final_test_accuracy * 100.0), loss}
+                          : !r.test_measure.empty()
+                              ? RunCell{r.test_measure, std::string(kMeasureInstead) + "\n" + loss}
+                              : Missing(std::string(kNoRunAccuracy) + "\n" + loss));
         } else if (!r.test_measure.empty()) {
             row.push_back({r.test_measure, kHeldOutClasses});
         } else {
-            row.push_back(Missing("No test rows"));
+            row.push_back(Missing(NoTestResult(r)));
         }
         // A run that ended early, also before its first epoch finished; a
         // completed run that did not report its epochs ran them all.
@@ -997,16 +1115,19 @@ RunsTable BuildRunsTable(const std::vector<TrainingRunComparisonRecord>& records
         row.push_back({std::to_string(r.batch_size), {}});
         row.push_back({Format("%g", r.learning_rate), {}});
         if (r.has_validation_metrics) {
-            row.push_back({"loss " + std::to_string(r.best_val_loss_epoch) + kDot + "acc " +
-                               std::to_string(r.best_val_accuracy_epoch),
-                           "The epochs of the best validation loss and accuracy"});
+            row.push_back(IsAccuracy(r.best_val_accuracy)
+                              ? RunCell{"loss " + std::to_string(r.best_val_loss_epoch) + kDot + "acc " +
+                                            std::to_string(r.best_val_accuracy_epoch),
+                                        "The epochs of the best validation loss and accuracy"}
+                              : RunCell{"loss " + std::to_string(r.best_val_loss_epoch),
+                                        "The epoch of the best validation loss"});
         } else {
             row.push_back(Missing(r.val_measure.empty() ? "No validation rows" : kHeldOutClasses));
         }
         if (r.has_test_metrics) {
             row.push_back({Format("%.4f", r.final_test_loss), {}});
         } else {
-            row.push_back(Missing(r.test_measure.empty() ? "No test rows" : kHeldOutClasses));
+            row.push_back(Missing(r.test_measure.empty() ? NoTestResult(r) : kHeldOutClasses));
         }
         row.push_back({r.save_best_checkpoint ? "yes" : "no", "Keeps the best validation checkpoint"});
         if (r.early_stopping_patience > 0) {

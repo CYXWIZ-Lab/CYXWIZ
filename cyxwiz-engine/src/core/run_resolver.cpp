@@ -196,16 +196,25 @@ TrainingRecipe ResolveRun(const TrainingConfiguration& config, const RunDatasets
     if (data.media) {
         if (auto media = data.media(config, name)) return std::move(*media);
     }
-    // A graph on named parts reads the media recipe's batcher, of paired
-    // speech (TOFIX251 251.13) or of a noise removal's sounds (251.21d); no
-    // table is read in its place. (The Server Node refuses such a set when it
-    // plans the job.)
-    if (config.HasFields()) return NotLoaded(UsesSoundTargets(config) ? "the audio set" : "the paired speech set", name);
+    // Without pins the parts are a noise removal's sounds (TOFIX251 251.21d),
+    // which the media recipe reads: no table is read in its place.
+    if (config.HasFields() && config.loader_pins.Empty()) return NotLoaded("the audio set", name);
 
     const auto sparse = Find(data.sparse, name);
     const auto memory = Find(data.arrow, name);
     const auto file = Find(data.parquet, name);
     if (!sparse && !memory && !file) return NotLoaded("dataset", name);
+
+    // A table whose Data Loader gives its rows by pins with names. Compile says
+    // the first two of these on their nodes.
+    if (config.HasFields()) {
+        if (config.dataset_roles.dev.IsSupplied() || config.dataset_roles.test.IsSupplied())
+            return FailedTrainingRecipe("a Validation or Test Dataset of its own is not read by pins with names yet: unwire it "
+                                        "from the Data Split, whose ratios give the Validation and Test rows");
+        if (!memory)
+            return FailedTrainingRecipe("pins with names read a table in memory, and '" + name + "' is " +
+                                        (sparse ? "a sparse set" : "read from the disk: raise the data budget in Preferences"));
+    }
 
     if (config.dataset_roles.dev.IsSupplied() || config.dataset_roles.test.IsSupplied()) {
         const auto& roles=config.dataset_roles;

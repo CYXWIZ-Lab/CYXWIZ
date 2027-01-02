@@ -30,11 +30,12 @@ bool ReadGraphSnapshot(const std::string& graph_json, std::vector<gui::MLNode>& 
 // settings, a JSON or Parquet file's CSV settings, json_lines on a .jsonl
 // file), nor the data boundary contract the Engine writes when it opens a
 // graph: the graph as saved and the same graph after its data loaded are one
-// graph. Nor the Data Loader's run controls: its epochs, batch size and
-// gradient accumulation (the plan check names those) and the settings that
-// change how a run is watched or kept, not what it computes (validation
-// cadence, early stopping, logging, workers, prefetch, checkpoints, Start
-// from, generation previews). Moving a node or training longer keeps it;
+// graph. Nor the Data Loader's run controls: its epochs, batch sizes,
+// gradient accumulation and Stop after (the plan check names those) and the
+// settings that change how a run is watched or kept, not what it computes
+// (validation cadence, early stopping, logging, workers, prefetch,
+// checkpoints, Start from, generation previews). A setting of
+// loader_settings.h counts once it is on. Moving a node or training longer keeps it;
 // changing a layer changes it.
 std::string TrainingGraphFingerprint(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
 

@@ -17,7 +17,7 @@ related:
 
 Configure and load a project dataset through the Data Input dialog.
 
-The dialog owns source discovery, parsing options, schema inspection, column roles, preview, and loading. The node emits one Dataset artifact. The source is a file or folder of this computer, a file in CyxCloud, or files that the dialog downloads from Kaggle or Hugging Face into the project's datasets folder, where the node then reads them. A table file is used as a table, text, token tagging, a time series, or paired speech (recordings with the text spoken in them, checked row by row). Paired speech gives its parts on the Data Loader after it (through a Data Split, or linked straight), on four pins in place of Data and Labels: text, speaker, audio and durations. They make a model with several inputs: wire each part into its own branch or to the loss's Targets (the audio through a Mel Spectrogram, Spectrogram or MFCC, with no Audio Augmentation). Compile refuses a paired speech Data Input that no Data Loader reaches, binds each pin to what it reaches and names what a run cannot read. Train fits the character vocabulary and speaker map on the Train rows and keeps them with the model; Run Test reads them from the model and reports the loss and accuracy, no per-row results. Durations in Align mode come from a Monotonic Alignment node in the graph, which finds them while training: the Data Loader's durations label is greyed then, and Compile refuses the pin wired. Durations From a column may count this Mel's frames, other frames, seconds or milliseconds. Properties has a Parts row naming the Data Loader. Switching the node to another kind remakes the pins of each Data Loader it reaches and removes their links, each link named.
+The dialog owns source discovery, parsing options, schema inspection, column roles, preview, and loading. The node emits one Dataset artifact. The source is a file or folder of this computer, a file in CyxCloud, or files that the dialog downloads from Kaggle or Hugging Face into the project's datasets folder, where the node then reads them. Its Columns tab lists every column with a few of its values, its type of data (numbers, category, text, number list, picture, sound, or one a plugin adds) and why it was chosen, and what the column is used for. A table file is used as a table, text, token tagging or a time series. A chosen column shows the settings of its type: the sample rate of a Sound column and what the graph makes of it, the lower case of a Text column, and what the numbers of a Number list count in a sound (Mel frames, other frames, seconds or milliseconds; only numbers to begin with). Where a Sound column or a counted Number list is in use, Apply reads every row and opens the files the cells name: the strip says how many rows can be used, and each column what was found in it, with its first row that cannot be read. Train learns the texts' characters and the categories from the Train rows and keeps them with the model.
 
 | | |
 | --- | --- |
@@ -44,6 +44,8 @@ None: the node starts a branch of the graph.
 | file_path | `file_path` | File | (empty) | `*.csv;*.tsv;*.parquet;*.feather;*.fea;*.arrow;*.ipc;*.zip;*.txt` | The run | The file it reads, chosen in the dialog: one on this computer, or one downloaded into the project from Kaggle or Hugging Face. |
 | file_type | `file_type` | Choice | `auto` | `auto`, `csv`, `tsv`, `parquet`, `feather`, `arrow`, `ipc`, `zip_text`, `txt` | The run | Input format. |
 | archive_member | `archive_member` | Text | (empty) |   | The run | ZIP text: exact member paths, one per line; original UTF-8 rows in selection order with SHA-256 provenance; up to 4096 selections / 64 MiB combined text. Text file in a ZIP: the one file to read (empty = the ZIP's only file) |
+| column_types | `column_types` | Text | (empty) |   | The run | The types of data chosen by hand on the dialog's Columns tab, as JSON: {"code": "category"}. Types: numbers, category, text, number_list, picture, sound, or one a plugin adds. A column that is not named has the type its values say (empty = all of them). The Data Loader's pins follow the types; a type that cannot read its column's values is not offered. |
+| column_reading | `column_reading` | Text | (empty) |   | The run | How the values of a column are read, set on the dialog's Columns tab, as JSON: {"text": {"lower_case": "false"}}. Only what was changed is there (empty = nothing). Sound: sample_rate in Hz (none = the files' own). Text: lower_case, false keeps the capital letters. Number list: counted_in, what its numbers count in a sound: mel_frames, frames (with hop in samples and rate in Hz), seconds or milliseconds (none = they are only numbers); sound and text name the columns it counts in and for, where there are several. |
 | configured | `configured` | On / off | `false` |   | The editor only | Whether the dialog has applied a source contract. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
@@ -91,6 +93,8 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice
 - `examples/cyxgraph/speaker_verification/speaker_verification.cyxgraph`: audio_speaker_verification
 - `examples/cyxgraph/noise_removal/noise_removal.cyxgraph`: audio_noise_removal
+- `examples/cyxgraph/matching_pairs/matching_pairs_softmax.cyxgraph`: audio_matching_pairs_softmax
+- `examples/cyxgraph/matching_pairs/matching_pairs_sigmoid.cyxgraph`: audio_matching_pairs_sigmoid
 - `examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph`: Audio features: Mel Spectrogram
 - `examples/cyxgraph/audio/test_06_high_resolution_mel.cyxgraph`: Audio features: fine Mel Spectrogram
 - `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`: Audio: Dense on MFCC statistics (whole clips)
@@ -101,6 +105,7 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/audio/test_12_pcen_frame_values.cyxgraph`: Audio: Mel with pre-emphasis, PCEN and extra values per frame
 - `examples/cyxgraph/audio/test_13_voice_activity.cyxgraph`: Audio: Voice Activity, the recordings without their silence
 - `examples/cyxgraph/audio/test_14_noise_and_rooms.cyxgraph`: Audio: training clips in rooms and among recorded noises
+- `examples/cyxgraph/audio/test_15_sound_recipe.cyxgraph`: Audio: a recipe for recordings, filtered, evened out and trimmed
 - `examples/cyxgraph/drone_sound_detector.cyxgraph`: Drone Sound Detector
 - `examples/cyxgraph/call_center_sentiment.cyxgraph`: Call Center Audio Sentiment Classifier
 - `examples/cyxgraph/timeseries/airline_passengers_dense_v3.cyxgraph`: Airline Passengers — Dense v3 (Log + Diff + Features + Multivariate Window)

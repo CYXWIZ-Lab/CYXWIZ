@@ -190,6 +190,8 @@ Modules are the objects owned by SequentialModel. They provide the stable runtim
 
 - `virtual std::vector<std::string> GetStateNames() const`: The names among GetParameters() that are state the module keeps, not trained (torch buffers, such as BatchNorm's running statistics): they have no gradient and the optimizer leaves them; checkpoints save them with the weights.
 
+- `virtual std::vector<std::string> GetNoDecayNames() const`: The names among GetParameters() that weight decay, and an L1 or L2 penalty in the loss, must leave alone, whatever the training's settings: single values with a meaning of their own, such as a learned scale, which a pull towards 0 would change.
+
 - `virtual size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const`: For memory estimates: the elements the module keeps from one training step to the next beyond its output, per sample of sample_input_shape (no batch axis): what its forward caches for the backward pass, such as attention weights or a recurrent layer's per-step gates, and what its backward leaves. 0 when the output, and the input the previous module already holds, are all it keeps.
 
 - `virtual size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const`: For memory estimates: the elements the module's backward pass holds at once while it runs beyond what it keeps and the gradients of its output and input (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. A forward pass that holds more counts here instead, less one output and one input: attention makes its new caches beside the last step's. 0 when neither needs more.
@@ -2994,6 +2996,8 @@ Example: SequentialModel model; model.Add&lt;LinearModule>(784, 128); model.Add&
 - `std::set<std::string> GetStateParameterNames() const`: The "layerN.name" keys of GetParameters() that are state, not trained (Module::GetStateNames).
 
 - `std::set<std::string> GetFrozenParameterNames() const`: The "layerN.name" keys of GetParameters() that belong to frozen layers: kept and saved, never stepped, and no gradient is reported for them.
+
+- `std::set<std::string> GetNoDecayParameterNames() const`: The "layerN.name" keys of GetParameters() that take no weight decay and no L1 or L2 penalty, whatever the training's settings (Module::GetNoDecayNames). UpdateParameters tells the optimizer.
 
 - `void UpdateParameters(Optimizer* optimizer)`: Apply optimizer to all parameters.
 

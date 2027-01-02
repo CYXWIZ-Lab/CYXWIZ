@@ -5,7 +5,9 @@
 // S4.0): the L1/L2 penalty's gradient, clipping by global norm, the
 // optimizer's step and the new parameters back into the model (frozen layers
 // excluded: IExecutableModel::GetTrainableParameters), in the order
-// torch gives (backward of loss + penalty, clip_grad_norm_, step).
+// torch gives (backward of loss + penalty, clip_grad_norm_, step). The
+// weights a layer keeps out of decay (IExecutableModel::GetNoDecayParameterNames)
+// take neither the penalty nor the optimizer's weight decay.
 //
 // And the joint Adam step, taken the same way by every trainer (TOFIX116
 // S5): a plain Adam steps all of an update's tensors, with the clip, in one

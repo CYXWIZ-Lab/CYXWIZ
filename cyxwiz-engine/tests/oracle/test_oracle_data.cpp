@@ -22,7 +22,9 @@
 //   test_oracle_data                      compare with the committed fixture
 //   test_oracle_data --write-exports DIR  write the model's export and spec
 #include "training_oracle_test.h"
+#include "../recordings_run_test_util.h"
 #include "../role_transform_test_util.h"
+#include "../table_file_test_util.h"
 #include "train_oracle_support.h"
 #include "../../src/core/audio_manifest.h"
 #include "../../src/core/arrow_dataset.h"
@@ -35,7 +37,6 @@
 #include "../../src/core/parquet_backed_dataset.h"
 #include "../../src/core/prepared_image_set.h"
 #include "../../src/core/sequence_arrow_batcher.h"
-#include "../../src/core/speech_batcher.h"
 #include "../../src/core/sample_split.h"
 #include "../../src/core/data_registry.h"
 #include "../../src/core/debug_run_paths.h"
@@ -1691,50 +1692,44 @@ void RunAudio() {
     TrainKind("audio frames", sequence, AudioSequenceModel(), "audio_sequence_model", [](cyxwiz::TrainingConfiguration&) {}, make);
 }
 
-// Paired speech (TOFIX251 251.12): the speech fixture's pipe file
-// (data_parity_speech.json, generate_speech_parity_fixtures.py) through
-// SpeechBatcher with durations from its column and Normalize per bin, its
-// batches field by field (text, speaker, durations, audio). Its batches
-// against Python are test_paired_speech_source's; here the replay.
+// A table of recordings (TOFIX251 251.12): the speech fixture's pipe file
+// (data_parity_speech.json, generate_speech_parity_fixtures.py) by the pins of a
+// Data Loader, with durations from its column and Normalize per bin, its batches
+// field by field (text, speaker, durations, audio). Its batches against Python
+// are test_paired_speech_source's; here the replay.
 void RunSpeechReplays() {
     const json f = LoadKind("speech");
     std::cout << "speech: " << f.at("summary").get<std::string>() << "\n";
-    cyxwiz::DataRegistry::AudioDatasetEntry entry;
-    entry.paired = true;
-    entry.labeled_subdirs = false;
-    entry.csv_path = ModelDir() / f.at("csv").get<std::string>();
-    entry.folder_path = entry.csv_path.parent_path();
-    entry.group_col = f.at("group_column").get<std::string>();
-    entry.durations_col = f.at("durations_column").get<std::string>();
-    entry.durations_mode = cyxwiz::AudioDurationsMode::Column;
-    entry.target_sr = f.at("sample_rate").get<int>();
-    entry.clip_mode = cyxwiz::AudioClipMode::Whole;
-    cyxwiz::LoadAudioManifest(entry);
-    cyxwiz::AudioPreprocessingConfig mel;
+    cyxwiz::TypesOfData::Instance().SetReader(cyxwiz::kSoundType, cyxwiz::MakeSoundReader);
+    const fs::path file = ModelDir() / f.at("csv").get<std::string>();
+    cyxwiz::test::Recordings set;
+    set.folder = file.parent_path();
+    set.rate = f.at("sample_rate").get<int>();
+    set.group = f.at("group_column").get<std::string>();
+    set.table = cyxwiz::test::LoadTable(file, "speech_replays", '|');
+    // Every recording a Train row: the fixture's split leaves Validation a
+    // speaker of its own, and then the speaker pin cannot be wired.
+    const json& s = f.at("split");
+    cyxwiz::test::RecordingsRun run{{}, f.at("batching").at("batch_size").get<int>(), {1.0f, 0.0f, 0.0f, false, s.at("seed").get<uint32_t>()}, true, kLoaderSeed};
+    run.split.shuffle = s.at("shuffle").get<bool>();
+    run.normalize = "per_bin";
+    cyxwiz::AudioPreprocessingConfig& mel = run.features;
     mel.has_feature_node = true;
     mel.feature_type = cyxwiz::AudioFeatureType::MelSpectrogram;
-    mel.spec.sample_rate = entry.target_sr;
+    mel.spec.sample_rate = set.rate;
     mel.spec.n_fft = f.at("n_fft").get<int>();
     mel.spec.hop_length = f.at("hop").get<int>();
     mel.spec.n_mels = f.at("n_mels").get<int>();
     mel.spec.power = 2.0f;
     mel.spec.scale = cyxwiz::audio::FeatureScale::Decibel;
     mel.spec.top_db = f.at("top_db").get<float>();
-    const json& s = f.at("split");
-    cyxwiz::SampleSplitSettings split{s.at("train").get<float>(), s.at("val").get<float>(), s.at("test").get<float>(),
-                                      false, s.at("seed").get<uint32_t>()};
-    split.shuffle = s.at("shuffle").get<bool>();
-    const int batch_size = f.at("batching").at("batch_size").get<int>();
-    CheckReplay<cyxwiz::IBatcher>("paired speech, text, speaker, durations and audio fields", [&]() {
-        auto speech = std::make_shared<cyxwiz::SpeechBatcher>(entry, mel, batch_size, split, true, kLoaderSeed);
-        cyxwiz::RoleTransform per_bin;
-        per_bin.normalize = true;
-        per_bin.statistics = "per_bin";
-        speech->SetRoleTransform(per_bin);
+    CheckReplay<cyxwiz::IBatcher>("a table of recordings, text, speaker, durations and audio fields", [&]() {
+        const auto speech = cyxwiz::test::RecordingsOf(set, run);
         (void)speech->PrepareFittedSteps({}, true);
         speech->SetPhase(cyxwiz::BatcherPhase::Train);
         return std::shared_ptr<cyxwiz::IBatcher>(speech);
     }, false);
+    cyxwiz::DataRegistry::Instance().UnregisterTabularDataset("speech_replays");
 }
 
 // Sparse: the text CSV through TFIDFVectorizer (sparse output, vocabulary

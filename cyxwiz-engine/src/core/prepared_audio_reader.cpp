@@ -38,7 +38,8 @@ PreparedAudioReader::PreparedAudioReader(
     const DataRegistry::AudioDatasetEntry& entry,
     const AudioPreprocessingConfig& preprocess_config,
     int batch_size,
-    const char* name)
+    const char* name,
+    bool just_listed)
     : name_(name), entry_(entry), manifest_(entry.manifest), batch_size_(batch_size),
       sample_rate_(entry.target_sr), clip_mode_(entry.clip_mode),
       clip_samples_(AudioSetClipSamples(entry)),
@@ -53,7 +54,7 @@ PreparedAudioReader::PreparedAudioReader(
                                     kAudioMasksNeedFeaturesMessage);
     // Labels, rows and the split are the manifest's: with other files in the
     // folder they would name other recordings.
-    if (const std::string change = AudioManifestChange(entry); !change.empty())
+    if (const std::string change = just_listed ? std::string() : AudioManifestChange(entry); !change.empty())
         throw std::runtime_error("the recordings in '" + PathText(entry.folder_path) + "' are not those that were loaded: " +
                                  change + ". Open the Data Input and select Apply to load them again");
 
@@ -72,9 +73,16 @@ void PreparedAudioReader::SetAugmentationRecordings(std::shared_ptr<Augmentation
     rooms_ = std::move(rooms);
 }
 
+double PreparedAudioReader::StepSeconds() const {
+    return (set_kind_ == PreparedAudioKind::Features ? AudioFeatureHop(preprocessing_, sample_rate_) : 1.0) / sample_rate_;
+}
+
 void PreparedAudioReader::PrepareData(const std::function<bool()>& stopped) {
-    for (const auto& recordings : {noise_, rooms_})
-        if (recordings) recordings->PrepareData(stopped);
+    for (const auto& recordings : {noise_, rooms_}) {
+        if (!recordings) continue;
+        recordings->SetWorkers(workers_);
+        recordings->PrepareData(stopped);
+    }
     if (set_) return;
     PreparedAudioSpec spec;
     spec.kind = set_kind_;
@@ -86,7 +94,7 @@ void PreparedAudioReader::PrepareData(const std::function<bool()>& stopped) {
                        : preprocessing_.feature_type == AudioFeatureType::Pitch ? "pitch"
                                                                                 : "audio";
     size_t reported = 0;
-    PreparedAudioResult prepared = PrepareAudioSet(entry_, spec, 0, [&](size_t done, size_t total) {
+    PreparedAudioResult prepared = PrepareAudioSet(entry_, spec, workers_, [&](size_t done, size_t total) {
         if (done * 10 / total != reported * 10 / total || done == total) {
             reported = done;
             spdlog::info("Preparing {}: {} of {} recordings", what, done, total);
@@ -111,6 +119,10 @@ void PreparedAudioReader::PrepareData(const std::function<bool()>& stopped) {
         if (const std::string whole = VoiceActivityKeptWholeText(*activity); !whole.empty())
             spdlog::warn("{}: Voice Activity: {}", name_, whole);
     }
+    // PrepareAudioSet evened it out, or read a set made with these settings: they are in its key.
+    if (const auto& level = preprocessing_.level; level && preprocessing_.feature_type != AudioFeatureType::Pitch)
+        spdlog::info("{}: Even Out the Level: every recording to {:g} dB, no sample above {:g} dB", name_, level->spec.target_db,
+                     level->spec.peak_db);
     if (prepared.from_cache)
         spdlog::info("Reading the {} prepared recordings from {}", prepared.set->Count(), PathText(prepared.set->Path()));
     set_ = std::move(prepared.set);
@@ -121,26 +133,37 @@ void PreparedAudioReader::PrepareData(const std::function<bool()>& stopped) {
 
 std::function<std::string(const PreparedAudioSet&)> ShortestTrimmedClipCheck(const TrainingConfiguration& config,
                                                                              const DataRegistry::AudioDatasetEntry& entry) {
-    if (!config.audio_preprocessing.voice_activity || entry.clip_mode != AudioClipMode::Whole) return {};
     const std::filesystem::path& from = entry.csv_path.empty() ? entry.folder_path : entry.csv_path;
-    return [run = std::make_shared<const TrainingConfiguration>(config),
-            name = "'" + PathText(from.filename()) + "' without its silence"](const PreparedAudioSet& set) {
+    return ShortestTrimmedClipCheck(config, entry.clip_mode, "'" + PathText(from.filename()) + "' without its silence");
+}
+
+std::function<std::string(const PreparedAudioSet&)> ShortestTrimmedClipCheck(const TrainingConfiguration& config, AudioClipMode mode,
+                                                                             const std::string& clips, const std::string& pin) {
+    const SoundSteps* const of_pin = config.loader_pins.SoundsOf(pin);
+    if (!(of_pin ? of_pin->features : config.audio_preprocessing).voice_activity || mode != AudioClipMode::Whole) return {};
+    return [run = std::make_shared<const TrainingConfiguration>(config), name = clips, pin](const PreparedAudioSet& set) {
         const auto& activity = set.Activity();
         if (!activity) return std::string();
-        const auto refusal = RefuseShortestClip(*run, {activity->sample_rate, activity->shortest, activity->longest}, name);
+        const auto refusal = RefuseShortestClip(*run, {activity->sample_rate, activity->shortest, activity->longest}, name, pin);
         return refusal ? refusal->message : std::string();
     };
 }
 
-af::array PreparedAudioReader::ClipFeatures(const size_t* indices, size_t actual_size, const AudioClipDraw& draw,
+af::array PreparedAudioReader::ClipFeatures(const size_t* rows, size_t n, const AudioClipDraw& draw,
+                                            std::vector<int32_t>& own_frames) {
+    return ClipFeatures(std::vector<uint32_t>(rows, rows + n), draw, own_frames);
+}
+
+af::array PreparedAudioReader::ClipFeatures(std::span<const uint32_t> rows, const AudioClipDraw& draw,
                                             std::vector<int32_t>& own_frames, AudioClipWaves* wanted) {
     if (!set_) PrepareData();
     if (!resident_tried_) KeepSetOnDevice();
+    const size_t actual_size = rows.size();
     std::vector<size_t> positions(actual_size);
     for (size_t i = 0; i < actual_size; ++i) {
-        const int64_t position = set_->RowOf(indices[i]);
+        const int64_t position = set_->RowOf(rows[i]);
         if (position < 0)
-            throw std::runtime_error("clip " + std::to_string(indices[i]) + " is not in the prepared audio set");
+            throw std::runtime_error("clip " + std::to_string(rows[i]) + " is not in the prepared audio set");
         positions[i] = static_cast<size_t>(position);
     }
 
@@ -163,16 +186,18 @@ af::array PreparedAudioReader::ClipFeatures(const size_t* indices, size_t actual
     }
 
     // A window of each recording kept whole: Random draws it for a training
-    // pass's Train clips from the epoch's seed and the row alone (Validation
-    // and Test take the centre), Head and Centre cut it, Whole takes it all.
-    // A batch is the length cap long, or in Whole mode its longest clip's (at
-    // least the feature node's fewest).
+    // pass's Train clips from the epoch's seed and the clip's key alone
+    // (Validation and Test take the centre), Head and Centre cut it, Whole
+    // takes it all. A batch is the length cap long, or in Whole mode its
+    // longest clip's (at least the feature node's fewest).
+    std::vector<int64_t> keys(draw.keys.begin(), draw.keys.end());
+    if (keys.empty()) keys.assign(rows.begin(), rows.end());
     std::vector<int64_t> first(actual_size);
     std::vector<int32_t> own(actual_size);
     int64_t samples = clip_mode_ == AudioClipMode::Whole ? minimum_samples_ : clip_samples_;
     for (size_t i = 0; i < actual_size; ++i) {
         const AudioClipWindow window = AudioClipWindowOf(clip_mode_, set_->Length(positions[i]), clip_samples_,
-                                                         draw.random_window, draw.round, static_cast<int64_t>(indices[i]));
+                                                         draw.random_window, draw.round, keys[i]);
         first[i] = window.first;
         own[i] = static_cast<int32_t>(window.samples);
         if (clip_mode_ == AudioClipMode::Whole) samples = std::max(samples, window.samples);
@@ -187,9 +212,8 @@ af::array PreparedAudioReader::ClipFeatures(const size_t* indices, size_t actual
     }
     if (draw.augment && preprocessing_.has_augmentation && preprocessing_.augmentation.OnWaveforms()) {
         // On the device, inside each clip's own samples.
-        waves = AugmentAudioWaveforms(waves, own, std::vector<int64_t>(indices, indices + actual_size), draw.round,
-                                      preprocessing_.augmentation, sample_rate_, {noise_, rooms_}, name_,
-                                      wanted ? &wanted->clean : nullptr);
+        waves = AugmentAudioWaveforms(waves, own, keys, draw.round, preprocessing_.augmentation, sample_rate_,
+                                      {noise_, rooms_}, name_, wanted ? &wanted->clean : nullptr);
         RecordAugmentationDevice();
     }
     if (wanted) {
@@ -538,57 +562,54 @@ void PreparedAudioReader::RecordAugmentationDevice() {
     TrainingTraceCollector::Instance().RecordRuntimeEvent("AudioAugmentation.Device", line);
 }
 
-AudioEpochOrder::AudioEpochOrder(const AudioManifest& manifest, const SampleSplitSettings& split, int batch_size,
-                                 bool shuffle, uint32_t shuffle_seed)
-    : batch_size_(batch_size), shuffle_(shuffle), augmentation_seed_(shuffle_seed ^ 0x9E3779B9u),  // as image augmentation
-      rng_(shuffle_seed)
+AudioEpochOrder::AudioEpochOrder(const DataRegistry::AudioDatasetEntry& entry, const SampleSplitSettings& split,
+                                 int batch_size, bool shuffle, uint32_t shuffle_seed, const char* name)
+    : manifest_(entry.manifest),
+      one_length_(entry.clip_mode != AudioClipMode::Whole && entry.max_duration > 0.0f),
+      rows_(name, batch_size, shuffle, shuffle_seed),
+      augmentation_seed_(shuffle_seed ^ 0x9E3779B9u)  // as image augmentation
 {
     // Train / validation / test by the shared rule (by class when
     // stratified; with a group column, each group whole and not by class);
     // the split has its own seed, apart from the batch order.
-    auto parts = SplitSamples(manifest.UsableRows(), manifest.Labels(), split, manifest.Groups());
-    train_indices_ = std::move(parts.train);
-    val_indices_ = std::move(parts.val);
-    test_indices_ = std::move(parts.test);
+    rows_.SetParts(SplitSamples(manifest_->UsableRows(), manifest_->Labels(), split, manifest_->Groups()));
+}
+
+std::vector<float> SecondsOfRows(const AudioManifest& manifest, const PreparedAudioSet* set, double step_seconds) {
+    std::vector<float> seconds;
+    seconds.reserve(manifest.rows.size());
+    for (const auto& row : manifest.rows) seconds.push_back(static_cast<float>(row.Seconds()));
+    if (set && set->Activity())
+        for (size_t i = 0; i < set->Count(); ++i)
+            seconds[static_cast<size_t>(set->RowId(i))] = static_cast<float>(set->Length(i) * step_seconds);
+    return seconds;
+}
+
+void AudioEpochOrder::SetLoader(const RowOrderSettings& settings) {
+    classes_.clear();
+    seconds_.clear();
+    if (settings.ReadsClasses()) classes_ = manifest_->Labels();
+    RowOrderSettings read = settings;
+    if (one_length_) {
+        // As many rows as ever, whatever length was asked for.
+        read.loader.batch_by = LoaderSettings::CountBy::Rows;
+    } else if (settings.ReadsLengths()) {
+        seconds_ = SecondsOfRows(*manifest_, nullptr, 0.0);
+    }
+    rows_.SetLoader(read, {classes_, seconds_, {}});
+}
+
+void AudioEpochOrder::ReadPreparedLengths(const PreparedAudioSet& set, double step_seconds) {
+    if (seconds_.empty() || !set.Activity()) return;
+    seconds_ = SecondsOfRows(*manifest_, &set, step_seconds);
+    rows_.SetLoader(rows_.Loader(), {classes_, seconds_, {}});
 }
 
 void AudioEpochOrder::Reset() {
-    // The current phase's part; only train batches are shuffled, so
-    // validation and test metrics are reproducible across epochs.
-    epoch_order_ = Part(current_phase_);
-    if (current_phase_ == BatcherPhase::Train && pending_epoch_seed_) {
-        rng_.seed(static_cast<std::mt19937::result_type>(*pending_epoch_seed_));
-        // The clips' augmentation draws from the epoch's seed too, so a
-        // resumed run replays them (a running round count could not)
-        augmentation_round_ = static_cast<uint32_t>(*pending_epoch_seed_ ^ (*pending_epoch_seed_ >> 32));
-        pending_epoch_seed_.reset();
-    } else if (current_phase_ == BatcherPhase::Train) {
-        ++augmentation_round_;
-    }
-    if (current_phase_ == BatcherPhase::Train && shuffle_) cyxwiz::portable::Shuffle(epoch_order_.begin(), epoch_order_.end(), rng_);
-    current_idx_ = 0;
-}
-
-void AudioEpochOrder::SetPhase(BatcherPhase phase) {
-    current_phase_ = phase;
-    // Caller is expected to call Reset() afterwards so the new epoch
-    // order picks up. The training executor's Evaluate does exactly that.
-}
-
-bool AudioEpochOrder::IsEpochComplete() const {
-    if (current_idx_ >= epoch_order_.size()) return true;
-    return drop_last_ && batch_size_ > 0 &&
-           current_phase_ == BatcherPhase::Train &&
-           epoch_order_.size() - current_idx_ < static_cast<size_t>(batch_size_);
-}
-
-size_t AudioEpochOrder::GetNumBatches() const {
-    return CountBatches(epoch_order_.size(), static_cast<size_t>(std::max(0, batch_size_)),
-                        drop_last_ && current_phase_ == BatcherPhase::Train);
-}
-
-const std::vector<size_t>& AudioEpochOrder::Part(BatcherPhase phase) const {
-    return phase == BatcherPhase::Val ? val_indices_ : phase == BatcherPhase::Test ? test_indices_ : train_indices_;
+    // The clips' augmentation draws from the epoch's seed too, so a resumed
+    // run replays them (a running round count could not).
+    if (const auto seed = rows_.Reset()) augmentation_round_ = static_cast<uint32_t>(*seed ^ (*seed >> 32));
+    else if (rows_.Phase() == BatcherPhase::Train) ++augmentation_round_;
 }
 
 }  // namespace cyxwiz

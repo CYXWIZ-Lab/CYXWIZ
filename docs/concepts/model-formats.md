@@ -85,6 +85,17 @@ graph onto the canvas, not its weights: train the graph, or load one of its
 checkpoints for testing. How to export and open a package is in
 [Exporting a model](../user-guide/deployment/export-a-model.md).
 
+A model of recordings needs no data set to be rebuilt: how many values a
+frame has follows from the feature node's settings, and recurrent, Conv1D,
+attention and pooling layers take any number of frames. A layer that reads a
+whole recording at once, such as a **Flatten** before a Dense, is sized by
+the number of frames. A package exported by the Engine keeps that number and
+opens. One without it opens only while a data set of that name is loaded, and
+is refused otherwise, naming the layer; so is a checkpoint. The same holds
+for a speaker model whose **Cosine Dense** counts its classes from the data.
+An **Attentive Pool** or a **Global Avg Pool** in place of the Flatten, and a
+typed number of classes, make the model open anywhere.
+
 For an older package folder without a graph, the model importer can rebuild
 a Dense stack with ReLU between layers. It pairs each weight and bias by
 layer number, including when two layers have the same shape. Keep the
@@ -182,6 +193,14 @@ definition, loss and optimizer, not the trained weights. PyTorch writes the
 training loop as comments, PyCyxWiz writes a `train` method, and TensorFlow
 and Keras compile the model and leave `fit` commented out.
 
+The example code scales the data as the graph's **Normalize** node does, before
+the model and the loss read it. It has the mean and std that are set on the
+node, or those of the trained model in use, when that model measured them for
+the same node. Otherwise the line says that you have to put them there: a run
+measures them on the training rows, and the code has not seen those rows. For
+audio, the steps at the top of the file name the Normalize instead. Code
+that reads the graph's CSV file itself measures them as a run does.
+
 For a fixed input shape, PyCyxWiz can generate **Tensor Index Select**
 followed by an optional **Squeeze**. Call `model.forward(x, training=True)`
 then `model.backward(gradient)` once with a gradient matching the output.
@@ -243,6 +262,10 @@ PyTorch alone writes **Squeeze-Excitation**, **Attentive Pool**, **Cosine Dense*
 and the **Angular Margin Loss**, each as a class in the file; the number of people
 or classes a Cosine Dense counts from the data is written as it is when you
 export, so load the data first.
+
+PyTorch alone writes **Paired Embeddings** and the **Matching Pairs Loss**, a class
+each, in the form set on the layer: see
+[Export the graph's code](../user-guide/training/speech-data.md#export-the-graphs-code).
 
 PyTorch alone writes **Conv1D**, **Max Pool 1D** and **Avg Pool 1D**, in a
 chain or a branched graph, and an **LSTM**, **GRU** or **RNN** on a **Time

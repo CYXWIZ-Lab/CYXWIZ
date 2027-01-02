@@ -1,14 +1,15 @@
 #pragma once
 
-// Explore > Images (TOFIX178 1.3e): an image dataset's thumbnails by page,
-// filtered by class and sorted, with the picked image's details, as a grid,
-// a list or one image in the viewer. Pure data in and out;
-// gui/data_studio/image_gallery_view draws it.
+// Explore > Samples for images (TOFIX178 1.3e): what an image has to show in
+// the grid, the list and the viewer, from the index table's rows. Also what a
+// Plot node's images are picked with. Pure data in and out.
+
+#include "sample_gallery_presentation.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace cyxwiz::image_gallery {
@@ -28,57 +29,39 @@ struct Row {
     std::string duplicate_of{};   // the kept image's file name
 };
 
-// The first four are the grid's Sort buttons; the list's column headers
-// also sort by name, class and size on disk. Random (a Plot node's images,
-// TOFIX137) is a shuffle by `seed`: the same order for the same seed and
-// filter, on every platform.
-enum class Sort { DatasetOrder, Smallest, Largest, Blurriest, Name, Class, LargestFile, Random };
+class Pictures : public samples::Source {
+public:
+    Pictures() : Pictures({}, {}) {}
+    // `class_names`: by class index (display names). `parts`: each image's
+    // part of the graph's split, when it has one.
+    Pictures(std::vector<Row> rows, const std::vector<std::string>& class_names,
+             std::optional<samples::Category> parts = {});
 
-struct Input {
-    std::vector<Row> rows;
-    std::vector<std::string> class_names;  // by class index (display names)
-    std::string filter = "all";            // "all", "class:<index>", "unreadable", "fails", "reason:<reason>"
-    Sort sort = Sort::DatasetOrder;
-    uint32_t seed = 0;                     // Sort::Random
-    size_t page = 0;
-    size_t per_page = 60;
-    long long selected = -1;               // a row index, -1 none
-    size_t strip_radius = 5;               // the viewer's filmstrip: images each side of the selected
+    const char* One() const override { return "image"; }
+    const char* Many() const override { return "images"; }
+    size_t Count() const override { return rows_.size(); }
+    std::string_view File(size_t row) const override { return rows_[row].file; }
+    std::string Path(size_t row) const override { return rows_[row].path; }
+    const std::vector<samples::Category>& Categories() const override { return categories_; }
+    const std::vector<samples::Check>& Checks() const override { return checks_; }
+    uint32_t Flags(size_t row) const override { return flags_[row]; }
+    const std::vector<samples::Column>& Columns() const override;
+    std::string Cell(size_t row, size_t column) const override;
+    double Rank(size_t row, size_t column) const override;
+    const std::vector<samples::Order>& Orders() const override { return orders_; }
+    std::string Size(size_t row) const override;  // "1023 x 768" (a times sign), "unreadable"
+    samples::Facts Detail(size_t row) const override;
+
+    const std::vector<Row>& Rows() const { return rows_; }
+    bool Measured() const { return measured_; }  // quality is measured: its checks and orders apply
+
+private:
+    std::vector<Row> rows_;
+    std::vector<uint32_t> flags_;
+    std::vector<samples::Category> categories_;  // the class, then the part
+    std::vector<samples::Check> checks_;
+    std::vector<samples::Order> orders_;
+    bool measured_ = false;
 };
-
-struct Chip {
-    std::string key, label;
-    size_t count = 0;
-    std::string count_text;  // "25,000"
-    bool on = false;
-};
-
-struct View {
-    std::vector<Chip> chips;
-    std::vector<size_t> shown;             // row indices on this page, in order
-    std::vector<std::string> tags;         // per shown image: its class name
-    std::vector<std::string> flags;        // per shown image: its first reason ("blurry +1"), "" passes
-    std::vector<std::string> sizes;        // per shown image: "1023 x 768" (a times sign), "unreadable"
-    std::vector<std::string> channels;     // per shown image: "colour", "grey", ...
-    std::vector<std::string> on_disk;      // per shown image: "93.3 KB"
-    std::vector<std::string> verdicts;     // per shown image: "passes", its verdict, "not measured"
-    bool quality = false;                  // quality is measured: its chips and the Blurriest sort apply
-    size_t matching = 0;                   // rows the filter keeps
-    size_t page = 0, pages = 0;
-    bool has_previous = false, has_next = false;
-    std::string showing;                   // "1 to 60 of 25,000"
-    long long selected = -1;               // kept only when it matches the filter
-    std::string detail_title;              // the selected file's name
-    std::vector<std::pair<std::string, std::string>> detail;
-    // The viewer: where the selected image is among the matching ones
-    // ("1 of 25,000"), its neighbours, and the filmstrip around it.
-    std::string position;
-    long long previous = -1, next = -1;
-    std::vector<size_t> strip;             // row indices, the selected among them
-    // Each matching image in order, for moving the pick by keys; row indices.
-    std::vector<size_t> order;
-};
-
-View Build(const Input& in);
 
 }  // namespace cyxwiz::image_gallery

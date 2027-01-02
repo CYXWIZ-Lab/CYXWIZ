@@ -280,7 +280,7 @@ weight gradients by feature in a repeatable order. The NVIDIA Dense
 provider also combines partial gradient sums at higher precision.
 Older recordings can differ when the order or precision of additions changes.
 
-Older recordings without reader evidence, paired speech, preference pairs
+Older recordings without reader evidence, sounds beside their texts, preference pairs
 and separate augmentation recordings remain available for inspection.
 A read-only message leaves the saved observations intact.
 

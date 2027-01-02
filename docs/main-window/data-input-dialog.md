@@ -1,13 +1,13 @@
 ---
 title: Data Input dialog
-description: "The Data Input node's dialog, tab by tab: the source and how its rows are used, the data strip, Preview, Profile, Memory and Audit."
+description: "The Data Input node's dialog, tab by tab: the source and how its rows are used, the columns with their types and uses, the data strip, Preview, Profile, Memory and Audit."
 type: reference
 area: graph-editor
 audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-12-30
+last_reviewed: 2027-01-02
 related:
   - node-dialogs.md
   - data-input-formats.md
@@ -20,8 +20,8 @@ redirect_from: []
 **Data Input** is the one way data enters a graph. It reads a file or a
 folder: a table (CSV, TSV, JSON Lines, Parquet, Feather, Arrow / IPC, a ZIP
 of text documents, a dataset in an HDF5 file), text, one long text file cut
-into documents, a token-tagging table, a time series, recordings with their
-text (paired speech), a folder of images or a folder of audio. Databases come in
+into documents, a token-tagging table, a time series, a folder of images or a
+folder of audio. A table can name recordings or pictures in its cells. Databases come in
 through Data Studio's [SQL Workbench](../user-guide/data-studio/sql-workbench.md),
 not through Data Input. Open the dialog by double-clicking the node; the
 buttons every dialog shares are in [Node dialogs](node-dialogs.md).
@@ -33,10 +33,10 @@ text, images and audio) is in [Data Input formats](data-input-formats.md).
 
 | Tab | What it holds |
 | --- | --- |
-| **Source** | The file or folder and how its rows are used (next section) |
-| **Preview** | The first rows; for an image folder, its first 24 images with their class once it is loaded (Data Studio's **Explore > Images** shows them all) |
-| **Profile** | The loaded data's profile; for an image folder, the image profile (counts, classes, sizes, prepared sets; see [Profile](../user-guide/data-studio/profile.md)) |
-| **Rows and columns** | Which columns load, the rows to skip and the row limit. Not shown for an image or audio folder, which has no rows to read. |
+| **Source** | The file or folder, how its rows are used, the rows to skip and the row limit (next section) |
+| **Columns** | Every column: a few of its values, its type of data, what it is used for and whether it is read (see [Columns](#columns-the-type-and-use-of-each-column)) |
+| **Preview** | The first rows; for an image folder, its first 24 images with their class once it is loaded (Data Studio's **Explore > Samples** shows them all) |
+| **Profile** | The loaded data's profile; for an image folder, the image profile (counts, classes, sizes, prepared sets), and for recordings theirs (lengths, levels, what was found; see [Profile](../user-guide/data-studio/profile.md)) |
 | **Memory** | How the data is held, and unloading it |
 | **Audit** | A check of the loaded dataset |
 
@@ -74,7 +74,9 @@ and **Browse folder...**. Under it, **Detected** says what it is:
   (unnamed), statement, status*), with **Format options** (format,
   delimiter, header row, decimal separator, quote character, missing
   values; a ZIP's member list). Change the format only when the extension
-  is wrong.
+  is wrong. When the first line of a CSV or TSV file does not fit the
+  delimiter, the header or the quotes, a line says so and **Use these
+  settings** sets those that do.
 - a text file: a `.txt`, a file of plain UTF-8 text whose name has no known
   extension (such as `enwik8`), or a ZIP holding one file (*Text file, in a
   ZIP, 34.8 MB, enwik8*). Its **Format options** are the file in the ZIP
@@ -88,11 +90,10 @@ and **Browse folder...**. Under it, **Detected** says what it is:
 
 | Use | For | Columns |
 | --- | --- | --- |
-| **Table** | A table file | A label column; every other column is an input feature |
+| **Table** | A table file | Chosen on the **Columns** tab: the label; every other column is an input unless you say otherwise |
 | **Text** | A table file or a folder of text files | A text column and a label column |
 | **Token tagging** | A table file | Token, tag, POS and sentence columns |
-| **Time series** | A table file | A label column and a **Time column** |
-| **Paired speech** | A table file of recordings and their text | Audio, text, speaker, group and durations columns |
+| **Time series** | A table file | A **Time column**; the rest on the **Columns** tab |
 | Images | A folder of images | **Labels from**: class folders, or a flat folder and a labels CSV |
 | Audio | A folder of audio | Labels, sample rate, length |
 
@@ -104,10 +105,15 @@ reads *as sales (time series by date)*. A table kept on disk cannot be put
 in order, and the load says so.
 
 Training, validation and test roles come from the graph's Data Split, not
-from this node. The label column is the one you pick: **(none)** means the
-table has no label, and nothing takes a column by its name for you. How
-training reads it, and when it refuses it, is in [How training reads the
-label](../user-guide/training/labels-and-targets.md).
+from this node.
+
+For a CSV or TSV file, **Skip first rows** leaves out rows above the header
+(or above the first row, when the file has no header), and **Limit rows**
+loads at most that many: only those are split and trained on. Any other
+file, and a file used as **Text**, is read whole, so both are dimmed. To
+keep only some rows by value, filter them in Data Studio's Prepare job or
+with a [Row Filter](row-filter-dialog.md) or SQL Query node. The line
+**Columns** names the label and opens the **Columns** tab.
 
 ### Kaggle and Hugging Face
 
@@ -177,34 +183,6 @@ When the file has columns with the usual names (`tokens`, `pos_tags`,
 in the file is marked in red. The vocabularies for words, POS and tags are
 built from the data when training reads it.
 
-### Paired speech
-
-With **Paired speech**, each row of the table file is a recording and the
-text spoken in it. The Source tab shows, in order: **Reading the file**
-(**Delimiter**: **From the file**, **Comma**, **Tab**, **Semicolon**,
-**Pipe**; **First row is the header**; quotes), **Columns** (**Audio**,
-**Text**, **Speaker**, **Group**, each a picker of the file's own
-columns), **Durations** (**Align in the Engine** or **From a column**, which
-shows **Counted in**: **This Mel's frames**, **Other frames**, **Seconds** or
-**Milliseconds**),
-**Text into tokens** (**Characters**, **Lower case**, **Vocabulary**),
-**Mel targets** with **Sample rate**, and after Apply **Checked**,
-**Speakers**, **Output pins** and, with a Data Split after the input,
-**Parts**. **First rows** ends it, and with durations from a column a second
-table shows them as the model reads them. **Output pins** lists the four pins the
-set gives on the Data Loader after the input, with their types: *text · Int64
-[batch, tokens] + lengths*, *speaker · Int64 [batch]*, *audio · Float32
-[batch, frames, bins] + lengths, from the Mel node after it*, *durations · Int32 [batch, tokens]*
-nothing in Align mode (greyed: a Monotonic Alignment node in the graph finds
-the durations while training) or from the column; before Apply it follows
-**Mel targets**. Its last line names
-that Data Loader, or says that none is linked yet. A file shaped as
-LJSpeech's `metadata.csv` gets a line naming it and **Use these
-settings**. While Apply reads the rows, **Stop** ends it. Every field's
-hover gives its meaning. A graph on the node's pins compiles, trains and
-runs Run Test. See [Load recordings with their
-text](../user-guide/training/speech-data.md).
-
 ### Class names of an image folder
 
 Once an image folder is loaded, its Source tab has **Class names**: a row
@@ -230,6 +208,9 @@ every tab:
   in 1.79 s as sentiment_mental_health (text)*, or a red *Not loaded* with
   the reason and what to do;
 - the counts (*52,681 samples, 7 classes, 30.0 MB on disk*);
+- for a table whose cells were read (see
+  [What Apply finds](#what-apply-finds-in-the-cells)), how many rows can be used
+  (*358 of 360 rows usable*);
 - how the data is held: *30.4 MB in memory*, *kept on disk (Parquet
   ...)*, or *decoded once at the Resize size into cache/images when
   training starts*.
@@ -244,15 +225,115 @@ folder or one of its class folders. For recordings, a file written again in
 place counts too. For images and text folders it does not: change a setting,
 or use **Unload from memory** first.
 
-## Rows and columns
+## Columns: the type and use of each column
 
-- **Include all columns**, or pick the columns to load.
-- **Skip first N source rows:**.
-- **Limit dataset rows**: Apply loads at most that many rows; only those
-  are split and trained on.
+The **Columns** tab has a row for each column of the data. It works before
+**Apply**, from the start of the file, and again from the whole table once
+it is loaded. Nothing you change here reaches the graph before **Apply**;
+one Undo on the canvas takes an Apply back. When that Apply had read the
+data in another way, such as without a column, the node is *Not loaded*
+after the Undo, and Apply or Train reads it again.
 
-To keep only some rows by value, filter them in Data Studio's Prepare job
-or with a [Row Filter](row-filter-dialog.md) or SQL Query node.
+| Part of a row | What it says |
+| --- | --- |
+| **Use** | Whether the column is given to the graph. Clear the box to keep it out of the inputs. |
+| **Column** | Its name, and its use when it is not an input: *Label*, *Event*, *Group*, *Weight*, *ID* |
+| **Type** | Its type of data. Select it to change the type or the use. |
+| **In the file** | A few of its values: the smallest and largest number, the commonest categories, a text and how long the texts are |
+| **Pin on the Data Loader** | The pin that gives it; *not used* for a column no pin gives, and *to the next step* when a step stands between this node and the Data Loader |
+
+Hover over a name for the reason of its type, how many different values it
+has and how many are missing. With more than 20 columns, a search field
+finds a column by its name or type.
+
+### Types of data
+
+| Type | A column is taken for it when |
+| --- | --- |
+| **Numbers** | Every cell is a number. The number columns share one pin. |
+| **Category** | It has few different values |
+| **Text** | It holds other writing |
+| **Number list** | A cell holds several numbers (`5 6 1`) |
+| **Picture** | The cells name picture files, with a whole path or one from the table's own folder. See [Pictures beside other columns](data-split-and-loader-dialogs.md#pictures-beside-other-columns) |
+| **Sound** | The cells name sound files |
+
+A plugin can add a type. Select a column's type to choose another one: a
+type that cannot read the values is dimmed, and its hover says why. A type
+you chose is saved with the node (`column_types`); one you left alone
+follows the data, also after the file changed. When the plugin of a chosen
+type is not loaded, the row says so: load the plugin again, or choose
+another type.
+
+In a CSV or TSV file, a column you give the type Text, Picture or Sound is
+read as it is written. `007` keeps its zeros, so a column of digits can be a
+text or name sound files such as `0001.wav`, and a text that is the word `nan`
+or `NA` stays a text. Only an empty cell is missing there, and the words under
+**Missing values** on the **Source** tab. **Apply** reads the file again when
+such a choice changes how it is read.
+
+### What a column is used for
+
+Under the types, **Used as** has the uses:
+
+| Use | What it does |
+| --- | --- |
+| **Input** | The model reads it |
+| **Label** | What the model learns to give. One column; no column is the label until you choose one. A column whose name looks like one is offered with **Use it**. How training reads it, and when it refuses it, is in [How training reads the label](../user-guide/training/labels-and-targets.md). |
+| **Event** | Read with the label by a loss that takes both, such as [Cox Loss](../reference/nodes/training/cox-loss.md): the label is then a time, and the event says whether it was reached (1) or not (0) |
+| **Group** | Kept out of the inputs. The rows of one group, as those of one person, [stay in one part of the split](data-split-and-loader-dialogs.md#keep-rows-together), unless the Data Split names another column under **Keep together** |
+| **Weight**, **ID** | Kept out of the inputs, with a mark of what the column is |
+| **Not used** | Kept out of the inputs |
+
+These are the same settings as the roles in Data Studio's
+[Profile](../user-guide/data-studio/profile.md): a role set there shows
+here, and the other way round. A Data Split that names its own label column
+goes first, and the page says so.
+
+A column can have no name: pandas writes the index of a table so. It can be
+an input, be turned off or take a role; to use it as the label or the event,
+give it a name in the file first. A column whose cells no type can read
+stays off, and says why.
+
+**Read it from the file**, off, leaves the column in the file: it takes no
+memory, and no step of the graph can read it. Its row stays, so that you can
+turn it on again; **Read every column** does it for all.
+
+For the uses that name their columns on the Source tab (**Text**, **Token
+tagging**, a folder of files), the page shows the columns and their types, and
+they are chosen on Source.
+
+### The settings of a type
+
+Under **Used as**, the card of the selected column has the settings of its
+type. Only what you change is saved with the node (`column_reading`).
+
+| Type | Setting | What it does |
+| --- | --- | --- |
+| **Sound** | **Sample rate** | Every recording is read at this rate, as one channel. Empty, it is the rate that most of the files have |
+| **Text** | **Read as** | Each character is one token. **Lower case**, on until you turn it off, reads *A* and *a* as one |
+| **Number list** | **Counted in** | What the numbers count in a sound: **Only numbers** (nothing, until you choose), **This Mel's frames**, **Other frames** with their hop and sample rate, **Seconds** or **Milliseconds** |
+| **Number list** | **In the sound**, **For the text** | The columns the numbers are about, when more than one Sound or Text column is in use |
+
+The other types have none. A Sound column also says what the graph makes of
+it, under **Becomes**: the settings of the feature node after its pin with
+**Show on canvas**, or **Add a Mel Spectrogram** when there is none.
+
+Choosing another type for a column drops the settings that type does not have.
+
+### What Apply finds in the cells
+
+When a **Sound** column, or a **Number list** that counts in one, is in use,
+Apply reads every row after the load and opens the files the cells name. The
+window can be used meanwhile; **Stop** ends the reading and keeps the table.
+Other tables are not read for it.
+
+Each column's card then says what was found in it. Hover over a line for the
+first row that fails and why. When other settings fit the cells, a button
+under the line takes them; **Apply** then reads the rows again. A line above
+the columns says when the rows are not read yet, or when a setting differs
+from those they were read with.
+
+Under the columns, **Rows** gives the rows each part of the Data Split gets.
 
 ## Memory and Audit
 

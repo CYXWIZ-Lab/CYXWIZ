@@ -16,10 +16,12 @@
 // threshold; a confidence floor for several classes), Calibration
 // (reliability before and after a temperature, Platt or isotonic fit),
 // Predictions, Plots
-// (regression), By column value, Comparison. Export CSV / JSON, Keep as node,
+// (regression), Errors of rows that have one each (row_errors_view.h), By
+// column value, Comparison. Export CSV / JSON, Keep as node,
 // Clear (asks first), Run test again.
 
 #include "explore_tab.h"
+#include "row_errors_view.h"
 #include "test_errors_by_value.h"
 #include "test_table_selection.h"
 #include "../../core/cross_validation_presentation.h"
@@ -56,7 +58,9 @@ public:
     // A finished test (any thread). A failed run shows its message and keeps
     // the last successful results; it never becomes the run compared against.
     // A matching manager snapshot keeps the row buffers alive without copying them.
-    void SetResults(const TestingMetrics& results, std::shared_ptr<const TestingMetrics> snapshot = {});
+    // `rows` reads the test's rows again, for Errors.
+    void SetResults(const TestingMetrics& results, std::shared_ptr<const TestingMetrics> snapshot = {},
+                    std::shared_ptr<TestedRows> rows = nullptr);
     bool HasResults() const;
     // The latest successful test's main score: accuracy, MAE (regression)
     // or the C-index (time to event), with its kind.
@@ -76,6 +80,8 @@ public:
     }
 
     void Render();
+    // The view left the screen.
+    void Leave() { row_errors_.Leave(); }
     bool IsRunning() const {
         return kept_list_.Running() || kept_job_.Running() || table_job_.Running() || by_value_.IsRunning() ||
                regression_order_.Running();
@@ -132,6 +138,7 @@ private:
     // The kept decision's line and Forget, under Threshold and Calibration.
     void RenderKeptDecision(const TestingMetrics& m);
     void ReleaseThumbnails();
+    void RenderRowErrors(const TestingMetrics& m);
     void ResetRegressionOrder();
     bool PrepareRegressionOrder(size_t samples);
     void RenderRegressionRows(const TestingMetrics& m);
@@ -146,6 +153,7 @@ private:
 
     mutable std::mutex mutex_;  // results_ / comparison_ / failure_ (SetResults may come from another thread)
     std::shared_ptr<const TestingMetrics> results_;
+    std::shared_ptr<TestedRows> results_rows_;
     test_report::Comparison comparison_;
     std::string failure_;      // the latest run failed: why
     bool dirty_ = true;
@@ -170,6 +178,9 @@ private:
     bool row_errors_loaded_ = false;  // built on first visit to By column value
     ErrorsByValueView by_value_;
     bool select_comparison_ = false;
+    RowErrorsView row_errors_;  // Errors, of rows that have one each
+    int row_shown_ = -1;        // the row Errors showed in Predictions
+    bool go_to_row_ = false;    // opens Predictions there
 
     char filter_[256] = {0};
     test_report::ClassSort sort_by_ = test_report::ClassSort::Name;

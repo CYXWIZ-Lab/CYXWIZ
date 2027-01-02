@@ -16,6 +16,8 @@
 
 namespace cyxwiz {
 
+struct GraphPreprocessingConfig;
+
 enum class CodeFramework {
     PyTorch,
     TensorFlow,
@@ -23,8 +25,8 @@ enum class CodeFramework {
     PyCyxWiz
 };
 
-// A part of a source with named parts that the model reads (a paired speech
-// Data Loader's pin bound as an input, TOFIX251 251.13, 251.13b): the forward takes it
+// A part of a source with named parts that the model reads (a pin of the Data
+// Loader bound as an input, TOFIX251 251.13, 251.13b): the forward takes it
 // as an argument named after the pin. Its padded rows' lengths reach the
 // layers in `packed_layer_nodes`: counted from its ids when it has a pad id
 // (the text: `text != 0`), else given beside it, `<name>_lengths=None`
@@ -36,11 +38,16 @@ enum class CodeFramework {
 // batch too ("pitch", "voiced"): the forward takes what the Engine measured.
 struct ExportNamedInput {
     std::string name;
-    int pin_id = -1;  // the Data Loader's output pin, or a Pitch node's
+    std::string type{};  // of data (data_types.h); empty: a part no pin of a Data Loader gives
+    int pin_id = -1;     // the Data Loader's output pin, or a Pitch node's
     std::optional<int64_t> pad_id;
     std::vector<int> packed_layer_nodes{};
     std::vector<int> slot_reader_nodes{};
 };
+
+// The names of a Data Loader's pins as a script can write them, in their order:
+// letters, digits and '_', no word of the language or of the script, each once.
+std::vector<std::string> ExportPartNames(const std::vector<std::string>& pins);
 
 // Lengths a layer makes (TOFIX251 251.16, design tofix251_s16 section 28): a
 // Length Regulator's frames, each row's sum of its durations. The forward
@@ -95,6 +102,9 @@ struct CodeExportOptions {
     // none), from a compile the caller already ran. Unset: the export
     // compiles the graph once to find it.
     std::optional<int> output_activation_left_out_node_id;
+    // What the trained model in use reads its data by, null without one: where
+    // it measured this graph's Normalize, the code has the mean and std it keeps.
+    const GraphPreprocessingConfig* trained_preprocessing = nullptr;
 };
 
 // A PyTorch module of the exported GeneratedModel and the node it comes

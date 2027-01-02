@@ -151,8 +151,13 @@ void MetricAccumulator::AddRegression(const Tensor& predictions, const Tensor& t
         }
         return values.Reshape({rows, width}).GetArrayRowMajor2D().as(ComputeType());
     };
+    // Pictures against pictures: value by value as they lie, whichever axis is
+    // the rows'.
+    const bool as_they_lie = !scaled && predictions.Shape().size() > 2 && predictions.Shape() == targets.Shape() &&
+                             predictions.NumElements() == elements;
     try {
-        af::array error = as_rows(predictions, "predictions") - as_rows(targets, "targets");
+        af::array error = as_they_lie ? predictions.GetSemanticArray().as(ComputeType()) - targets.GetSemanticArray().as(ComputeType())
+                                      : as_rows(predictions, "predictions") - as_rows(targets, "targets");
         // In the target's original units when a scaler was resolved for it
         if (scaled) {
             const af::array scale_row = af::moddims(HostValuesToDevice(transform.scales), 1, static_cast<dim_t>(width));

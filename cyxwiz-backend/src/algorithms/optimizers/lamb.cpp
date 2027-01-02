@@ -127,7 +127,7 @@ void LAMBOptimizer::Step(std::map<std::string, Tensor>& parameters,
             v_gpu = b2 * v_gpu + (1.0f - b2) * grad_gpu * grad_gpu;
             EvalArrays(m_gpu, v_gpu);
             auto update = (m_gpu / bias_correction1) / (af::sqrt(v_gpu / bias_correction2) + eps);
-            if (wd > 0) update = update + wd * param_gpu;
+            if (wd > 0 && !no_decay_parameters_.count(name)) update = update + wd * param_gpu;
             update.eval();
 
             const auto weight = optimizer_detail::DeviceL2(param_gpu);

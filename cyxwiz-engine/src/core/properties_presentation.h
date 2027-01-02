@@ -8,6 +8,7 @@
 // facts (truth report, dataset facts, compile result) and hands them in.
 
 #include "compiled_node_presentation.h"
+#include "data_loader_presentation.h"
 #include "layer_inside_presentation.h"
 #include "node_metadata.h"
 #include "sequence_fusion_presentation.h"
@@ -94,6 +95,10 @@ struct Setting {
     bool differs_from_default = false;
     std::string validation_error;   // empty when valid
     const Truth* truth = nullptr;   // the matching truth, if any
+    std::string meaningless;        // why it does nothing for the data at hand; its row is dimmed
+    bool locked = false;            // and cannot be changed
+    std::string part;               // the heading it stands under in a long group; empty: none
+    std::vector<std::string> columns;  // the ones to choose from, when not every column will do
 };
 
 // A line of text among a group's rows: what its settings come to, or why the
@@ -138,15 +143,22 @@ struct RawRow {
 // else its first non-empty line cut to a width, with a note ("89 lines").
 RawRow MakeRawRow(std::string key, const std::string& value);
 
+// A Data Loader's pins, above its groups.
+struct LoaderPins {
+    loader_view::NodePins node;
+    loader_view::PinsView view;
+};
+
 struct View {
     Header header;
     SettingsRoute route = SettingsRoute::Metadata;
     std::vector<SettingGroup> groups;        // Metadata route
     std::vector<Truth> truths;               // every truth of the node
     std::vector<const Truth*> loose_truths;  // truths no metadata row matched (listed read-only)
-    std::string settings_note;               // under the rows; "" when none
+    std::string settings_note;               // "" when none; above the rows, or under a dialog-only node's facts
     bool settings_note_warns = false;        // the note says what Compile refuses (the warning colour)
     std::optional<DataFact> data;
+    std::optional<LoaderPins> loader_pins;
 
     LayerInside inside;                      // inside.applies when the node has steps inside
 
@@ -171,15 +183,11 @@ struct Inputs {
     bool custom_editor = false;     // metadata says Custom
     bool dialog_only = false;       // metadata says Dialog
     const CompiledNodeInputs* compiled = nullptr;  // nullptr: no compile facts
+    // Of a Data Loader (data_loader_facts.h); null: nothing is known of its data.
+    const loader_view::Facts* loader_data = nullptr;
 };
 
 View Build(const Inputs& inputs);
-
-// The settings note of a Data Loader that gives the parts of the paired
-// speech Data Input upstream (TOFIX251 251.13b: the batch leaves by its pins).
-inline constexpr const char* kPairedSpeechLoaderNote =
-    "A paired speech set leaves this Data Loader by its text, speaker, audio and durations pins; the batch size, "
-    "epochs, shuffle and drop-last are set here.";
 
 // Nothing selected: the graph in one line.
 struct EmptyView {

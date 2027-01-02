@@ -1,5 +1,6 @@
 #include "graph_executable_model.h"
 #include "dataset_batcher.h"
+#include "spatial_batch_layout.h"
 #include "training_profile_fence.h"
 
 #include <cyxwiz/debug_hooks.h>
@@ -24,6 +25,14 @@ namespace {
 bool FeedsLossTargets(const CompiledGraphPlan& plan, const CompiledGraphEdge& edge) {
     return std::any_of(plan.heads.begin(), plan.heads.end(), [&edge](const CompiledLossHead& head) {
         return edge.to_node_id == head.loss_node_id && edge.to_pin_id == head.label_target_pin_id;
+    });
+}
+
+// A part the model reads that a loss reads too: the text of a paired set says
+// which rows are the same item (Matching Pairs Loss).
+bool FeedsLossTargets(const CompiledGraphPlan& plan, const CompiledFieldPin& pin) {
+    return std::any_of(plan.edges.begin(), plan.edges.end(), [&](const CompiledGraphEdge& edge) {
+        return edge.from_node_id == plan.NodeOf(pin) && edge.from_pin_id == pin.pin_id && FeedsLossTargets(plan, edge);
     });
 }
 
@@ -156,8 +165,13 @@ int ParseIntParam(const std::map<std::string, std::string>& params,
     }
 }
 
-int GraphOpConcatDim(const CompiledGraphNode& node) {
-    return ParseIntParam(node.parameters, "dim", 1);
+// The axis of a tensor of `rank` that `dim` of the batch [N, ...] is: pictures
+// run as [H, W, C, N], so their dim 1 is the first axis and dim 0 the last.
+int GraphOpAxis(const CompiledGraphNode& node, size_t rank) {
+    const int dim = ParseIntParam(node.parameters, "dim", 1);
+    const int axis = dim < 0 ? dim + static_cast<int>(rank) : dim;
+    if (!node.on_pictures) return axis;
+    return axis > 0 ? axis - 1 : axis == 0 ? static_cast<int>(rank) - 1 : axis;
 }
 
 std::string GraphOpParam(const CompiledGraphNode& node,
@@ -258,7 +272,7 @@ Tensor RunConcatForward(const CompiledGraphNode& node,
     for (const Tensor* input : inputs) {
         values.push_back(input->Clone());
     }
-    return Tensor::Cat(values, GraphOpConcatDim(node));
+    return Tensor::Cat(values, GraphOpAxis(node, inputs.front()->Shape().size()));
 }
 
 std::vector<Tensor> RunMergeBackward(gui::NodeType type,
@@ -353,12 +367,10 @@ std::vector<Tensor> RunConcatBackward(const CompiledGraphNode& node,
                                       const Tensor& grad_output) {
     std::vector<int> sizes;
     sizes.reserve(inputs.size());
-    const int dim = GraphOpConcatDim(node);
+    const int axis = GraphOpAxis(node, grad_output.Shape().size());
     for (const Tensor* input : inputs) {
         const auto& shape = input->Shape();
-        const int rank = static_cast<int>(shape.size());
-        const int axis = dim < 0 ? dim + rank : dim;
-        if (axis < 0 || axis >= rank) {
+        if (axis < 0 || axis >= static_cast<int>(shape.size())) {
             throw std::runtime_error("GraphExecutableModel Concatenate dim is out of range");
         }
         const size_t size = shape[static_cast<size_t>(axis)];
@@ -367,21 +379,17 @@ std::vector<Tensor> RunConcatBackward(const CompiledGraphNode& node,
         }
         sizes.push_back(static_cast<int>(size));
     }
-    return grad_output.Split(sizes, dim);
+    return grad_output.Split(sizes, axis);
 }
 
 // Split (TOFIX140 A2): Output 1 takes the first split_size entries along dim
-// and Output 2 the rest, torch.split(x, [s, n - s], dim). Tensors here are
-// [N, ...] rows, so dim 0 (the batch) cannot be split.
-int SplitAxis(const CompiledGraphNode& node, const Tensor& input) {
-    const int dim = ParseIntParam(node.parameters, "dim", 1);
-    return dim < 0 ? dim + static_cast<int>(input.Shape().size()) : dim;
-}
-
+// and Output 2 the rest, torch.split(x, [s, n - s], dim). dim 0 is the batch,
+// which cannot be split.
 std::vector<int> SplitSizes(const CompiledGraphNode& node, const Tensor& input) {
     const auto& shape = input.Shape();
-    const int axis = SplitAxis(node, input);
-    if (axis <= 0 || axis >= static_cast<int>(shape.size())) {
+    const int axis = GraphOpAxis(node, shape.size());
+    const int batch = node.on_pictures ? static_cast<int>(shape.size()) - 1 : 0;
+    if (axis < 0 || axis == batch || axis >= static_cast<int>(shape.size())) {
         throw std::runtime_error(
             "GraphExecutableModel Split dim must be a sample dimension, not the batch");
     }
@@ -576,6 +584,7 @@ void GraphExecutableModel::RunOnlyPart(CompiledGraphPlan part) {
     plan_ = std::move(part);
     tensor_cache_.clear();
     data_steps_.reset();
+    pictures_.clear();
     IndexNodeEdges();
 }
 
@@ -739,6 +748,7 @@ Tensor GraphExecutableModel::ForwardFields(const Batch& batch) {
     }
     lengths_given_ = false;
     tensor_cache_.clear();
+    pictures_.clear();
     // Each part bound as an input on the pin it leaves by, one copy
     // per forward, shared by the data steps after it (the feature node hands
     // the audio on). The Dataset pin and an unwired or target part carry
@@ -750,6 +760,10 @@ Tensor GraphExecutableModel::ForwardFields(const Batch& batch) {
             throw std::runtime_error("the batch has no '" + pin.name + "' part, which the model reads on the " +
                                      pin.name + " pin (the batch has " + BatchShapesText(batch) + ")");
         }
+        // A copy of a part still on the host goes to the device on its own. One
+        // the loss reads too goes there first, so the model's copy and the
+        // loss's share it: one upload a batch.
+        if (FeedsLossTargets(plan_, pin)) (void)field->values.GetSemanticArray();
         ShareTensor(plan_.NodeOf(pin), pin.pin_id, std::make_shared<const Tensor>(field->values.Clone()));
     }
     return RunPlan();
@@ -790,11 +804,7 @@ Tensor GraphExecutableModel::RunPlan() {
                         inputs.emplace_back();
                         continue;
                     }
-                    const Tensor* input_tensor = FindCachedTensor(edge.from_node_id, edge.from_pin_id);
-                    if (!input_tensor) {
-                        throw std::runtime_error("GraphExecutableModel missing cached input tensor");
-                    }
-                    inputs.push_back(*input_tensor);
+                    inputs.push_back(InputOver(edge));
                 }
                 const auto layer_start = std::chrono::steady_clock::now();
                 output = module->ForwardInputs(inputs);
@@ -818,17 +828,10 @@ Tensor GraphExecutableModel::RunPlan() {
         } else if (IsGraphOpNode(node.node_id)) {
             std::vector<const Tensor*> inputs;
             inputs.reserve(incoming.size());
-            for (const auto& edge : incoming) {
-                const Tensor* input_tensor =
-                    FindCachedTensor(edge.from_node_id, edge.from_pin_id);
-                if (!input_tensor) {
-                    throw std::runtime_error("GraphExecutableModel missing merge input tensor");
-                }
-                inputs.push_back(input_tensor);
-            }
+            for (const auto& edge : incoming) inputs.push_back(&InputOver(edge));
             if (node.type == gui::NodeType::Split) {
                 const auto pieces = inputs.front()->Split(
-                    SplitSizes(node, *inputs.front()), SplitAxis(node, *inputs.front()));
+                    SplitSizes(node, *inputs.front()), GraphOpAxis(node, inputs.front()->Shape().size()));
                 if (capture_observer_)
                     (*capture_observer_)(node, std::nullopt, incoming, -1, pieces.data(), pieces.size());
                 for (size_t i = 0; i < pieces.size(); ++i) {
@@ -893,6 +896,7 @@ Tensor GraphExecutableModel::RunPlan() {
         if (!prediction) {
             throw std::runtime_error("GraphExecutableModel missing prediction tensor");
         }
+        if (prediction_edge->picture_as_rows) prediction = std::make_shared<const Tensor>(prediction->Permute({3, 0, 1, 2}));
         ShareTensor(head.loss_node_id, head.prediction_pin_id, std::move(prediction));
     }
     return Prediction(0);
@@ -941,8 +945,11 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
         if (!prediction_edge) {
             throw std::runtime_error("GraphExecutableModel missing prediction edge");
         }
+        const std::vector<size_t>& shape = head_gradients[i].Shape();
         AccumulatePinGrad(pin_grads, prediction_edge->from_node_id, prediction_edge->from_pin_id,
-                          head_gradients[i]);
+                          prediction_edge->picture_as_rows && shape.size() == 4
+                              ? SpatialBatchFromRows(head_gradients[i], {shape[1], shape[2], shape[3]})
+                              : head_gradients[i]);
         if (!like) like = &head_gradients[i];
     }
     if (!like) throw std::invalid_argument("GraphExecutableModel backward was given no gradient");
@@ -969,7 +976,8 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
             const auto& edge = incoming[slot];
             if (history_) history_->Graph(node.node_id, edge.to_pin_id, static_cast<int>(slot), true,
                                           edge.from_node_id, edge.from_pin_id, value, axis, note);
-            if (!value) return;
+            // Nothing before a part of the batch trains, so its rows' gradient is not made.
+            if (!value || !edge.rows_as_picture.empty()) return;
             if (edge.rows_as_steps.empty())
                 AccumulatePinGrad(pin_grads, edge.from_node_id, edge.from_pin_id, *value);
             else
@@ -984,12 +992,6 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
                 if (found != pin_grads.end()) {
                     pin_grad[i] = &found->second;
                 }
-            }
-            const Tensor* input_tensor = FindCachedTensor(incoming.front().from_node_id,
-                                                          incoming.front().from_pin_id);
-            if (!input_tensor) {
-                throw std::runtime_error(
-                    "GraphExecutableModel missing Split input tensor for backward");
             }
             std::vector<Tensor> pieces;
             pieces.reserve(pin_grad.size());
@@ -1006,7 +1008,7 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
                 }
                 pieces.push_back(Tensor::Zeros(forward->Shape(), forward->GetDataType()));
             }
-            const int axis = SplitAxis(node, *input_tensor);
+            const int axis = GraphOpAxis(node, pieces.front().Shape().size());
             if (history_) for (size_t i = 0; i < pieces.size(); ++i)
                 history_->Graph(node.node_id, node.output_pin_ids[i], static_cast<int>(i), false, -1, -1,
                                 &pieces[i], axis, pin_grad[i] ? "" : "Unused output, zero fill");
@@ -1022,8 +1024,7 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
             grad = grad + next->second;
         }
 
-        const int join_axis = history_ && node.type == gui::NodeType::Concatenate
-            ? (GraphOpConcatDim(node) < 0 ? static_cast<int>(grad.Shape().size()) : 0) + GraphOpConcatDim(node) : -1;
+        const int join_axis = history_ && node.type == gui::NodeType::Concatenate ? GraphOpAxis(node, grad.Shape().size()) : -1;
         if (history_) history_->Graph(node.node_id, first->first.second, 0, false, -1, -1, &grad, join_axis);
         size_t module_index = 0;
         BoundKeptDeviceMemory();
@@ -1067,15 +1068,7 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
         } else if (IsGraphOpNode(node.node_id)) {
             std::vector<const Tensor*> inputs;
             inputs.reserve(incoming.size());
-            for (const auto& edge : incoming) {
-                const Tensor* input_tensor =
-                    FindCachedTensor(edge.from_node_id, edge.from_pin_id);
-                if (!input_tensor) {
-                    throw std::runtime_error(
-                        "GraphExecutableModel missing merge input tensor for backward");
-                }
-                inputs.push_back(input_tensor);
-            }
+            for (const auto& edge : incoming) inputs.push_back(&InputOver(edge));
             std::vector<Tensor> input_grads;
             if (node.type == gui::NodeType::Concatenate) {
                 input_grads = RunConcatBackward(node, inputs, grad);
@@ -1176,6 +1169,11 @@ const Tensor* GraphExecutableModel::FindCachedTensor(int node_id, int pin_id) co
 const Tensor& GraphExecutableModel::InputOver(const CompiledGraphEdge& edge) {
     const Tensor* pin = FindCachedTensor(edge.from_node_id, edge.from_pin_id);
     if (!pin) throw std::runtime_error("GraphExecutableModel missing cached input tensor");
+    if (!edge.rows_as_picture.empty()) {
+        CachedTensor& picture = pictures_[{edge.from_node_id, edge.from_pin_id}];
+        if (!picture) picture = std::make_shared<const Tensor>(SpatialBatchFromRows(*pin, edge.rows_as_picture));
+        return *picture;
+    }
     if (edge.rows_as_steps.empty()) return *pin;
     if (!data_steps_) {
         data_steps_ = std::make_shared<const Tensor>(RowsAsSteps(*pin, edge.rows_as_steps));

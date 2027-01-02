@@ -1,9 +1,8 @@
 #pragma once
 
-#include "batch_cursor.h"
-
 #include "dataset_batcher.h"
 #include "sample_split.h"
+#include "split_row_order.h"
 #include "data_registry.h"
 #include "graph_compiler.h"
 #include "audio_augmentation.h"
@@ -11,11 +10,10 @@
 #include "audio_manifest.h"
 #include "audio_normalize.h"
 #include "prepared_audio_set.h"
-#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <random>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -42,6 +40,10 @@ af::array GatherFixedRows(const af::array& values, const std::vector<size_t>& po
 // the clips are cut to a length.
 std::function<std::string(const PreparedAudioSet&)> ShortestTrimmedClipCheck(const TrainingConfiguration& config,
                                                                              const DataRegistry::AudioDatasetEntry& entry);
+// The same of clips in this mode that no entry of the registry holds, named
+// `clips`; of a pin of sounds when `pin` names one.
+std::function<std::string(const PreparedAudioSet&)> ShortestTrimmedClipCheck(const TrainingConfiguration& config, AudioClipMode mode,
+                                                                             const std::string& clips, const std::string& pin = {});
 
 class AugmentationRecordings;
 struct AudioClipWaves;  // audio_clip_waves.h
@@ -52,6 +54,8 @@ struct AudioClipDraw {
     bool random_window = false;  // Random draws the window (a training pass's Train clips), else its centre
     bool augment = false;        // the Audio Augmentation's steps
     uint64_t round = 0;
+    // What each clip is drawn from beside the round; empty: its row number.
+    std::span<const int64_t> keys;
 };
 
 // The prepared audio set of an entry's manifest as the graph's feature node
@@ -68,10 +72,11 @@ public:
     // and a feature node's settings that give no features on clips of the
     // set's length.
     // `name`: the batcher it reads for, in the log and the copy budget's
-    // uploads (batch_uploads.h); a literal, kept as a pointer.
+    // uploads (batch_uploads.h); a literal, kept as a pointer. `just_listed`:
+    // the caller has just seen that the files are the same.
     PreparedAudioReader(const DataRegistry::AudioDatasetEntry& entry,
                         const AudioPreprocessingConfig& preprocess_config,
-                        int batch_size, const char* name);
+                        int batch_size, const char* name, bool just_listed = false);
     ~PreparedAudioReader();
 
     // The prepared audio set, made (each recording decoded once, progress in
@@ -79,6 +84,8 @@ public:
     // exception and leaves no file. The first batch, the per-bin fit and
     // GetSourceSamples make it when nothing did before.
     void PrepareData(const std::function<bool()>& stopped = {});
+    // The threads that decode the recordings when they are prepared; 0: every core.
+    void SetWorkers(int workers) { workers_ = workers; }
     // Asked of the set once it is prepared, before a batch is read from it:
     // why the run cannot read it (PrepareData throws that), or empty.
     void SetPreparedCheck(std::function<std::string(const PreparedAudioSet&)> check) { prepared_check_ = std::move(check); }
@@ -94,8 +101,10 @@ public:
     // from the prepared set, windowed and augmented (the steps on waveforms)
     // as `draw` says. `waves`: gets the sound itself too, of a set of waveforms
     // (AudioPreprocessingConfig::reads_waves).
-    af::array ClipFeatures(const size_t* indices, size_t n, const AudioClipDraw& draw,
+    af::array ClipFeatures(std::span<const uint32_t> rows, const AudioClipDraw& draw,
                            std::vector<int32_t>& own_frames, AudioClipWaves* waves = nullptr);
+    // Rows of a part, which are listed as size_t.
+    af::array ClipFeatures(const size_t* rows, size_t n, const AudioClipDraw& draw, std::vector<int32_t>& own_frames);
     // The Normalize node on them; the frames after each clip's own stay 0.
     af::array Scale(const af::array& features, const std::vector<int32_t>& own_frames);
     // Per bin: the statistics given (a checkpoint's, or the Train batcher's),
@@ -116,6 +125,8 @@ public:
     AudioClipMode ClipMode() const { return clip_mode_; }
     PreparedAudioKind SetKind() const { return set_kind_; }
     int SampleRate() const { return sample_rate_; }
+    // The seconds from one of a set's steps to the next: its frames, or its samples.
+    double StepSeconds() const;
     void RecordAugmentationDevice();
 
     // The recordings the Audio Augmentation's own pins read; prepared with the
@@ -165,6 +176,7 @@ private:
     struct Resident;                       // the set's values on the device
     std::unique_ptr<Resident> resident_;
     bool resident_tried_ = false;
+    int workers_ = 0;  // SetWorkers
 
     AudioNormalizer normalize_;  // the Normalize node
     bool augmentation_recorded_ = false;  // RecordAugmentationDevice said where it ran
@@ -185,6 +197,7 @@ public:
     // a room (RoomRecordingsRefusal).
     AugmentationRecordings(const DataRegistry::AudioDatasetEntry& entry, int sample_rate, const char* what,
                            const char* name);
+    void SetWorkers(int workers) { reader_.SetWorkers(workers); }
     void PrepareData(const std::function<bool()>& stopped = {}) { reader_.PrepareData(stopped); }
     const PreparedAudioSet* PreparedSet() const { return reader_.PreparedSet(); }
 
@@ -197,41 +210,34 @@ private:
     PreparedAudioReader reader_;
 };
 
-// The three parts of an audio set (SplitSamples, the rule every training
-// path uses) and the order a pass reads one in: Train shuffled from the
-// epoch's seed, Validation and Test in set order; a cursor through it and
-// drop-last on Train.
+// Each row's seconds: its file's own, counted when the entry was loaded, or what
+// a Voice Activity left of them in the prepared `set` (null: not prepared).
+std::vector<float> SecondsOfRows(const AudioManifest& manifest, const PreparedAudioSet* set, double step_seconds);
+
+// The order an audio set's rows are read in (SplitRowOrder, over the parts
+// SplitSamples makes) and the round its Train clips' windows and changes are
+// drawn from.
 class AudioEpochOrder {
 public:
-    AudioEpochOrder(const AudioManifest& manifest, const SampleSplitSettings& split, int batch_size, bool shuffle,
-                    uint32_t shuffle_seed);
+    // The recordings are the entry's manifest's. `name`: the batcher's, in the log.
+    AudioEpochOrder(const DataRegistry::AudioDatasetEntry& entry, const SampleSplitSettings& split, int batch_size,
+                    bool shuffle, uint32_t shuffle_seed, const char* name);
 
-    // The current phase's part, shuffled when it is Train; the cursor at 0.
+    // The run's Data Loader (SplitRowOrder::SetLoader). A row's class is its
+    // label, its length its seconds. Clips cut or padded to one length have
+    // none: Count by Length changes nothing.
+    void SetLoader(const RowOrderSettings& settings);
+    // Once the set is prepared: a recording's length without its silence, when
+    // a Voice Activity took that out.
+    void ReadPreparedLengths(const PreparedAudioSet& set, double step_seconds);
+
     void Reset();
-    // The next Train Reset orders the epoch from `seed` alone (the epoch's
-    // seed from the executor), so a resumed run replays its order (TOFIX228
-    // 1.6, ORA-28: the order followed how many Resets had run).
     void BeginEpoch(uint64_t seed) {
-        pending_epoch_seed_ = seed;
+        rows_.SetEpochSeed(seed);
         Reset();
     }
-    void SetPhase(BatcherPhase phase);
-    BatcherPhase Phase() const { return current_phase_; }
-    bool IsEpochComplete() const;
-    size_t GetNumBatches() const;
-    void SetDropLast(bool drop_last) { drop_last_ = drop_last; }
-    int BatchSize() const { return batch_size_; }
-    // The rows from the cursor on, how many are left, and moving past n.
-    const size_t* Cursor() const { return epoch_order_.data() + current_idx_; }
-    size_t Left() const { return epoch_order_.size() - current_idx_; }
-    void Advance(size_t n) { current_idx_ += n; }
-    // Past the next `batches` batches, up to the pass's end, without reading
-    // them: for a pass whose batches draw nothing.
-    void Skip(size_t batches) {
-        current_idx_ = AdvanceBatchCursor(current_idx_, epoch_order_.size(),
-                                          static_cast<size_t>(std::max(0, batch_size_)), batches);
-    }
-    const std::vector<size_t>& Part(BatcherPhase phase) const;
+    SplitRowOrder& Rows() { return rows_; }
+    const SplitRowOrder& Rows() const { return rows_; }
     // The epoch's draw round: the run's augmentation seed and the epoch
     // (Random windows and the Audio Augmentation's draws).
     uint64_t AugmentationRound() const {
@@ -239,24 +245,13 @@ public:
     }
 
 private:
-    int batch_size_;
-    bool shuffle_;
-    bool drop_last_ = false;
+    std::shared_ptr<const AudioManifest> manifest_;
+    bool one_length_ = false;   // every clip is cut or padded to one
+    std::vector<int> classes_;  // by row, when the loader reads them
+    std::vector<float> seconds_;
+    SplitRowOrder rows_;
     uint32_t augmentation_seed_ = 0;
-
-    // The three parts; SetPhase picks one, Reset() copies it into
-    // epoch_order_ for iteration.
-    std::vector<size_t> train_indices_;
-    std::vector<size_t> val_indices_;
-    std::vector<size_t> test_indices_;
-    BatcherPhase current_phase_ = BatcherPhase::Train;
-
-    std::vector<size_t> epoch_order_;
-    size_t current_idx_ = 0;
-
-    std::mt19937 rng_;
-    std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
-    uint32_t augmentation_round_ = 0;  // training epochs begun (augmentation and Random window draws)
+    uint32_t augmentation_round_ = 0;  // training epochs begun, or the epoch's seed
 };
 
 }  // namespace cyxwiz

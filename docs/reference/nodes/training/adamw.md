@@ -48,7 +48,7 @@ Adam optimizer with decoupled weight decay.
 | Schedule | Warmup Ratio | `warmup_ratio` | Number | `0.02` | `0.0-0.99` | The run | Fraction of all optimizer updates used for linear warmup (0.01-0.05 is typical). With one_cycle: the share of the updates the rate rises over (0.3 is usual). |
 | Schedule | Minimum LR Ratio | `min_lr_ratio` | Number | `0.1` | `0.0-1.0` | The run | Where the decay ends, as a fraction of learning_rate (0.1 is common). |
 | Schedule | Gradient Clip Norm | `grad_clip_norm` | Number | `0` | `0.0-1000000.0` | The run | Clip gradients by their global L2 norm before each update (1.0 is the usual LLM value); 0 = off. Language-model (sequence) training shows the norm in its training log. |
-| Schedule | Weight Decay Exclude | `weight_decay_exclude` | Choice | `none` | `none`, `norms_and_biases`, `norms_biases_embeddings` | The run | Parameters that skip weight decay. norms_and_biases (standard for transformers): every 1-D tensor - biases and normalization scales. norms_biases_embeddings: also token and learned-position embedding tables and a Cyx Transformer Decoder's step embedding. none: decay everything (previous behaviour). |
+| Schedule | Weight Decay Exclude | `weight_decay_exclude` | Choice | `none` | `none`, `norms_and_biases`, `norms_biases_embeddings` | The run | Parameters that skip weight decay. norms_and_biases (standard for transformers): every 1-D tensor - biases and normalization scales. norms_biases_embeddings: also token and learned-position embedding tables and a Cyx Transformer Decoder's step embedding. none: decay everything (previous behaviour). A Paired Embeddings' learned scale and bias never decay. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 
@@ -94,3 +94,5 @@ Committed graphs in the Engine repository that use this node:
 
 - `examples/cyxgraph/Sentiment analysis/sentiment_analysis_tfidf_mlp_classifier.cyxgraph`: text_sentiment_tfidf_mlp
 - `examples/cyxgraph/speech/real_voice.cyxgraph`: audio_text_to_speech_real_voice
+- `examples/cyxgraph/matching_pairs/matching_pairs_softmax.cyxgraph`: audio_matching_pairs_softmax
+- `examples/cyxgraph/matching_pairs/matching_pairs_sigmoid.cyxgraph`: audio_matching_pairs_sigmoid

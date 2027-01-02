@@ -4,9 +4,10 @@
 // board 13). Pure data, saved as versioned JSON in the Dashboard node; never
 // holds results (widgets query their data when shown).
 //
-// A widget is a KPI, a table, or a plot. A plot widget holds a PlotSpec: the
-// same settings as the Plot window, so every one of the plot types is a
-// widget and "a plot is a one-widget dashboard". Widgets name fields
+// A widget is a KPI, a table, a page of the rows as samples (a sound with Play,
+// a picture, a text), or a plot. A plot widget holds a PlotSpec: the same
+// settings as the Plot window, so every one of the plot types is a widget and
+// "a plot is a one-widget dashboard". Widgets name fields
 // (columns) by name; the runtime checks them against the dataset contract
 // (roles) and says when a field is gone or no longer fits.
 //
@@ -25,7 +26,7 @@
 
 namespace cyxwiz::dashboard {
 
-enum class WidgetType { Kpi, Table, Plot, Missing };
+enum class WidgetType { Kpi, Table, Plot, Missing, Samples };
 
 // KPI measures (the fixed set of addendum A.9; the last three are of a text
 // column, TOFIX134 P3 text).
@@ -51,6 +52,22 @@ std::string SavedTokensSql(const std::string& quoted_words_column);
 
 struct Placement {
     int x = 0, y = 0, w = 4, h = 3;      // grid cells (12 columns)
+};
+
+// What a Samples widget shows: `per_page` rows at a time, in the order of a
+// column. How the shown column's cells look (played, a picture, words) is its
+// type of data, found in the cells (dashboard_samples.h) and not saved.
+struct SamplesSpec {
+    static constexpr int kMostPerPage = 100;
+    std::string show;                 // the column shown; empty: each row's values
+    std::vector<std::string> titles;  // the columns that name a sample; empty: the file's name
+    std::string sort{};               // empty: the order of the data
+    bool descending = false;
+    int per_page = 5;
+    // Where the files are that `show` names without a folder of their own;
+    // empty: beside the file the data was read from.
+    std::string folder{};
+    int page = 0;                     // the one shown; not saved
 };
 
 struct WidgetSpec {
@@ -82,6 +99,8 @@ struct WidgetSpec {
     // Table widgets: columns (empty: all) and how many rows.
     std::vector<std::string> columns;
     int rows = 20;
+    // Samples widgets.
+    SamplesSpec samples;
     // The fields this widget names (for checks, rebinding and cross-filters).
     std::vector<std::string> Fields() const;
     // Renames a field everywhere in the widget; true when it named it.
@@ -127,10 +146,10 @@ struct DashboardSpec {
     static constexpr int kColumns = 12;
     std::string title;
     std::vector<WidgetSpec> widgets;
-    FilterState filters;
+    FilterState filters{};
     // Column -> type when every widget last bound (a renamed column is then
     // offered as the rebind for a field that is gone).
-    std::map<std::string, std::string> known_types;
+    std::map<std::string, std::string> known_types{};
     // The automatic layout was built (a dashboard made with a widget from
     // Data Studio still gets it on its first profile).
     bool automatic_done = false;
@@ -152,7 +171,7 @@ bool DashboardFromJson(const std::string& json, DashboardSpec& spec, std::string
 enum class FieldNeed { Any, Number, Category };  // what a field slot accepts
 
 struct WidgetKind {
-    std::string id;           // "kpi", "table", or "plot.<kind id>" ("plot.histogram")
+    std::string id;           // "kpi", "table", "missing", "samples", or "plot.<kind id>" ("plot.histogram")
     std::string label;        // "KPI", "Table", "Histogram"
     std::string group;        // "Summary" or the plot group ("Basic", "Model results", ...)
     WidgetType type = WidgetType::Plot;

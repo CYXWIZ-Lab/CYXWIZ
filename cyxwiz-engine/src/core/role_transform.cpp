@@ -3,6 +3,7 @@
 #include "batch_uploads.h"
 #include "class_label_range.h"
 #include "classification_decision.h"
+#include "column_role_exclusions.h"
 #include "dataset_partitions.h"
 #include "graph_compiler.h"
 #include "normalize_divisor.h"
@@ -43,6 +44,7 @@ bool NumberOf(const std::string& text, float& value) {
 }  // namespace
 
 TargetForm RunTargetForm(const TrainingConfiguration& config) {
+    if (config.target.origin == TargetOrigin::Input) return TargetForm::None;
     if (UsesValueTargets(config)) return TargetForm::Float;
     // The Pair / Triplet Dataset Builder groups rows by their class id.
     if (config.metric_sampling != MetricSampling::None) return TargetForm::ClassIndex;
@@ -80,7 +82,7 @@ RoleTransform BuildRoleTransform(const TrainingConfiguration& config, std::share
 
 std::string RoleTransformChange(const RoleTransform& trained, const RoleTransform& now) {
     if (trained.form != now.form)
-        return "the targets the loss reads changed (class indices, one-hot rows or values)";
+        return "the targets the loss reads changed (class indices, one-hot rows, values, or the rows the model reads)";
     if (trained.classes != now.classes)
         return "the One-Hot node's class count is now " + std::to_string(now.classes) + "; the model trained with " +
                std::to_string(trained.classes);
@@ -105,7 +107,7 @@ std::string RoleTransformChange(const RoleTransform& trained, const RoleTransfor
             return change;
     }
     if (trained.excluded_columns != now.excluded_columns)
-        return "the columns kept out of the features (the Data Input's roles) changed";
+        return "the columns kept out of the features (the Data Input's roles, the Data Loader's Weight column) changed";
     const bool trained_pad = trained.token_padding.has_value(), now_pad = now.token_padding.has_value();
     if (trained_pad != now_pad || (trained_pad && trained.token_padding->pad_id != now.token_padding->pad_id))
         return "the Text Tokenizer's pad id changed";
@@ -162,6 +164,7 @@ std::vector<std::string> RunClassNames(const LabelPolicy* labels, const std::vec
 
 Tensor ItemTargets(const RoleTransform& transform, const std::vector<int>& classes, const char* batcher) {
     const size_t n = classes.size();
+    if (transform.form == TargetForm::None) return {};
     const bool mapped = transform.labels && !transform.labels->item_classes.empty();
     if constexpr (std::is_same_v<int, int32_t>) {
         if (transform.form == TargetForm::ClassIndex && !mapped)
@@ -210,6 +213,9 @@ Tensor ItemTargets(const RoleTransform& transform, const std::vector<int>& class
 RoleTransform SuppliedRoleTransform(TrainingConfiguration& config, const RoleTransform& train,
                                     const DatasetSourceRef& role, const std::string& role_name) {
     RoleTransform transform = train;
+    // Its own label, when no loss reads one, is no input either.
+    if (config.target.origin == TargetOrigin::Input && !role.label_column.empty())
+        KeepOutColumn(role.label_column, transform.excluded_columns);
     auto& target = config.regression_target_transform;
     if (!target.enabled || !UsesContinuousTargetMetrics(config)) return transform;
     std::string error;

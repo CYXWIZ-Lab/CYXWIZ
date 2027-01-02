@@ -2,6 +2,8 @@
 
 #include "arrow_dataset.h"
 #include "data_budget.h"
+#include "data_parts.h"
+#include "data_types.h"
 #include "graph_compiler.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "graph_node_factory.h"
@@ -241,9 +243,8 @@ GraphTrainingJobResult PrepareGraphJob(const GraphTrainingJobRequest& request, P
             if (!is_input(supplied->dataset_name)) {
                 return Fail(TrainingFailureKind::DataError, "the supplied dataset '" + supplied->dataset_name + "' is not a loaded input");
             }
-            supplied->label_column =
-                FindGraphLabelColumn(graph.nodes, supplied->dataset_name, supplied->source_node_id);
         }
+        NameSuppliedRoleLabels(graph.nodes, roles);
         LaunchBlock block;
         if (!ValidateSuppliedRolePreflight(roles, config, block)) {
             return Fail(TrainingFailureKind::DataError, block.error_message.empty() ? block.title + ": " + block.detail : block.error_message);
@@ -498,6 +499,21 @@ bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& pl
     plan = {};
     GraphDocument graph;
     if (!ParseGraphDocument(graph_json, graph, error)) return false;
+    // Files that a table's rows name are not sent with the table.
+    for (const auto& node : graph.nodes) {
+        if (node.type != gui::NodeType::DataLoader) continue;
+        for (const DataPin& pin : ReadablePins(Parameter(node, kPinsParameter))) {
+            const auto type = TypesOfData::Instance().Find(pin.type);
+            const bool files = type && (type->preview == TypeOfData::Preview::Picture || type->preview == TypeOfData::Preview::Sound);
+            const auto wired = [&](const gui::NodePin& out) {
+                return out.name == pin.name && std::any_of(graph.links.begin(), graph.links.end(), [&](const auto& link) { return link.from_pin == out.id; });
+            };
+            if (!files || std::none_of(node.outputs.begin(), node.outputs.end(), wired)) continue;
+            error = "The pin '" + pin.name + "' of '" + node.name + "' reads files that the rows name (" + type->word + "), and a remote node gets the "
+                    "table without them. Train it on this computer.";
+            return false;
+        }
+    }
     if (FindPreparationNode(graph, error)) return false;
     if (NamesAnotherFile(graph, error)) return false;
     // Extension nodes run code the remote node does not have (TOFIX125,
@@ -527,12 +543,6 @@ bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& pl
             return false;
         }
         if (!seen.insert(name).second) continue;
-        // Its recordings are not one file a node can fetch, and no node trains on it yet.
-        if (Parameter(node, "file_category") == "paired_speech") {
-            error = "Data Input '" + node.name + "' reads paired speech (recordings with their text); remote nodes "
-                    "do not train on it yet. Train it on this computer.";
-            return false;
-        }
         if (test_inputs.count(node.id) > 0) {
             plan.kept_private.push_back(name);
             continue;

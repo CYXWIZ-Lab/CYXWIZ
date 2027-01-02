@@ -243,6 +243,9 @@ class RunningCenter(cyx.Module):
         self.set_gradient("scale", (grad_output * self.centered).sum().reshape([1]))
         return grad_output * self.s
 
+    def get_no_decay_names(self):
+        return ["scale"]
+
 
 center = RunningCenter(4)
 check(center.get_state_names() == ["running_mean"] and center.state_names() == ["running_mean"],
@@ -251,6 +254,8 @@ check(center.parameter_names() == ["scale"], "parameter_names lists only the tra
 check(sorted(center.get_parameters()) == ["running_mean", "scale"],
       "get_parameters keeps the state, so it is saved with the weights")
 check(sorted(center.get_gradients()) == ["scale"], "state has no gradient")
+check(center.get_no_decay_names() == ["scale"] and cyx.Module.get_no_decay_names(cyx.LinearModule(2, 2)) == [],
+      "get_no_decay_names names what weight decay leaves alone")
 for misuse, call in (("parameter", lambda: center.parameter("running_mean")),
                      ("set_gradient", lambda: center.set_gradient("running_mean", cyx.Tensor.full([1, 4], 0.0)))):
     try:

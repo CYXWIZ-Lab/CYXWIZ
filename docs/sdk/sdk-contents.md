@@ -60,7 +60,7 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/api_export.h` | This header includes the CMake-generated export header and provides the CYXWIZ_API macro for backward compatibility |  |
 | `cyxwiz/attention_dimensions.h` |  |  |
 | `cyxwiz/audio_crop.h` |  | `SourceRange`, `CropRequest`, `DecodedCrop`, `VorbisSeekIndex` |
-| `cyxwiz/audio_dsp.h` | Audio features on the ArrayFire device, batched over clips: the short-time Fourier transform, power or magnitude spectrograms, the mel filterbank, log and decibel scaling, MFCCs, delta features, Kaldi's filterbank features, PCEN, chroma, energy and spectral values per frame, band-limited... Needs ArrayFire headers. | `AudioFeatureSpec`, `KaldiFbankSpec`, `PcenSpec`, `ResampleWindow`, `MaskSpan`, `MadeRoom`, `RecordingPiece`, `VoiceActivitySpec`, `MelToAudioOptions`, `PitchSpec`, `WindowType`, `PadMode`, `MelScale`, `MelNorm`, `FeatureScale`, `KaldiWindow`, `SilenceTrim` |
+| `cyxwiz/audio_dsp.h` | Audio features on the ArrayFire device, batched over clips: the short-time Fourier transform, power or magnitude spectrograms, the mel filterbank, log and decibel scaling, MFCCs, delta features, Kaldi's filterbank features, PCEN, chroma, energy and spectral values per frame, band-limited... Needs ArrayFire headers. | `AudioFeatureSpec`, `KaldiFbankSpec`, `PcenSpec`, `ResampleWindow`, `MaskSpan`, `MadeRoom`, `RecordingPiece`, `VoiceActivitySpec`, `LevelSpec`, `MelToAudioOptions`, `PitchSpec`, `WindowType`, `PadMode`, `MelScale`, `MelNorm`, `FeatureScale`, `KaldiWindow`, `SilenceTrim` |
 | `cyxwiz/audio_layers.h` | Layers that work on sound inside a network, on the DSP core (cyxwiz/audio_dsp.h). | `ApplyMaskModule`, `MaskKind` |
 | `cyxwiz/audio_processing.h` |  | `AudioData`, `AudioFileFacts`, `AudioFileHeader`, `AudioWriteResult`, `SpectrogramConfig`, `MelConfig`, `MFCCConfig`, `AudioFeatures`, `AudioProcessing`, `WavFormat` |
 | `cyxwiz/audio_training_draws.h` |  | `WaveDraw` |
@@ -135,6 +135,7 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/layers/linear.h` |  | `LinearLayer`, `CosineDenseLayer` |
 | `cyxwiz/layers/linear_sparse_csr.h` |  | `LinearSparseCsrBatchView` |
 | `cyxwiz/layers/normalization.h` |  | `BatchNorm2DLayer`, `LayerNormLayer`, `AffineViews`, `RMSNormLayer`, `InstanceNorm2DLayer`, `GroupNormLayer`, `SequenceBatchNormLayer` |
+| `cyxwiz/layers/paired_embeddings.h` |  | `PairedEmbeddings` |
 | `cyxwiz/layers/pooling.h` |  | `MaxPool2DLayer`, `AvgPool2DLayer`, `MaxPool1DLayer`, `AvgPool1DLayer`, `GlobalAvgPool2DLayer`, `GlobalMaxPool2DLayer`, `AdaptiveAvgPool2DLayer`, `SequencePoolLayer`, `AttentivePoolLayer`, `SequencePoolStatistic` |
 | `cyxwiz/layers/recurrent.h` |  | `LSTMLayer`, `RNNLayer`, `GRULayer` |
 | `cyxwiz/layers/transformer.h` |  | `TransformerEncoderLayer`, `BlockViews`, `TransformerBlockOptions`, `TransformerDecoderLayer`, `TransformerNormType`, `TransformerPositionEncoding`, `TransformerBlockLayout`, `TransformerFeedForwardType`, `TransformerStepSignal` |
@@ -142,6 +143,7 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/losses/audio.h` | Losses that compare a sound with the sound it should be. Predictions and targets are float32 clips, [batch, samples] or [batch, samples, 1] each; the gradient has the predictions' shape. Each clip gives one loss from its own samples, so a clip's loss is the one it gives alone, whatever its batch... | `SISDRLoss`, `StftResolution`, `MultiResolutionStftOptions`, `MultiResolutionStftLoss` |
 | `cyxwiz/losses/classification.h` |  | `CrossEntropyLoss`, `NLLLoss`, `FocalLoss`, `AngularMarginLoss`, `SequenceTargetLogProb` |
 | `cyxwiz/losses/loss_base.h` |  | `Loss`, `LossType`, `Reduction` |
+| `cyxwiz/losses/matching_pairs.h` |  | `MatchingPairsLoss`, `MatchingPairsForm` |
 | `cyxwiz/losses/metric_learning.h` |  | `CosineEmbeddingLoss`, `TripletLossGradients`, `TripletLoss`, `ContrastiveLoss`, `DistanceType` |
 | `cyxwiz/losses/probability.h` |  | `BCELoss`, `BCEWithLogitsLoss`, `KLDivLoss`, `SoftDiceLoss`, `TverskyLoss`, `JaccardLoss` |
 | `cyxwiz/losses/regression.h` |  | `RegressionLoss`, `MSELoss`, `L1Loss`, `SmoothL1Loss`, `HuberLoss` |

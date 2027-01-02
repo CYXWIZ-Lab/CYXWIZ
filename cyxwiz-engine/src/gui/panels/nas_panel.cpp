@@ -7,6 +7,7 @@
 #include "../ui_fonts.h"
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
+#include "../../core/graph_topology_utils.h"
 #include "../../core/live_graph_compile.h"
 
 #include <imgui.h>
@@ -187,9 +188,14 @@ void NASPanel::ReadGraph() {
     }
     graph_nodes_ = node_editor_->GetNodes();
     graph_links_ = node_editor_->GetLinks();
+    read_generation_ = node_editor_->GraphGeneration();
     nodes_ = graph_nodes_;
     links_ = graph_links_;
     Rescore();
+}
+
+bool NASPanel::OtherGraphOpen() const {
+    return node_editor_ && node_editor_->GraphGeneration() != read_generation_;
 }
 
 void NASPanel::Rescore() {
@@ -210,10 +216,12 @@ void NASPanel::Mutate(MutationType type) {
     steps_.push_back({change, score_.success ? np::ScoreText(score_.overall_score) : "-"});
 }
 
-void NASPanel::ReplaceCanvas(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+void NASPanel::ReplaceCanvas(std::vector<gui::MLNode> nodes, const std::vector<gui::NodeLink>& links) {
     if (!node_editor_) return;
+    if (!OtherGraphOpen()) TakeDataInputs(node_editor_->GetNodes(), nodes);  // loaded since the graph was read
     node_editor_->ReplaceWithEditedGraph(nodes, links);
     rebase_frames_ = 3;  // the canvas as replaced is the graph read, once the compile sees it
+    read_generation_ = node_editor_->GraphGeneration();
     graph_nodes_ = nodes;
     graph_links_ = links;
     nodes_ = nodes;
@@ -288,7 +296,7 @@ void NASPanel::StartSearch() {
 }
 
 void NASPanel::StartTraining() {
-    if (IsTraining() || searching_ || !start_training_) return;
+    if (IsTraining() || searching_ || !start_training_ || !node_editor_ || OtherGraphOpen()) return;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!has_result_ || !result_.success) return;
@@ -300,6 +308,7 @@ void NASPanel::StartTraining() {
     versions_note_.clear();
     train_stage_ = TrainStage::Preparing;
     spdlog::info("Architecture search: preparing the data as Train does to train the best {}", to_train_.size());
+    TakeDataInputs(node_editor_->GetNodes(), graph_nodes_);  // a dataset loaded since is not loaded again
     start_training_(graph_nodes_, graph_links_);
 }
 
@@ -309,12 +318,11 @@ void NASPanel::BeginTraining(TrialSetup setup) {
     train_stage_ = TrainStage::Training;
     stop_training_ = false;
     training_finished_ = false;
-    train_thread_ = std::make_unique<std::thread>([this, setup = std::move(setup), versions = to_train_]() {
+    // The versions are compared by their validation loss.
+    const std::string no_loss = NoValidationLoss(setup.launched);
+    train_thread_ = std::make_unique<std::thread>([this, no_loss, setup = std::move(setup), versions = to_train_]() {
         for (size_t i = 0; i < versions.size() && !stop_training_; ++i) {
-            TrialSetup version = setup;
-            version.nodes = versions[i].nodes;
-            version.links = versions[i].links;
-            version.other_architecture = true;
+            const TrialSetup version = ArchitectureTrial(setup, versions[i].nodes, versions[i].links);
             TrialCallbacks callbacks;
             callbacks.should_cancel = [this] { return stop_training_.load(); };
             callbacks.on_epoch = [this, i](const TrialProgress& p) {
@@ -324,7 +332,9 @@ void NASPanel::BeginTraining(TrialSetup setup) {
                     trained_[i].epochs = p.epochs;
                 }
             };
-            TrialOutcome outcome = RunTrial(version, {}, callbacks);
+            TrialOutcome outcome;
+            if (no_loss.empty()) outcome = RunTrial(version, {}, callbacks);
+            else outcome.error = "no version can be compared by its loss: " + no_loss;
             if (outcome.ok)
                 spdlog::info("Architecture search: version {} trained, validation loss {:.4g}", i + 1,
                              outcome.score.val_loss);
@@ -548,7 +558,11 @@ void NASPanel::RenderVersions() {
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("for the DataLoader's epochs, the way Train does");
         ImGui::SameLine();
-        if (ui::SecondaryButton("Train them", node_editor_ != nullptr, "No graph is open", ui::ButtonSize::Regular))
+        if (ui::SecondaryButton("Train them", node_editor_ && !OtherGraphOpen(),
+                                node_editor_ ? "Another graph was opened since: these versions train on the data of the "
+                                               "graph they were made from. Read the graph again, then search."
+                                             : "No graph is open",
+                                ui::ButtonSize::Regular))
             StartTraining();
     } else {
         size_t index = 0;

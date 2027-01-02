@@ -32,6 +32,7 @@ class PlotWindow;
 
 namespace cyxwiz::dashboard {
 
+class SamplesCard;
 struct SparseSummary;
 
 class DashboardWindow {
@@ -65,6 +66,8 @@ public:
     void Select(const std::string& widget_id);
     // Shown and brought to the front on the next frame.
     void Focus();
+    // The windows are not drawn now (CyxWiz Studio is closed): what plays stops.
+    void Leave();
 
 private:
     void EnsureProfile();
@@ -81,6 +84,11 @@ private:
     void DrawStrip();
     void DrawGrid(float width);
     void DrawCard(WidgetSpec& w, float width, float height);
+    void DrawSamples(WidgetSpec& w, const WidgetResult& result, const ImVec2& size);
+    void DrawSamplesSettings(SamplesSpec& s);
+    // Before anything is drawn (a card's pictures are in the frame it is drawn
+    // in): the cards whose widget is gone go, one no longer drawn stops playing.
+    void TidySamples();
     // The values or range a widget selected: drawn in full colour, the rest dimmed.
     void HighlightOf(const WidgetSpec& w, std::vector<std::string>& picked, double& lo, double& hi) const;
     // A click on a bar, slice or bin of a widget's plot filters the other
@@ -125,6 +133,11 @@ private:
     std::string profile_error_;
     DatasetContract contract_;
     std::string target_;
+    ColumnLooks looks_;              // made with the profile
+    std::string index_of_;           // the loaded set whose index dataset_ is; empty: no such table
+    std::string source_;             // the file the data was read from, as the catalog has it
+    std::string beside_;             // its folder: where the files are that a cell names without one
+    std::map<std::string, std::unique_ptr<SamplesCard>> samples_;  // by widget id
     std::map<std::string, std::unique_ptr<plot::PlotView>> views_;
     std::map<std::string, uint64_t> view_versions_;
     struct LargeView {

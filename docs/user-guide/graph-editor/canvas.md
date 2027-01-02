@@ -112,7 +112,8 @@ its run state (Executing..., Completed, Error or Pending...).
 
 ## Move, delete and duplicate
 
-- Drag a node by its title to move it.
+- Hold the left or the right button on a node and drag to move it. A
+  double-click opens its settings when you let go without moving.
 - Press **Delete** to remove the selected nodes and their links, or
   right-click a node and choose **Delete**. **Delete** does not remove a
   link; see [Connect nodes](connect-nodes.md#remove-a-link).
@@ -133,7 +134,8 @@ its run state (Executing..., Completed, Error or Pending...).
 
 ## The node menu
 
-Right-click a node to open its menu. The first line, greyed, is the node's
+Right-click a node to open its menu when you let go; held and moved, the
+right button drags the node. The menu's first line, greyed, is the node's
 name: it tells you which node the menu acts on, and is not a command.
 
 | Item | What it does |

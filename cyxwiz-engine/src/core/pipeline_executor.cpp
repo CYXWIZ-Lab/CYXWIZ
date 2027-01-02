@@ -17,7 +17,7 @@
 #include <cyxwiz/utilities.h>
 #include "project_data_path.h"
 #include "sql_transform.h"
-#include "filter_condition.h"
+#include "filter_condition_sql.h"
 #include "archive_text_source.h"
 #include "plain_text_source.h"
 #include "html_document_text.h"
@@ -38,6 +38,7 @@
 #include "data_convert_service.h"
 #include "data_input_parameters.h"
 #include "data_input_formats.h"
+#include "data_parts.h"
 #ifdef CYXWIZ_HAS_HDF5
 #include "hdf5_source_load_task.h"
 #endif
@@ -779,200 +780,6 @@ bool BuildFillMissingConstantExpression(
     error = "FillMissing: constant fill is not supported for column '" +
             field->name() + "' of type " + field->type()->ToString();
     return false;
-}
-
-class FilterRowsConditionParser {
-public:
-    FilterRowsConditionParser(const std::shared_ptr<arrow::Table>& table,
-                              const std::vector<FilterConditionToken>& tokens)
-        : table_(table), tokens_(tokens) {}
-
-    bool Parse(std::string& expression, std::string& error) {
-        if (!table_ || !table_->schema()) {
-            error = "FilterRows: input table schema is unavailable";
-            return false;
-        }
-        if (!ParseExpression(expression, error)) {
-            return false;
-        }
-        if (Peek().kind != FilterConditionTokenKind::End) {
-            error = "FilterRows: unexpected token '" + Peek().value + "'";
-            return false;
-        }
-        return true;
-    }
-
-private:
-    bool ParseExpression(std::string& expression, std::string& error) {
-        if (!ParseTerm(expression, error)) {
-            return false;
-        }
-        while (Peek().kind == FilterConditionTokenKind::Or) {
-            Consume();
-            std::string rhs;
-            if (!ParseTerm(rhs, error)) {
-                return false;
-            }
-            expression = "(" + expression + " OR " + rhs + ")";
-        }
-        return true;
-    }
-
-    bool ParseTerm(std::string& expression, std::string& error) {
-        if (!ParseFactor(expression, error)) {
-            return false;
-        }
-        while (Peek().kind == FilterConditionTokenKind::And) {
-            Consume();
-            std::string rhs;
-            if (!ParseFactor(rhs, error)) {
-                return false;
-            }
-            expression = "(" + expression + " AND " + rhs + ")";
-        }
-        return true;
-    }
-
-    bool ParseFactor(std::string& expression, std::string& error) {
-        if (Peek().kind == FilterConditionTokenKind::LeftParen) {
-            Consume();
-            if (!ParseExpression(expression, error)) {
-                return false;
-            }
-            if (Peek().kind != FilterConditionTokenKind::RightParen) {
-                error = "FilterRows: expected ')'";
-                return false;
-            }
-            Consume();
-            expression = "(" + expression + ")";
-            return true;
-        }
-        return ParseComparison(expression, error);
-    }
-
-    bool ParseComparison(std::string& expression, std::string& error) {
-        if (Peek().kind != FilterConditionTokenKind::Identifier) {
-            error = "FilterRows: expected a column name";
-            return false;
-        }
-        const std::string column = Consume().value;
-        const int column_index = table_->schema()->GetFieldIndex(column);
-        if (column_index < 0) {
-            error = "FilterRows: column '" + column + "' not found";
-            return false;
-        }
-
-        if (Peek().kind == FilterConditionTokenKind::Is) {
-            // column IS [NOT] EMPTY: missing, and for text also ''.
-            Consume();
-            const bool negated = Peek().kind == FilterConditionTokenKind::Not;
-            if (negated) Consume();
-            if (Peek().kind != FilterConditionTokenKind::Empty) {
-                error = "FilterRows: expected EMPTY after IS for column '" + column + "'";
-                return false;
-            }
-            Consume();
-            const std::string name = QuoteSqlIdentifier(column);
-            const auto& type = table_->schema()->field(column_index)->type();
-            const bool text = IsStringArrowType(type);
-            // A number column's NaN is empty too, as training counts it.
-            const std::string value = NanAsNullSql(name, type);
-            if (negated) {
-                expression = text ? "(" + name + " IS NOT NULL AND " + name + " <> '')" : value + " IS NOT NULL";
-            } else {
-                expression = text ? "(" + name + " IS NULL OR " + name + " = '')" : value + " IS NULL";
-            }
-            return true;
-        }
-        if (Peek().kind != FilterConditionTokenKind::ComparisonOperator) {
-            error = "FilterRows: expected a comparison operator after column '" +
-                    column + "'";
-            return false;
-        }
-        const std::string op = Consume().value;
-
-        const auto field = table_->schema()->field(column_index);
-        if (field->type()->id() == arrow::Type::BOOL) {
-            if (op != "=" && op != "!=" && op != "<>") {
-                error = "FilterRows: boolean column '" + column +
-                        "' only supports equality comparisons (=, !=, <>)";
-                return false;
-            }
-            if (Peek().kind != FilterConditionTokenKind::BooleanLiteral) {
-                error = "FilterRows: boolean column '" + column +
-                        "' requires an unquoted true or false literal";
-                return false;
-            }
-            expression = QuoteSqlIdentifier(column) + " " + op + " " + Consume().value;
-            return true;
-        }
-
-        if (IsNumericArrowType(field->type())) {
-            if (Peek().kind != FilterConditionTokenKind::NumericLiteral) {
-                error = "FilterRows: column '" + column +
-                        "' requires a numeric literal";
-                return false;
-            }
-            const std::string literal = Consume().value;
-            // DuckDB orders NaN above finite values. Keep missing numbers
-            // out of comparisons, just as for null cells and IS EMPTY.
-            expression = NanAsNullSql(QuoteSqlIdentifier(column), field->type()) + " " + op + " " + literal;
-            return true;
-        }
-
-        if (IsStringArrowType(field->type())) {
-            if (op != "=" && op != "!=" && op != "<>") {
-                error = "FilterRows: string column '" + column +
-                        "' only supports equality comparisons";
-                return false;
-            }
-            if (Peek().kind != FilterConditionTokenKind::StringLiteral) {
-                error = "FilterRows: column '" + column +
-                        "' requires a quoted string literal";
-                return false;
-            }
-            const std::string literal = Consume().value;
-            expression = QuoteSqlIdentifier(column) + " " + op + " " +
-                         QuoteSqlStringLiteral(literal);
-            return true;
-        }
-
-        error = "FilterRows: column '" + column +
-                "' has unsupported type " + field->type()->ToString();
-        return false;
-    }
-
-    const FilterConditionToken& Peek() const {
-        return tokens_[index_];
-    }
-
-    const FilterConditionToken& Consume() {
-        return tokens_[index_++];
-    }
-
-    std::shared_ptr<arrow::Table> table_;
-    const std::vector<FilterConditionToken>& tokens_;
-    size_t index_ = 0;
-};
-
-bool BuildFilterRowsConditionExpression(
-    const std::shared_ptr<arrow::Table>& table,
-    const std::string& condition,
-    std::string& expression,
-    std::string& error,
-    std::vector<FilterConditionToken>* validated_tokens = nullptr) {
-    std::vector<FilterConditionToken> tokens;
-    if (!TokenizeFilterCondition(condition, tokens, error)) {
-        return false;
-    }
-    FilterRowsConditionParser parser(table, tokens);
-    if (!parser.Parse(expression, error)) {
-        return false;
-    }
-    if (validated_tokens) {
-        *validated_tokens = std::move(tokens);
-    }
-    return true;
 }
 
 enum class ArrowFilterRowsAttempt {
@@ -4513,7 +4320,7 @@ bool PipelineExecutor::ExecuteDataInput(const Node& node, ExecutionContext& ctx)
                     [this](float, const std::string&) {
                         return !cancel_requested_.load();
                     },
-                    &load_status, ingestion_cache_root_, quote_char);
+                    &load_status, ingestion_cache_root_, quote_char, ColumnsAsWritten(node.parameters));
                 if (backend ==
                     DataRegistry::TabularLoadBackend::InMemory) {
                     arrow_dataset =
@@ -4874,10 +4681,8 @@ bool PipelineExecutor::ExecuteFilterRows(const Node& node, ExecutionContext& ctx
         std::string filter_expression;
         std::string filter_error;
         std::vector<FilterConditionToken> validated_tokens;
-        if (!BuildFilterRowsConditionExpression(input_table, condition,
-                                                filter_expression,
-                                                filter_error,
-                                                &validated_tokens)) {
+        if (!FilterConditionSql(*input_table->schema(), condition, filter_expression, filter_error,
+                                &validated_tokens)) {
             ReportError(filter_error);
             return false;
         }
@@ -5998,8 +5803,10 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
         }
         // The way out at the Data Split: parts of whole classes need a class
         // in every row whatever Stratified says.
-        const char* const at_the_split = policy.whole_classes ? "set the Data Split's Parts are made of to Rows"
-                                                              : "turn the Data Split's Stratified off";
+        const char* const at_the_split = policy.whole_classes           ? "set the Data Split's Parts are made of to Rows"
+                                         : !policy.group_column.empty() ? "keep no column together: clear the Data Split's Keep together, and give no "
+                                                                          "column of the Data Input the use Group"
+                                                                        : "turn the Data Split's Stratified off";
         // A step after it that learns from the Train rows would learn from
         // every row, the Validation and Test rows too: the run stops with the
         // reason. With none, the rows go on unmarked (training splits the

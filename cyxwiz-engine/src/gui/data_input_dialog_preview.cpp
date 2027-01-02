@@ -31,10 +31,6 @@ void DataInputDialog::RenderPreviewPanel() {
         RenderImagePreview();
         return;
     }
-    if (paired_speech_) {
-        RenderPairedSpeechPreview();
-        return;
-    }
     // Shown, the tab reads its rows: the whole loaded dataset after Apply,
     // else a sample from the start of the file (board 7: it emptied to a
     // "Load Preview" button after Apply).
@@ -207,7 +203,7 @@ void DataInputDialog::RenderImagePreview() {
     image_preview_->RenderStrip(24);
     ImGui::Spacing();
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(t.text_dim, "The first 24 images, with their class. Data Studio > Explore > Images shows them all, "
+    ImGui::TextColored(t.text_dim, "The first 24 images, with their class. Data Studio > Explore > Samples shows them all, "
                                    "by class and size, with each image's details.");
     ImGui::PopTextWrapPos();
 }

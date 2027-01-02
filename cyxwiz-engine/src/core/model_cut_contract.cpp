@@ -2,7 +2,9 @@
 
 #include "frozen_layers.h"
 #include "graph_compiler.h"
+#include "input_as_answer.h"
 #include "loss_node_types.h"
+#include "matching_pairs.h"
 #include "noise_removal.h"
 #include "normalization_regularization_configuration_policy.h"
 #include "recurrent_configuration_policy.h"
@@ -314,6 +316,13 @@ LayerState StateOf(const TrainingConfiguration& config, const CompiledLayer& lay
         case T::CosineDense:
             weight("weight", Shape({Known(layer.units > 0 ? static_cast<size_t>(layer.units) : 0), width}));
             break;
+        case T::PairedEmbeddings: {
+            PairedEmbeddingsSettings settings;
+            ReadPairedEmbeddings(layer.parameters, settings);
+            weight("log_scale", Shape({size_t{1}}));
+            if (settings.form == MatchingPairsForm::Sigmoid) weight("bias", Shape({size_t{1}}));
+            break;
+        }
         default:
             state.known = layer.type != T::PluginCustom && !frozen::LayerNodeHoldsWeights(layer.type);
             break;
@@ -321,7 +330,8 @@ LayerState StateOf(const TrainingConfiguration& config, const CompiledLayer& lay
     return state;
 }
 
-// In a training forward pass; empty for an extension, whose code decides.
+}  // namespace
+
 std::optional<bool> DrawsRandom(const CompiledLayer& layer) {
     switch (layer.type) {
         case T::PluginCustom: return std::nullopt;
@@ -340,6 +350,8 @@ std::optional<bool> DrawsRandom(const CompiledLayer& layer) {
         default: return false;
     }
 }
+
+namespace {
 
 std::optional<bool> UpdatesStatistics(const CompiledLayer& layer) {
     if (layer.type == T::PluginCustom) return std::nullopt;
@@ -464,8 +476,8 @@ private:
         for (const auto& [i, u] : unit_of_layer_) {
             const CompiledLayer& layer = config_.layers[i];
             Width channels;
-            if (spatial_head && i < spatial_head->input_shapes.size() && spatial_head->input_shapes[i].size() == 3)
-                channels = Known(spatial_head->input_shapes[i][2]);
+            if (spatial_head && spatial_head->Inside(i) && spatial_head->layers[i].sample.size() == 3)
+                channels = Known(spatial_head->layers[i].sample[2]);
             if (section && i < section->input_shapes.size() && section->input_shapes[i].size() == 2 &&
                 (layer.type == T::Conv1D || IsSequenceSectionBatchNorm(*section, i)))
                 channels = Known(section->input_shapes[i][1]);
@@ -565,8 +577,9 @@ private:
                 flow.value.dtype = field->dtype;
                 flow.value.sample_shape = KnownShape(field->sample_shape);
             }
-        const bool features = part == kInputPart || (part == kSpeechAudioField && UsesSoundTargets(config_));
-        if (kind == CutValueKind::Input && features) flow.value.sample_shape = KnownShape(config_.input_shape);
+        const CompiledFieldPin* const sound = config_.SoundField();
+        const bool features = part == kInputPart || (sound && part == sound->name && UsesSoundTargets(config_));
+        if ((kind == CutValueKind::Input && features) || (kind == CutValueKind::Target && part == kInputPart)) flow.value.sample_shape = KnownShape(config_.input_shape);
         flow.readers.push_back(reader);
     }
 
@@ -648,7 +661,8 @@ private:
         const auto input = LayersSequenceLengthsInput(config_);
         const auto made_by = LayersMadeSequenceLengthsBy(config_);
         const auto fields = FieldsReachingLayers(config_);
-        const auto text = FieldIndex(config_, kSpeechTextField);
+        const CompiledFieldPin* const text_part = config_.FieldOfType(kTextType);
+        const auto text = FieldIndex(config_, text_part);
         for (const auto& [i, unit] : unit_of_layer_) {
             const CompiledLayer& layer = config_.layers[i];
             if (layer.type == T::CrossAttention) continue;  // two input slots below
@@ -661,10 +675,10 @@ private:
             // The layers that take the tokens' or the frames' lengths by
             // slot, as RouteSequenceLengths gives them.
             if (layer.type == T::MonotonicAlignment) {
-                for (const char* part : {kSpeechTextField, kSpeechAudioField})
-                    if (config_.FieldNamed(part)) ReadLengths(unit, part);
+                for (const CompiledFieldPin* part : {text_part, config_.AlignedSound(layer)})
+                    if (part) ReadLengths(unit, part->name);
             } else if (layer.type == T::DurationAverage) {
-                if (text) ReadLengths(unit, kSpeechTextField);
+                if (text) ReadLengths(unit, text_part->name);
             } else if (layer.type == T::ApplyMask) {
                 if (config_.FieldNamed(kSoundPart)) ReadLengths(unit, kSoundPart);
             } else if (MakesSequenceLengths(config_, i)) {
@@ -720,18 +734,24 @@ private:
                 loss.unit = (std::max)(loss.unit, target.unit.value_or(0));
                 ReadOutput(target.unit.value(), target.output, CutValueKind::Target, {loss.unit, l, false});
             } else {
-                loss.target_part = compiled.target_part.empty() ? kLabelsPart : compiled.target_part;
+                // The rows a batch without named parts gives the model are that
+                // loss's targets too (TOFIX222).
+                loss.target_part = compiled.target_part.empty()                            ? kLabelsPart
+                                   : !config_.HasFields() && LearnsItsInput(config_, compiled) ? kInputPart
+                                                                                               : compiled.target_part;
                 ReadBatch(CutValueKind::Target, loss.target_part, {loss.unit, l, false});
                 if (loss.target_part == kLabelsPart) DescribeLabels(compiled);
             }
             ReadOutput(loss.prediction_unit, prediction.output, OutputKind(loss.prediction_unit), {loss.unit, l, true, true});
 
-            loss.reads_target_lengths = compiled.target_padded && LossReadsTargetLengths(compiled.type);
+            loss.reads_target_lengths =
+                compiled.target_padded && (LossReadsTargetLengths(compiled.type) || LossComparesPairs(compiled.type));
             if (loss.reads_target_lengths)  // made durations are padded as the text is
-                ReadBatch(CutValueKind::Lengths, made ? std::string(kSpeechTextField) : loss.target_part,
+                ReadBatch(CutValueKind::Lengths, made ? made.lengths_part : loss.target_part,
                           {loss.unit, l, false});
             if (compiled.type != T::PluginCustom)
-                loss.needs_whole_batch = IsMetricLearningLossType(compiled.type) || IsTimeToEventLossType(compiled.type);
+                loss.needs_whole_batch = IsMetricLearningLossType(compiled.type) ||
+                                         IsTimeToEventLossType(compiled.type) || LossComparesPairs(compiled.type);
             loss.needs_reference_model = compiled.type == T::PreferencePairLoss;
             contract_.losses.push_back(std::move(loss));
         }
@@ -818,7 +838,7 @@ private:
                 unit["shapes"] = Json::array({l->input_shape, l->output_shape});
                 unit["dims"] = l->dims;
                 unit["extension"] = Json::array({l->extension_type_id, l->extension_version});
-                unit["frames_part"] = l->frames_part;
+                unit["frames_part"] = l->type == T::LengthRegulator ? l->frames_part : std::string();
             }
             model["units"].push_back(std::move(unit));
         }

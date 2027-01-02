@@ -31,6 +31,10 @@ struct CompiledGraphNode {
     // 251.16: a Length Regulator's Predicted durations): a layer with several
     // inputs runs with an empty tensor there when nothing is wired.
     std::vector<int> optional_input_pin_ids{};
+    // It runs on pictures, [H, W, C, N]: a layer over height and width, a layer
+    // or a merge among them, the Flatten or global pool that makes rows of them
+    // (MarkPictureNodes).
+    bool on_pictures{};
 };
 
 struct CompiledGraphEdge {
@@ -44,12 +48,19 @@ struct CompiledGraphEdge {
     // layer that reads steps reads the data itself. Empty: the pin's tensor as
     // it is. One [L, C] for the whole plan.
     std::vector<size_t> rows_as_steps{};
+    // Rows as pictures (TOFIX222): the edge gives its node the rows [N, H, W, C]
+    // of a part of the batch as [H, W, C, N], this [H, W, C]. Set where a layer
+    // over height and width reads that part, or a node beside one does
+    // (MarkPictureNodes). Empty: the pin's tensor as it is.
+    std::vector<size_t> rows_as_picture{};
+    // The other way: a model that reads parts of the batch and ends on pictures
+    // gives its loss the rows [N, H, W, C], as the batch holds the answer.
+    bool picture_as_rows{};
 };
 
-// What Compile bound a named part of the batch to (TOFIX251 251.13): a
-// paired speech Data Input gives each part on its own pin (text, speaker,
-// audio, durations; gui::kPairedSpeechFieldPins), and each pin feeds the
-// model (Input), the loss's targets through data steps only (Target), or
+// What Compile bound a part of the batch to (TOFIX251 251.13, TOFIX222): a Data
+// Loader with a saved list gives each part on its own pin, and each pin feeds
+// the model (Input), the loss's targets through data steps only (Target), or
 // nothing that trains (Unwired).
 enum class FieldRole { Unwired, Input, Target };
 
@@ -64,6 +75,14 @@ struct CompiledFieldPin {
     int node_id = -1;
     // One row, when Compile knows it (the longest of padded rows); else empty.
     std::vector<size_t> sample_shape;
+    // The id of its type of data (data_types.h); empty for a part no pin of a
+    // Data Loader gives.
+    std::string type{};
+    // Rows of ids: the one that fills up a shorter row, so a row's own steps
+    // can be counted from its ids.
+    std::optional<int64_t> pad_id{};
+    // Of a part no pin gives: the pin it is made of (PartReader::MakePart).
+    std::string made_of{};
 
     bool operator==(const CompiledFieldPin&) const = default;
 };
@@ -95,8 +114,8 @@ struct CompiledGraphPlan {
     int field_node_id = -1;
 
     int data_node_id = -1;
-    // -1 for a dataset.v2 Data Input (its one output is Dataset; a paired
-    // speech set's parts leave by its Data Loader, field_pins).
+    // -1 for a dataset.v2 Data Input (its one output is Dataset; the parts
+    // leave by its Data Loader, field_pins).
     int data_pin_id = -1;
     int label_pin_id = -1;
     // Every loss node, in the losses' order (TrainingConfiguration::losses):

@@ -5,7 +5,7 @@
   "evaluation_table_contract_version": 2,
   "classical_tree_table_contract_version": 2,
   "framework": 0,
-  "execution_mode": 1,
+  "execution_mode": 2,
   "workflow_description": "Text to speech in one real voice, from recordings and their text alone. A Monotonic Alignment finds which frames each character lasts while the model trains; the pitch is measured from the recordings, and a head learns it from the text. make_ljspeech_voice.py in examples/datasets fetches the recordings. See REAL_VOICE.md beside this graph.",
   "groups": [],
   "annotations": [],
@@ -21,11 +21,11 @@
         "source_type": "file",
         "file_path": "examples/datasets/ljspeech/utterances.csv",
         "file_type": "csv",
-        "file_category": "paired_speech",
+        "file_category": "tabular",
         "has_header": "true",
-        "sample_rate": "22050",
-        "audio_durations": "align",
-        "audio_lowercase": "true"
+        "label_column": "",
+        "column_types": "{\"file\":\"sound\",\"text\":\"text\"}",
+        "column_reading": "{\"file\":{\"sample_rate\":\"22050\"}}"
       }
     },
     {
@@ -51,7 +51,7 @@
       "parameters": {
         "batch_size": "16",
         "epochs": "30",
-        "batch_parts": "paired_speech",
+        "pins": "text: text(text); audio: sound(file)",
         "early_stopping_patience": "0",
         "log_interval": "20",
         "model_seed": "7"
@@ -1192,7 +1192,7 @@
       "id": 30,
       "from_node": 3,
       "to_node": 28,
-      "from_pin_index": 2,
+      "from_pin_index": 1,
       "to_pin_index": 0
     },
     {
@@ -1332,7 +1332,7 @@
       "id": 50,
       "from_node": 3,
       "to_node": 45,
-      "from_pin_index": 2,
+      "from_pin_index": 1,
       "to_pin_index": 0
     },
     {

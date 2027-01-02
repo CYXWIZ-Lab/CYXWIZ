@@ -1,19 +1,25 @@
 #pragma once
 
-// Graphs on a paired speech set's named pins (TOFIX251 251.13; on its Data
-// Loader since 251.13b), for the tests that compile, train and resume them:
-// the paired Data Input, its Data Split and Data Loader, and the acceptance
-// graph (the design's Q4 (b)): text
+// Graphs on a table of recordings and what is said in them, a pin of the Data
+// Loader for each column (TOFIX251 251.13), for the tests that compile, train
+// and resume them: the Data Input, its Data Split and Data Loader, and the
+// acceptance graph (the design's Q4 (b)): text
 // -> Embedding -> Global Avg Pool, audio -> Mel Spectrogram -> Global Avg
 // Pool, Concatenate -> Dense -> Cross Entropy on the speaker pin; and a
 // durations model (TOFIX251 251.14); a Length Regulator graph (251.16) and
 // the aligner graph (251.16a). Training core only: a test that links
-// nothing else can use it.
+// nothing else can use it, with a table whose sounds are made up (InstallRows).
 
-#include "../src/core/audio_manifest.h"
+#include "data_column_test_util.h"
+
+#include "../src/core/arrow_dataset.h"
+#include "../src/core/audio_features.h"
+#include "../src/core/data_parts.h"
+#include "../src/core/data_types.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/part_reader.h"
 #include "../src/gui/node_import_guardrails.h"
 
 #include <nlohmann/json.hpp>
@@ -22,6 +28,8 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -30,6 +38,14 @@ namespace cyxwiz::test::paired_graph {
 
 using T = ::gui::NodeType;
 using Params = std::map<std::string, std::string>;
+
+// The pins of these graphs, a column each.
+inline constexpr const char* kPins =
+    "text: text(text); speaker: category(speaker); audio: sound(file); durations: number_list(durations) as=int32";
+// How their columns are read: the sounds at 8000 Hz, and the durations counted
+// in frames of the graph's Mel, or in milliseconds.
+inline constexpr const char* kCountedInFrames = R"({"file":{"sample_rate":"8000"},"durations":{"counted_in":"mel_frames"}})";
+inline constexpr const char* kCountedInMilliseconds = R"({"file":{"sample_rate":"8000"},"durations":{"counted_in":"milliseconds"}})";
 
 struct Graph {
     std::vector<::gui::MLNode> nodes;
@@ -40,7 +56,7 @@ struct Graph {
     int Add(T type, const std::string& name, const Params& params = {}) {
         ::gui::MLNode node = ::gui::CreateGraphNode(type, name, next_node, next_pin);
         for (const auto& [key, value] : params) node.parameters[key] = value;
-        // A Data Loader's outputs follow its batch_parts, as a load builds them.
+        // A Data Loader's outputs follow its list of pins, as a load builds them.
         if (type == T::DataLoader) ::gui::BuildDataLoaderOutputs(node, next_pin);
         nodes.push_back(std::move(node));
         return nodes.back().id;
@@ -60,14 +76,14 @@ struct Graph {
         LinkPins(from, Node(from).outputs.at(from_pin).id, to, Node(to).inputs.at(to_pin).id);
     }
     void LinkPins(int from, int from_pin, int to, int to_pin) { links.push_back({next_link++, from, from_pin, to, to_pin}); }
-    // A part of the paired set (a pin of its Data Loader) to an input of `to`.
+    // A pin of the Data Loader to an input of `to`.
     void Field(const std::string& part, int to, size_t to_pin = 0) {
         LinkPins(loader, PinId(loader, part, false), to, Node(to).inputs.at(to_pin).id);
     }
 };
 
-// The paired Data Input of `dataset` -> Data Split (50 / 25 / 25, file
-// order) -> Data Loader (batches of 4, 2 epochs) that gives the set's parts
+// The Data Input of the table `dataset` -> Data Split (50 / 25 / 25, file
+// order) -> Data Loader (batches of 4, 2 epochs) with a pin a column
 // (text, speaker, audio, durations); a loss named "Loss" (Cross Entropy
 // unless `loss_type` says) and Adam. `speech_params` and `split_params` add to or replace the nodes'
 // parameters.
@@ -75,13 +91,18 @@ inline Graph PairedBase(const Params& speech_params = {}, const std::string& dat
                         const Params& split_params = {}, const Params& loader_params = {},
                         T loss_type = T::CrossEntropyLoss) {
     Graph g;
-    Params params = {{"file_category", "paired_speech"}, {"dataset_name", dataset},
-                     {"data_loaded", "true"},            {"configured", "true"}};
+    Params params = {{"file_category", "tabular"},
+                     {"dataset_name", dataset},
+                     {"label_column", ""},
+                     {"data_loaded", "true"},
+                     {"configured", "true"},
+                     {cyxwiz::kColumnTypesParameter, R"({"file":"sound","text":"text","speaker":"category","durations":"number_list"})"},
+                     {cyxwiz::kColumnReadingParameter, kCountedInFrames}};
     for (const auto& [key, value] : speech_params) params[key] = value;
     Params split = {{"train_ratio", "0.5"}, {"val_ratio", "0.25"}, {"test_ratio", "0.25"},
                     {"shuffle", "false"},   {"stratified", "false"}};
     for (const auto& [key, value] : split_params) split[key] = value;
-    Params loader = {{"batch_size", "4"}, {"epochs", "2"}, {::gui::kBatchPartsParameter, ::gui::kPairedSpeechBatchParts}};
+    Params loader = {{"batch_size", "4"}, {"epochs", "2"}, {cyxwiz::kPinsParameter, kPins}};
     for (const auto& [key, value] : loader_params) loader[key] = value;
     g.speech = g.Add(T::DataInput, "Speech", params);
     g.split = g.Add(T::DataSplit, "Split", split);
@@ -129,12 +150,12 @@ inline Acceptance AcceptanceGraph(const std::string& target = "speaker", const P
 
 // A durations model (TOFIX251 251.14): text -> Embedding (64 rows of 8) ->
 // TimeDistributed 1 ('Head') -> the loss of `base` (MSE Loss by default),
-// the durations from a column on its Targets. The audio pin is linked to each
+// the durations on its Targets. The audio pin is linked to each
 // of `features` (a type and a name; n_fft 256, hop 128, a Mel's 12 bands),
 // whose output stays unlinked: the model does not read them, and one gives
 // the frames the durations are counted in.
 inline Graph DurationsGraph(const std::vector<std::pair<T, std::string>>& features,
-                            Graph g = PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::MSELoss)) {
+                            Graph g = PairedBase({}, "speech", {}, {}, T::MSELoss)) {
     const int embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "64"}, {"embedding_dim", "8"}});
     const int head = g.Add(T::TimeDistributed, "Head", {{"units", "1"}});
     g.Field("text", embedding);
@@ -149,7 +170,7 @@ inline Graph DurationsGraph(const std::vector<std::pair<T, std::string>>& featur
     return g;
 }
 
-// A Length Regulator graph (TOFIX251 251.16), the durations From a column:
+// A Length Regulator graph (TOFIX251 251.16), the durations a column's:
 // text -> Embedding (64 rows of `width`, 'Text embedding') -> Length
 // Regulator ('Regulator', Durations from the durations pin) -> Time
 // Distributed `bins` ('Frames head') -> the base's loss ('Loss', L1 Loss) on
@@ -164,7 +185,7 @@ struct SpeechFrames {
 };
 
 inline SpeechFrames SpeechFramesGraph(size_t width = 8, size_t bins = 12, bool duration_head = true) {
-    SpeechFrames s{PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::L1Loss)};
+    SpeechFrames s{PairedBase({}, "speech", {}, {}, T::L1Loss)};
     Graph& g = s.g;
     for (const auto& node : g.nodes)
         if (node.type == T::Adam) s.adam = node.id;
@@ -193,8 +214,8 @@ inline SpeechFrames SpeechFramesGraph(size_t width = 8, size_t bins = 12, bool d
     return s;
 }
 
-// The aligner graph (TOFIX251 251.16a, design tofix251_s16 section 15), the
-// durations in Align mode: text -> Embedding (64 rows of 8, 'Text
+// The aligner graph (TOFIX251 251.16a, design tofix251_s16 section 15), which
+// finds the durations: text -> Embedding (64 rows of 8, 'Text
 // embedding') -> Time Distributed `bins` ('Means head') -> Monotonic
 // Alignment ('Aligner', Frames = the audio through 'Mel', `bins` bands; n_fft
 // 256, hop 128); the Means -> Length Regulator 'Prior' (the aligner's
@@ -249,44 +270,148 @@ inline Aligner AlignerGraph(size_t bins = 12, const Params& speech_params = {}) 
     return a;
 }
 
-// A loaded paired set of 8 rows (the longest text 11 characters), whole clips,
-// no speakers and no durations column, told to the compiler under any name.
-inline void InstallPairedSpeechSet(const std::string& fingerprint) {
-    auto manifest = std::make_shared<cyxwiz::AudioManifest>();
-    manifest->paired = true;
-    manifest->fingerprint = fingerprint;
-    for (const char* text :
-         {"the cat sat", "a dog ran", "we sing", "hello there", "red sky", "blue sea", "old tree", "my hat"}) {
-        const size_t i = manifest->rows.size();
-        cyxwiz::AudioManifestRow row;
-        row.path = "clip" + std::to_string(i) + ".wav";
-        row.sample_rate = 8000;
-        row.channels = 1;
-        row.frames = 1500 + 30 * static_cast<int64_t>(i);
-        row.rms = 0.1;
-        row.text = text;
-        row.line = i + 2;
-        manifest->rows.push_back(row);
+// Two encoders that learn matching pairs (TOFIX222): text -> Embedding (64 rows
+// of 8, 'Text embedding') -> GRU 8 ('Text GRU', its last step) -> Dense 6 ('Text
+// row') -> A; audio -> 'Mel' (12 bands; n_fft 256, hop 128) -> GRU 8 ('Audio
+// GRU', its last step) -> Dense 6 ('Audio row') -> B; Paired Embeddings ('Pairs',
+// with `settings`) -> the base's Matching Pairs Loss ('Loss'), whose Same item
+// is the text.
+struct MatchingPairs {
+    Graph g;
+    int embedding = -1, text_gru = -1, text_row = -1, mel = -1, audio_gru = -1, audio_row = -1, pairs = -1;
+    int adam = -1;
+};
+
+inline MatchingPairs MatchingPairsGraph(const Params& settings = {}, const Params& loader_params = {},
+                                        const Params& split_params = {}, const Params& speech_params = {}) {
+    MatchingPairs m{PairedBase(speech_params, "speech", split_params, loader_params, T::MatchingPairsLoss)};
+    Graph& g = m.g;
+    for (const auto& node : g.nodes)
+        if (node.type == T::Adam) m.adam = node.id;
+    const Params gru = {{"hidden_size", "8"}, {"return_sequences", "false"}};
+    m.embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "64"}, {"embedding_dim", "8"}});
+    m.text_gru = g.Add(T::GRU, "Text GRU", gru);
+    m.text_row = g.Add(T::Dense, "Text row", {{"units", "6"}});
+    m.mel = g.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}});
+    m.audio_gru = g.Add(T::GRU, "Audio GRU", gru);
+    m.audio_row = g.Add(T::Dense, "Audio row", {{"units", "6"}});
+    m.pairs = g.Add(T::PairedEmbeddings, "Pairs", settings);
+    g.Field("text", m.embedding);
+    g.Link(m.embedding, m.text_gru);
+    g.Link(m.text_gru, m.text_row);
+    g.Link(m.text_row, m.pairs, 0, 0);
+    g.Field("audio", m.mel);
+    g.Link(m.mel, m.audio_gru);
+    g.Link(m.audio_gru, m.audio_row);
+    g.Link(m.audio_row, m.pairs, 0, 1);
+    g.Link(m.pairs, g.loss, 0, 0);
+    g.Field("text", g.loss, 1);
+    return m;
+}
+
+// A row of a made-up table: a recording of `samples` at 8000 Hz, and what is
+// said in it.
+struct MadeUpRow {
+    std::string text, speaker;
+    int64_t samples = 0;
+    std::string durations{};  // "3 4 2", one a character; empty: even ones in the frames of a hop of 128
+};
+
+// The reader of the sounds of a made-up table, which are no files: a cell's name
+// tells how long its recording is ("clip3_1590.wav", 1590 samples). It gives
+// what a graph is compiled by, and no values.
+class MadeUpSounds final : public cyxwiz::PartReader {
+public:
+    explicit MadeUpSounds(const cyxwiz::PartSource& source) : PartReader(source) {
+        ++Made();
+        if (const auto* steps = source.run ? source.run->loader_pins.SoundsOf(Pin().name) : nullptr) features_ = steps->features;
+        if (const std::string refusal = cyxwiz::SoundNodesRefusal(features_); !refusal.empty()) throw std::runtime_error("Pin '" + Pin().name + "': " + refusal);
+        format_.steps = true;
+        format_.row = {cyxwiz::AudioFeatureBins(features_)};
+        format_.multiple = 32, format_.above = 256;
+        const auto column = source.table->column(source.columns.front());
+        for (int64_t row = 0; row < column->length(); ++row) {
+            names_.push_back((*column->GetScalar(row))->ToString());
+            samples_.push_back(std::stoll(names_.back().substr(names_.back().rfind('_') + 1)));
+            format_.longest = std::max(format_.longest, static_cast<size_t>(Frames(samples_.back())));
+        }
     }
+    bool Prepare(const cyxwiz::PartPreparation&) override { return true; }
+    void Lengths(const cyxwiz::BatchRows& batch, int32_t* lengths) const override {
+        for (size_t i = 0; i < batch.rows.size(); ++i) lengths[i] = static_cast<int32_t>(Frames(samples_[batch.rows[i]]));
+    }
+    void Write(const cyxwiz::BatchRows&, std::span<const int32_t>, size_t, std::byte*, cyxwiz::PartScratch&) const override {
+        throw std::logic_error("the sounds of this test are made up");
+    }
+    std::string FileOfRow(size_t row) const override { return names_[row]; }
+    TimeOfRows Time(std::span<const int8_t>) const override {
+        const auto [shortest, longest] = std::minmax_element(samples_.begin(), samples_.end());
+        if (LengthsUnknown()) return {kRate, cyxwiz::AudioFeatureHop(features_, kRate)};
+        return {kRate, cyxwiz::AudioFeatureHop(features_, kRate), *shortest, *longest};
+    }
+
+    static constexpr int kRate = 8000;
+    // As of a column with a Sample rate of its own whose files nobody has read.
+    static bool& LengthsUnknown() {
+        static bool unknown = false;
+        return unknown;
+    }
+    // How many were made so far: one each time the rows are looked at.
+    static size_t& Made() {
+        static size_t made = 0;
+        return made;
+    }
+
+private:
+    int64_t Frames(int64_t samples) const { return cyxwiz::AudioFeatureFrames(features_, kRate, samples); }
+
+    cyxwiz::AudioPreprocessingConfig features_;
+    std::vector<std::string> names_;
+    std::vector<int64_t> samples_;
+};
+
+// The table of `rows`, with a column of speakers and one of durations when asked
+// for, told to the compiler as the one that is loaded under any name.
+inline std::shared_ptr<arrow::Table> InstallRows(const std::vector<MadeUpRow>& rows, bool speakers = true, bool durations = true) {
+    std::vector<std::optional<std::string>> files, texts, who, counts;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const MadeUpRow& row = rows[i];
+        files.push_back("clip" + std::to_string(i) + "_" + std::to_string(row.samples) + ".wav");
+        texts.push_back(row.text);
+        who.push_back(row.speaker);
+        std::string counted = row.durations;
+        const size_t characters = row.text.size(), frames = static_cast<size_t>(row.samples / 128 + 1);
+        for (size_t c = 0; row.durations.empty() && c < characters; ++c)
+            counted += (c ? " " : "") + std::to_string(frames / characters + (c < frames % characters ? 1 : 0));
+        counts.push_back(counted);
+    }
+    std::vector<std::pair<std::string, data_columns_test::Column>> columns = {{"file", data_columns_test::Texts(files)}, {"text", data_columns_test::Texts(texts)}};
+    if (speakers) columns.push_back({"speaker", data_columns_test::Texts(who)});
+    if (durations) columns.push_back({"durations", data_columns_test::Texts(counts)});
+    const auto table = data_columns_test::TableOf(columns);
+    cyxwiz::TypesOfData::Instance().SetReader(cyxwiz::kSoundType, [](const cyxwiz::PartSource& source) -> std::unique_ptr<cyxwiz::PartReader> {
+        return std::make_unique<MadeUpSounds>(source);
+    });
     cyxwiz::GraphCompilerDatasetHooks hooks;
     hooks.is_dataset_registered = [](const std::string&) { return true; };
-    hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
-        return category == "paired_speech";
-    };
-    hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
-        if (category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
-        return std::nullopt;
-    };
     cyxwiz::SetGraphCompilerDatasetHooks(hooks);
     cyxwiz::GraphDatasetCatalog catalog;
-    catalog.is_kind = [](const std::string&, cyxwiz::GraphDatasetKind kind) {
-        return kind == cyxwiz::GraphDatasetKind::Audio;
-    };
-    std::shared_ptr<const cyxwiz::AudioManifest> shared = manifest;
-    catalog.audio_clips = [shared](const std::string&) -> std::optional<cyxwiz::GraphAudioClips> {
-        return cyxwiz::GraphAudioClips{8000, 1710, cyxwiz::AudioClipMode::Whole, 1500, shared};
-    };
+    catalog.arrow_dataset = [loaded = std::make_shared<cyxwiz::ArrowDataset>(table, "speech")](const std::string&) { return loaded; };
     cyxwiz::SetGraphDatasetCatalog(catalog);
+    return table;
+}
+
+// A made-up table of 8 rows, the longest text 11 characters, unless `rows` says
+// more, whose texts are one of the 8 and the row's number. Speakers (A and B in
+// turn) only when asked for.
+inline void InstallPairedSpeechSet(const std::string& /*name*/, size_t rows = 8, bool speakers = false) {
+    const char* const texts[] = {"the cat sat", "a dog ran", "we sing",  "hello there",
+                                 "red sky",     "blue sea",  "old tree", "my hat"};
+    std::vector<MadeUpRow> made;
+    for (size_t i = 0; i < rows; ++i)
+        made.push_back({i < 8 ? std::string(texts[i]) : texts[i % 8] + (" " + std::to_string(i)), i % 2 == 0 ? "A" : "B",
+                        1500 + 30 * static_cast<int64_t>(i)});
+    InstallRows(made, speakers);
 }
 
 inline int NodeNamed(const Graph& g, const std::string& name) {

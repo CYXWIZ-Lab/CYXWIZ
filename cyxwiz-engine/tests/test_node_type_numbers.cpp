@@ -450,9 +450,12 @@ static_assert(Number(NodeType::LanguageGRPO) == 429);
 static_assert(Number(NodeType::LanguagePairs) == 430);
 static_assert(Number(NodeType::LanguageFitReward) == 431);
 static_assert(Number(NodeType::LanguageOutput) == 432);
+static_assert(Number(NodeType::PairedEmbeddings) == 433);
+static_assert(Number(NodeType::MatchingPairsLoss) == 434);
+static_assert(Number(NodeType::EvenLevel) == 435);
 
 // Every type is pinned: a type added before Unknown without a line above fails here.
-static_assert(Number(NodeType::Unknown) == 433);
+static_assert(Number(NodeType::Unknown) == 436);
 
 }  // namespace
 

@@ -17,7 +17,7 @@ related:
 
 Measures the pitch of the recordings, one value per Mel frame, and which frames have one.
 
-For a paired speech set. A text says neither the melody nor the voice's height, so a model without pitch learns the average of all the ways a sentence can be said, and its Mel is blurred. This node measures the recordings' fundamental frequency (YIN's difference function, then the likeliest path through each recording) on the frames of the Mel node on the same audio pin, once, on the training device, into the project's prepared audio set. The model reads (ln Hz - mean) / std of the voiced frames and 0 for the others; mean and std come from the voiced frames of the Train recordings only, and are kept with the checkpoint. Its outputs go to a Duration Average, which gives one value per character: Speak has no recording, so no other layer may read them.
+For a table of texts and their recordings. A text says neither the melody nor the voice's height, so a model without pitch learns the average of all the ways a sentence can be said, and its Mel is blurred. This node measures the recordings' fundamental frequency (YIN's difference function, then the likeliest path through each recording) on the frames of the Mel node on the same audio pin, once, on the training device, into the project's prepared audio set. The model reads (ln Hz - mean) / std of the voiced frames and 0 for the others; mean and std come from the voiced frames of the Train recordings only, and are kept with the checkpoint. Its outputs go to a Duration Average, which gives one value per character: Speak has no recording, so no other layer may read them.
 
 | | |
 | --- | --- |

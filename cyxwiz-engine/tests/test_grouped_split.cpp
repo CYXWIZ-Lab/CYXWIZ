@@ -18,6 +18,14 @@
 // memory and one on disk put the same rows in the same parts, no class in two;
 // fewer classes than parts, and rows without a class, are refused by words; the
 // Train classes are numbered from 0 and the others on from them.
+// A table whose rows a column keeps together (Keep together, or a column with the
+// use Group): in memory, on disk, held as categories, and as the recordings of a
+// labels file split, the same rows in the same parts; spaces around a name are no
+// other name; an empty cell, fewer values than parts, a value with rows of two
+// classes beside whole classes, and marks that part a value are refused by words;
+// without such a column each row's part is what it was. Which column it is: the
+// Data Split's, as the source names it, before the Data Input's. Run Test on a
+// graph whose Data Split keeps other rows together since tests the run's rows.
 // The partition fingerprint and policy: a split without a group column keeps
 // the fingerprint it had; SetSplitGroupColumn makes the split not by class.
 #include "oracle/oracle_header.h"
@@ -27,11 +35,16 @@
 #include "../src/core/label_policy.h"
 #include "../src/core/parquet_arrow_batcher.h"
 #include "../src/core/parquet_backed_dataset.h"
+#include "../src/core/run_pins.h"
 #include "../src/core/sample_split.h"
 #include "../src/core/split_partitioning.h"
 #include "../src/core/training_batcher_setup.h"
+#include "../src/core/training_input_graph.h"
+#include "../src/core/training_input_preparation.h"
+#include "../src/core/training_recipe.h"
 
 #include <arrow/api.h>
+#include <arrow/compute/api.h>
 #include <arrow/io/file.h>
 #include <nlohmann/json.hpp>
 #include <parquet/arrow/writer.h>
@@ -44,9 +57,11 @@
 #include <iostream>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -346,6 +361,190 @@ void CheckWholeClassesRefused() {
           "in memory, the same words: " + empty_cell.status().message());
 }
 
+// `read` on the table written to disk in row groups of 7.
+template <typename Read>
+void OnDisk(const std::shared_ptr<arrow::Table>& table, const Read& read) {
+    const auto path = std::filesystem::temp_directory_path() / "cyxwiz_grouped_table.parquet";
+    {
+        auto sink = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+        Check(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), sink, 7).ok() && sink->Close().ok(), "the table is written");
+    }
+    {
+        const auto dataset = cyxwiz::ParquetBackedDataset::Open(path.string(), "grouped_table");
+        Check(dataset != nullptr, "the Parquet file opens");
+        if (dataset) read(*dataset);
+    }
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+}
+
+cyxwiz::SplitPartitionOptions Together(const char* column, bool shuffle = true) {
+    cyxwiz::SplitPartitionOptions options;
+    options.train_split = 0.6f;
+    options.val_split = 0.2f;
+    options.test_split = 0.2f;
+    options.seed = 11;
+    options.shuffle = shuffle;
+    options.stratified = true;  // has no say
+    options.label_column = "name";
+    options.group_column = column;
+    return options;
+}
+
+// 53 rows of 9 speakers, a speaker's rows apart and not as many as another's.
+// As a labels file's recordings are numbered: by name, or as numbers.
+std::vector<int64_t> Speakers() {
+    std::vector<int64_t> who;
+    for (int row = 0; row < 53; ++row) who.push_back((row * row + row / 5) % 9);
+    return who;
+}
+
+void CheckTableKeptTogether() {
+    const std::vector<int64_t> who = Speakers();
+    std::vector<std::string> names, spaced, classes;
+    std::vector<int64_t> numbers;
+    for (size_t row = 0; row < who.size(); ++row) {
+        names.push_back("s" + std::to_string(who[row]));
+        spaced.push_back(row % 2 ? " " + names.back() + "\t" : names.back());
+        numbers.push_back(5 + 20 * who[row]);  // 5, 25 ... 165: 105 after 25 as numbers, before it as texts
+        classes.push_back(row % 3 ? "a" : "b");
+    }
+    const auto as_text = ArrayOf<arrow::StringBuilder>(names);
+    const auto table = arrow::Table::Make(
+        arrow::schema({arrow::field("who", arrow::utf8()), arrow::field("spaced", arrow::utf8()), arrow::field("number", arrow::int64()),
+                       arrow::field("held", arrow::dictionary(arrow::int32(), arrow::utf8())), arrow::field("name", arrow::utf8())}),
+        {as_text, ArrayOf<arrow::StringBuilder>(spaced), ArrayOf<arrow::Int64Builder>(numbers),
+         arrow::compute::DictionaryEncode(as_text).ValueOrDie().make_array(), ArrayOf<arrow::StringBuilder>(classes)});
+    for (const bool shuffle : {true, false}) {
+        const std::string how = shuffle ? "shuffled: " : "in file order: ";
+        const auto recordings = AssignGroupedSplitPartitions(who, 0.6f, 0.2f, 0.2f, shuffle, 11);
+        const std::vector<int> expected(recordings.partitions.begin(), recordings.partitions.end());
+        for (const char* column : {"who", "spaced", "number", "held"}) {
+            const auto marked = cyxwiz::AddSplitPartitionColumn(table, Together(column, shuffle));
+            Check(marked.ok() && PartsOf(*marked) == expected,
+                  how + "a table in memory by '" + column + "': the parts of recordings with these speakers " + marked.status().ToString());
+        }
+        OnDisk(table, [&](const cyxwiz::ParquetBackedDataset& dataset) {
+            for (const char* column : {"who", "spaced", "number", "held"}) {
+                std::string error;
+                const auto split = cyxwiz::BuildParquetGroupSplit(dataset, column, {0.6, 0.2, 0.2}, shuffle, 11, error);
+                Check(split && std::vector<int>(split->bucket.begin(), split->bucket.end()) == expected && split->counts[0] == recordings.rows[0] &&
+                          split->counts[1] == recordings.rows[1] && split->counts[2] == recordings.rows[2] && split->classes[0] == recordings.groups[0] &&
+                          split->classes[1] == recordings.groups[1] && split->classes[2] == recordings.groups[2],
+                      how + "the same table on disk by '" + column + "': the same parts " + error);
+            }
+        });
+        // None kept together: the rows' parts are those of the rule alone.
+        auto apart = Together("", shuffle);
+        apart.stratified = false;
+        const auto marked = cyxwiz::AddSplitPartitionColumn(table, apart);
+        const auto rule = cyxwiz::AssignSplitPartitions(who.size(), {}, 0.6f, 0.2f, 0.2f, shuffle, 11);
+        Check(marked.ok() && PartsOf(*marked) == std::vector<int>(rule.begin(), rule.end()), how + "without such a column, each row's part is what it was");
+    }
+    // The marks say how they were made, and keep every speaker.
+    const auto marked = cyxwiz::AddSplitPartitionColumn(table, Together("who")).ValueOrDie();
+    const auto field = marked->schema()->GetFieldByName(cyxwiz::kSplitPartitionColumn);
+    Check(field->metadata() && field->metadata()->Get("cyxwiz.partition.method").ValueOr("") == "Grouped", "the marks say that the rows were kept together");
+    Check(cyxwiz::MarksKeepGroups(*marked, "who", cyxwiz::PartitionValues(marked)).ok(), "the split's own marks keep each speaker in one part");
+    Check(cyxwiz::MarksKeepGroups(*marked, "gone", cyxwiz::PartitionValues(marked)).ok(), "a step that left the column out is no reason to stop");
+    auto by_row = Together("");
+    by_row.stratified = false;
+    const auto foreign = cyxwiz::AddSplitPartitionColumn(table, by_row).ValueOrDie();
+    const auto refused = cyxwiz::MarksKeepGroups(*foreign, "who", cyxwiz::PartitionValues(foreign));
+    Check(refused.message() == "the rows are marked already as Train, Validation and Test rows, and the marks give the rows of one 'who' to two "
+                               "parts. Keep no column together, or leave the marks' column out of the data",
+          "marks made row by row: " + refused.message());
+    // One row, and none.
+    const auto none = cyxwiz::AddSplitPartitionColumn(table->Slice(0, 0), Together("who"));
+    Check(none.ok() && (*none)->num_rows() == 0, "no rows: nothing to split " + none.status().ToString());
+    auto all_train = Together("who");
+    all_train.val_split = all_train.test_split = 0.0f;
+    const auto one = cyxwiz::AddSplitPartitionColumn(table->Slice(0, 1), all_train);
+    Check(one.ok() && PartsOf(*one) == std::vector<int>{0}, "one row in the one part asked for " + one.status().ToString());
+}
+
+void CheckKeptTogetherRefused() {
+    const auto table_of = [](const std::vector<std::string>& who, const std::vector<std::string>& name, bool last_empty = false) {
+        return arrow::Table::Make(arrow::schema({arrow::field("who", arrow::utf8()), arrow::field("name", arrow::utf8())}),
+                                  {ArrayOf<arrow::StringBuilder>(who, last_empty), ArrayOf<arrow::StringBuilder>(name)});
+    };
+    const auto both = [](const std::shared_ptr<arrow::Table>& table, const cyxwiz::SplitPartitionOptions& options, const std::string& words,
+                         const std::string& what) {
+        const auto in_memory = cyxwiz::AddSplitPartitionColumn(table, options);
+        Check(!in_memory.ok() && in_memory.status().message() == words, what + ", in memory: " + in_memory.status().message());
+        OnDisk(table, [&](const cyxwiz::ParquetBackedDataset& dataset) {
+            std::string error;
+            if (options.whole_classes) error = cyxwiz::GroupsAcrossClasses(dataset, options.label_column, options.group_column);
+            else Check(!cyxwiz::BuildParquetGroupSplit(dataset, options.group_column, {0.6, 0.2, 0.2}, true, 11, error), what + ", on disk: no split");
+            Check(error == words, what + ", on disk: " + error);
+        });
+    };
+    both(table_of({"a", "b", "a", "b"}, {"x", "x", "x", "x"}), Together("who"),
+         "Keeping 'who' together: 3 parts need 3 groups; 'who' has 2 values. Set a part's ratio to 0, or pick another column to keep together",
+         "fewer values than parts");
+    both(table_of({"a", " ", "b", "c"}, {"x", "x", "x", "x"}, true), Together("who"),
+         "the rows of one 'who' stay together in the split, and 2 rows have no value in it (the first is row 2). Fill the cells, leave the rows out with "
+         "a Filter Rows, or keep no column together",
+         "rows without a value");
+    both(table_of({"a", "b", "c"}, {"x", "x", "x"}), Together("speaker"),
+         "the column 'speaker', whose rows stay together in the split, is not in the table", "a column the table has not");
+    auto apart = Together("who");
+    apart.whole_classes = true;
+    both(table_of({"a", "b", "c", "a"}, {"x", "y", "z", "y"}), apart,
+         "the rows of each 'who' stay together, and one of them has rows of two classes: keep no column together, or set the Data Split's Parts are "
+         "made of to Rows",
+         "whole classes apart, and a value with rows of two");
+    Check(cyxwiz::AddSplitPartitionColumn(table_of({"a", "b", "c", "a"}, {"x", "y", "z", "x"}), apart).ok(),
+          "whole classes apart, each value of one class: both are kept");
+}
+
+// Data Input -> (Rename Columns) -> Data Split -> Data Loader.
+std::optional<cyxwiz::TrainingSplitPolicy> PolicyOf(const std::map<std::string, std::string>& input, const std::map<std::string, std::string>& split,
+                                                    bool renamed = false) {
+    std::vector<gui::MLNode> nodes(renamed ? 4 : 3);
+    const gui::NodeType types[] = {gui::NodeType::DataInput, gui::NodeType::DataSplit, gui::NodeType::DataLoader, gui::NodeType::RenameColumns};
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        nodes[i].id = static_cast<int>(i) + 1;
+        nodes[i].type = types[i];
+        gui::NodePin in, out;
+        in.id = 10 * nodes[i].id;
+        out.id = in.id + 1;
+        nodes[i].inputs = {in};
+        nodes[i].outputs = {out};
+    }
+    nodes[0].parameters = input;
+    nodes[1].parameters = split;
+    if (renamed) nodes[3].parameters = {{"rename_map", "who:speaker"}};
+    const auto link = [](int id, int from, int to) {
+        gui::NodeLink made;
+        made.id = id;
+        made.from_node = from;
+        made.from_pin = 10 * from + 1;
+        made.to_node = to;
+        made.to_pin = 10 * to;
+        return made;
+    };
+    std::vector<gui::NodeLink> links = {link(1, 2, 3)};
+    if (renamed) links.push_back(link(2, 1, 4)), links.push_back(link(3, 4, 2));
+    else links.push_back(link(2, 1, 2));
+    return cyxwiz::TrainingSplitPolicyOf(nodes, links);
+}
+
+void CheckWhichColumn() {
+    const std::map<std::string, std::string> use = {{"file_category", "tabular"}, {"label_column", "y"}, {"column_roles", R"({"id":"id","who":"group"})"}};
+    const auto of = [](const std::optional<cyxwiz::TrainingSplitPolicy>& policy) { return policy ? policy->group_column : std::string("(no split)"); };
+    Check(of(PolicyOf({{"label_column", "y"}}, {})).empty(), "no such column: none");
+    Check(of(PolicyOf(use, {})) == "who", "the Data Input's column with the use Group");
+    Check(of(PolicyOf(use, {{"group_column", "session"}})) == "session", "the Data Split's Keep together goes before it");
+    Check(of(PolicyOf({{"label_column", "y"}}, {{"group_column", "speaker"}}, true)) == "who", "a renamed column is marked by its name in the source");
+    Check(of(PolicyOf(use, {{"stratified", "false"}, {"shuffle", "false"}})) == "who", "rows divided in file order are marked as well");
+    auto policy = PolicyOf(use, {});
+    Check(policy && cyxwiz::TrainingSplitPolicyFromJson({{"training_split", cyxwiz::TrainingSplitPolicyJson(*policy)}})->group_column == "who",
+          "the pipeline run is given the column");
+    policy->group_column.clear();
+    Check(!cyxwiz::TrainingSplitPolicyJson(*policy).contains("group_column"), "a split without one is written as it was");
+}
+
 // The classes' numbers: Train's from 0 in the usual order (names sorted,
 // numbers in number order), never kept as they are; then the others.
 void CheckWholeClassNumbers() {
@@ -427,6 +626,58 @@ void CheckPartitionFingerprint() {
     Check(supplied.policy.group_column.empty(), "every role supplied: nothing is split, no group column");
 }
 
+// Run Test on a graph whose Data Split was changed: each row's part is the one it
+// had in the run, whatever keeps the rows together now.
+void CheckTrainedSplitTaken() {
+    const auto table = [] {
+        arrow::StringBuilder who, session, kind;
+        for (int row = 0; row < 24; ++row) {
+            (void)who.Append("s" + std::to_string(row % 8));
+            (void)session.Append("t" + std::to_string(row / 4));
+            (void)kind.Append(row % 2 ? "a" : "b");
+        }
+        return arrow::Table::Make(arrow::schema({arrow::field("who", arrow::utf8()), arrow::field("session", arrow::utf8()),
+                                                 arrow::field("kind", arrow::utf8())}),
+                                  {who.Finish().ValueOrDie(), session.Finish().ValueOrDie(), kind.Finish().ValueOrDie()});
+    }();
+    const auto run = [](const std::string& group) {
+        cyxwiz::TrainingConfiguration config;
+        config.train_ratio = 0.6f;
+        config.val_ratio = config.test_ratio = 0.2f;
+        config.stratified = true;
+        auto& roles = config.dataset_roles;
+        roles.policy.stratified = roles.manifest.stratified = true;
+        roles.policy.method = roles.manifest.split_method = cyxwiz::PartitionSplitMethod::Stratified;
+        cyxwiz::SetSplitGroupColumn(roles, group);
+        return config;
+    };
+    const auto parts = [&](const cyxwiz::TrainingConfiguration& config) { return cyxwiz::RunRowParts(config, table, "kind"); };
+    for (const auto& [trained, now, says] : {std::tuple<std::string, std::string, std::string>{"who", "", "the rows of each 'who' in one part"},
+                                             {"", "who", "no rows kept together"},
+                                             {"who", "session", "the rows of each 'who' in one part"}}) {
+        const auto was = run(trained);
+        auto config = run(now);
+        const std::string what = "trained with '" + trained + "', now '" + now + "'";
+        Check(parts(config) != parts(was), what + ": other rows would be tested");
+        const std::string said = cyxwiz::TakeTrainedSplit(was, config);
+        Check(said.find(says) != std::string::npos && said.find("0.60 / 0.20 / 0.20, seed 42") != std::string::npos, what + ": " + said);
+        Check(parts(config) == parts(was), what + ": the rows the run left out are tested");
+        const auto& policy = config.dataset_roles.policy;
+        Check(policy.group_column == trained && policy.stratified == trained.empty() && policy.method == was.dataset_roles.policy.method &&
+                  config.dataset_roles.manifest.group_column == trained,
+              what + ": the split is recorded as the run's");
+        Check(cyxwiz::TakeTrainedSplit(was, config).empty(), what + ": the same split says nothing");
+    }
+    // A checkpoint keeps what the split did: with a group, not by class.
+    auto kept = run("who"), config = run("who");
+    kept.stratified = false;
+    const std::string said = cyxwiz::TakeTrainedSplit(kept, config);
+    Check(said.empty(), "the same split read from a checkpoint says nothing: " + said);
+    kept.split_seed = 7;
+    const std::string seed = cyxwiz::TakeTrainedSplit(kept, config);
+    Check(seed.find("seed 7)") != std::string::npos && config.split_seed == 7, "another seed alone: " + seed);
+}
+
 }  // namespace
 
 int main() {
@@ -447,7 +698,11 @@ int main() {
     CheckWholeClasses();
     CheckWholeClassesRefused();
     CheckWholeClassNumbers();
+    CheckTableKeptTogether();
+    CheckKeptTogetherRefused();
+    CheckWhichColumn();
     CheckPartitionFingerprint();
+    CheckTrainedSplitTaken();
     if (failures) {
         std::cerr << failures << " check(s) failed\n";
         return 1;

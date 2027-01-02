@@ -12,6 +12,7 @@
 #include "../core/fitted_state_presentation.h"
 #include "../core/node_presets.h"
 #include "../core/properties_presentation.h"
+#include "data_loader_run_hooks.h"
 #include "node_config_dialog.h"
 #include "properties_node_editors.h"
 #include "properties_truth.h"
@@ -19,6 +20,7 @@
 namespace cyxwiz {
 class LiveGraphCompile;
 struct ActiveModelInfo;
+class DataLoaderFacts;
 struct NormalizeRunView;
 }  // namespace cyxwiz
 
@@ -40,6 +42,7 @@ public:
     bool IsDialogBusy() const { return active_dialog_ && active_dialog_->IsBusy(); }
     // A node's configuration dialog is open.
     bool HasOpenDialog() const { return active_dialog_ && active_dialog_->IsOpen(); }
+    bool DialogReadsLiveCompile() const { return HasOpenDialog() && active_dialog_->ReadsLiveCompile(); }
     Properties();
     ~Properties();
 
@@ -91,6 +94,9 @@ public:
     // Opens Data Studio's ML readiness (the Data Split card's "Show the split").
     void SetOpenReadinessCallback(std::function<void()> callback) { open_readiness_ = std::move(callback); }
 
+    // What the Data Loader's dialog asks a run's side for (data_loader_run_hooks.h).
+    void SetDataLoaderRunHooks(DataLoaderRunHooks hooks) { loader_hooks_ = std::move(hooks); }
+
     void SetBackendPlacementFacts(
         std::vector<properties_truth::BackendPlacementTruthFact> facts);
     void ClearBackendPlacementFacts();
@@ -102,6 +108,11 @@ private:
     void RefreshView(MLNode& node);
     void BuildView(MLNode& node, std::optional<cyxwiz::NodeMetadata>& metadata, View& view);
     void RefreshDatasetFacts();
+    // A Data Loader (properties_data_loader.cpp): what is known of its data,
+    // its pins above its settings, and how a run ends in one row.
+    void RefreshLoaderFacts(const MLNode& node);
+    void RenderLoaderPins(MLNode& node);
+    void RenderStopAfter(MLNode& node, const cyxwiz::properties_view::Setting& row);
 
     void RenderEmpty();
     void RenderHeader(MLNode& node);
@@ -165,6 +176,11 @@ private:
     uint64_t voice_activity_serial_ = 0;  // cyxwiz::KnownVoiceActivitySerial() when last looked
     std::chrono::steady_clock::time_point facts_time_{};
     std::vector<properties_truth::BackendPlacementTruthFact> backend_placement_facts_;
+    // Of the selected Data Loader, as the dataset facts are refreshed.
+    std::unique_ptr<cyxwiz::DataLoaderFacts> loader_facts_;
+    int loader_facts_node_ = -1;
+    std::chrono::steady_clock::time_point loader_facts_time_{};
+    DataLoaderRunHooks loader_hooks_;
 
     // Per-frame: the truths drawn on a row (the rest is listed read-only).
     std::set<std::string> shown_truth_keys_;

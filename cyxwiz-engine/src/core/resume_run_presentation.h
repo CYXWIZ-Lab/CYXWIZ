@@ -7,6 +7,7 @@
 // on the Training Dashboard. Pure: files and data, no ImGui.
 
 #include "graph_model.h"
+#include "loader_settings.h"
 #include "training_checkpoint.h"
 
 #include <filesystem>
@@ -24,6 +25,7 @@ struct ResumeRunRequest {
     int epochs = 0;
     int batch_size = 0;
     int grad_accum_steps = 1;
+    LoaderSettings loader;  // its Stop after and the validation's batch size are compared
     // Every built-in loss's weight by its node (TOFIX251 251.15), so a resume
     // of a run with several losses names a changed weight.
     std::map<int, float> loss_weights;
@@ -98,9 +100,8 @@ struct ResumedEpoch {
     std::optional<double> train_measure, val_measure;
 };
 // The epochs 1 .. completed_epoch of a resumed run's restored histories
-// (`restored`: the histories, completed_epoch and plan.validation_freq). The
-// validation series hold the epochs that validated: every epoch when they are
-// as long as the training series, else the epochs validation_freq divides.
+// (`restored`: the histories, completed_epoch and validated_epochs, the epochs
+// the validation series' values are of).
 std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored);
 
 }  // namespace cyxwiz

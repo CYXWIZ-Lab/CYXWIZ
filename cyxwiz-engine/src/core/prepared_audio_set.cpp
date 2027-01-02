@@ -1,6 +1,7 @@
 #include "prepared_audio_set.h"
 
 #include "algorithms/arrayfire_host_materialization.h"
+#include "algorithms/sequential_mono_reader.h"
 #include "audio_clip_policy.h"
 #include "audio_features.h"
 #include "audio_manifest.h"
@@ -9,6 +10,7 @@
 #include "path_text.h"
 #include "prepared_audio_reader.h"
 #include "project_cache_dir.h"
+#include "recording_steps.h"
 #include "sha256_digest.h"
 #include "task_list_presentation.h"
 #include "waveform_batch.h"
@@ -104,89 +106,6 @@ private:
     uint64_t hash_ = 0xCBF29CE484222325ull;
 };
 
-std::string Number(double value) {
-    char text[32];
-    std::snprintf(text, sizeof(text), "%.9g", value);
-    return text;
-}
-
-const char* OnOff(bool on) { return on ? "1" : "0"; }
-
-// The options that are on, each named only then: the sets made before them
-// keep their keys.
-std::string OptionsText(const AudioFeatureOptions& options) {
-    std::string text;
-    if (options.preemphasis != 0.0f) text += " preemphasis=" + Number(options.preemphasis);
-    if (options.pcen) {
-        const audio::PcenSpec& p = *options.pcen;
-        text += " pcen_gain=" + Number(p.gain) + " pcen_bias=" + Number(p.bias) + " pcen_power=" + Number(p.power) +
-                " pcen_time_constant=" + Number(p.time_constant) + " pcen_epsilon=" + Number(p.epsilon);
-    }
-    const auto values = AudioFrameValueFlags(options.frame_values);
-    for (size_t i = 0; i < values.size(); ++i)
-        if (values[i]) text += std::string(" add=") + kAudioFrameValueWords[i];
-    if (options.frame_values.rolloff) text += " rolloff_share=" + Number(options.frame_values.rolloff_share);
-    return text;
-}
-
-// Every setting of the feature node, in words: another value is another set.
-// The deltas and the options are named only when there are some, so the sets
-// made before them keep their keys.
-std::string FeatureText(const AudioPreprocessingConfig& features) {
-    const audio::AudioFeatureSpec& s = features.spec;
-    if (features.feature_type == AudioFeatureType::Pitch) {
-        // Of the Mel only what places the frames: another Mel on the same
-        // frames has the same pitch.
-        const audio::PitchSpec& p = features.pitch.value().spec;
-        return std::string("feature=") + AudioFeatureName(features.feature_type) + " n_fft=" + std::to_string(s.n_fft) +
-               " hop=" + std::to_string(s.HopLength()) + " center=" + (s.center ? "1" : "0") +
-               " pad=" + kAudioPadWords.at(static_cast<size_t>(s.pad_mode)) + " f_min=" + Number(p.f_min) +
-               " f_max=" + Number(p.f_max) + " threshold=" + Number(p.threshold) +
-               " pitch_version=" + std::to_string(p.pitch_version);
-    }
-    if (features.feature_type == AudioFeatureType::KaldiFilterbank) {
-        const audio::KaldiFbankSpec& k = features.options.kaldi;
-        return std::string("feature=") + AudioFeatureName(features.feature_type) +
-               " frame_length_ms=" + Number(k.frame_length_ms) + " frame_shift_ms=" + Number(k.frame_shift_ms) +
-               " window=" + kAudioKaldiWindowWords.at(static_cast<size_t>(k.window)) +
-               " preemphasis=" + Number(k.preemphasis) + " remove_dc_offset=" + OnOff(k.remove_dc_offset) +
-               " round_to_power_of_two=" + OnOff(k.round_to_power_of_two) + " snip_edges=" + OnOff(k.snip_edges) +
-               " n_mels=" + std::to_string(k.n_mels) + " f_min=" + Number(k.f_min) + " f_max=" + Number(k.f_max) +
-               " power=" + OnOff(k.use_power) + " log=" + OnOff(k.use_log) +
-               " sixteen_bit=" + OnOff(features.options.kaldi_sixteen_bit);
-    }
-    if (features.feature_type == AudioFeatureType::Chroma)
-        return std::string("feature=") + AudioFeatureName(features.feature_type) + " n_fft=" + std::to_string(s.n_fft) +
-               " win_length=" + std::to_string(s.WinLength()) + " hop=" + std::to_string(s.HopLength()) +
-               " window=" + kAudioWindowWords.at(static_cast<size_t>(s.window)) + " center=" + OnOff(s.center) +
-               " pad=" + kAudioPadWords.at(static_cast<size_t>(s.pad_mode)) +
-               " classes=" + std::to_string(features.options.chroma_classes) +
-               " tuning=" + Number(features.options.chroma_tuning);
-    const std::string deltas = features.deltas == AudioDeltas::None
-                                   ? std::string()
-                                   : std::string(" deltas=") + kAudioDeltaWords.at(static_cast<size_t>(features.deltas)) +
-                                         " delta_win_length=" + std::to_string(features.delta_win_length);
-    return std::string("feature=") + AudioFeatureName(features.feature_type) + " n_fft=" + std::to_string(s.n_fft) +
-           " win_length=" + std::to_string(s.WinLength()) + " hop=" + std::to_string(s.HopLength()) +
-           " window=" + kAudioWindowWords.at(static_cast<size_t>(s.window)) + " center=" + (s.center ? "1" : "0") +
-           " pad=" + kAudioPadWords.at(static_cast<size_t>(s.pad_mode)) + " power=" + Number(s.power) +
-           " n_mels=" + std::to_string(s.n_mels) + " f_min=" + Number(s.f_min) + " f_max=" + Number(s.f_max) +
-           " mel_scale=" + kAudioMelScaleWords.at(static_cast<size_t>(s.mel_scale)) +
-           " mel_norm=" + kAudioMelNormWords.at(static_cast<size_t>(s.mel_norm)) +
-           " scale=" + kAudioScaleWords.at(static_cast<size_t>(s.scale)) + " floor=" + Number(s.floor) +
-           " top_db=" + Number(s.top_db) + " n_mfcc=" + std::to_string(s.n_mfcc) + deltas + OptionsText(features.options);
-}
-
-// The Voice Activity node's settings and the frames they are judged on.
-std::string VoiceActivityText(const AudioVoiceActivity& activity, int sample_rate) {
-    const audio::AudioFeatureSpec frames = AudioActivityFrames(sample_rate);
-    return std::string("voice_activity=") + kAudioTrimWords.at(static_cast<size_t>(activity.trim)) +
-           " threshold=" + Number(activity.spec.threshold) + " range_db=" + Number(activity.spec.range_db) +
-           " shortest_ms=" + Number(activity.spec.shortest_ms) + " hold_ms=" + Number(activity.spec.hold_ms) +
-           " n_fft=" + std::to_string(frames.n_fft) + " win_length=" + std::to_string(frames.WinLength()) +
-           " hop=" + std::to_string(frames.HopLength());
-}
-
 // KnownVoiceActivity's answers, by recordings, rate and settings.
 struct ActivityAnswers {
     std::mutex mutex;
@@ -249,26 +168,40 @@ std::string PreparedAudioDeviceId() {
     return std::string("arrayfire_") + NeuralDevicePlatformName(device.platform) + ":" + name;
 }
 
+namespace {
+
+// The entry's recordings as they were loaded, with the ones a graph leaves out
+// (AudioManifest::whole): another choice of them prepares nothing again.
+const AudioManifest& Recordings(const DataRegistry::AudioDatasetEntry& entry) {
+    return entry.manifest->whole ? *entry.manifest->whole : *entry.manifest;
+}
+
+}  // namespace
+
 std::string PreparedAudioSetKey(const DataRegistry::AudioDatasetEntry& entry, const PreparedAudioSpec& spec,
                                 const std::string& device) {
     if (!entry.manifest) throw std::invalid_argument("the recordings were not loaded");
     std::string text = std::string(kFormat) + "\nkind=" + PreparedAudioKindWord(spec.kind) +
                        "\nrecordings=" + entry.manifest->fingerprint + "\nrate=" + std::to_string(spec.sample_rate) +
                        "\ndsp=" + std::to_string(audio::kDspVersion) + "\ndevice=" + device;
+    // A file that did not open is not in the set, and may open next time.
+    for (const AudioManifestRow& row : entry.manifest->rows)
+        if (row.unusable.starts_with(audio::kNotOpened)) text += "\nnot_opened=" + row.path;
     // Named only when there is one: the sets made before it keep their keys.
-    if (spec.features.voice_activity)
-        text += "\n" + VoiceActivityText(*spec.features.voice_activity, spec.sample_rate);
+    if (HasRecordingSteps(spec.features)) text += "\n" + RecordingStepsText(spec.features, spec.sample_rate);
+    // The rows a graph leaves out are in the set all the same, so which they are
+    // is no part of the key.
     // A waveform set holds every recording whole at the rate: the clip
     // policy and the features are the batches' business.
     if (spec.kind == PreparedAudioKind::Features) {
         text += std::string("\nclip=") + AudioClipModeWord(spec.clip_mode);
         if (spec.clip_mode != AudioClipMode::Whole) text += "\ncap=" + std::to_string(spec.clip_samples);
-        text += "\n" + FeatureText(spec.features);
+        text += "\n" + AudioFeatureText(spec.features);
         // Centre windows of recordings at another rate are read from a block
         // before them since TOFIX251 251.10d (audit 2), so they equal the
         // whole recording resampled: the sets made before hold other values.
         if (spec.clip_mode == AudioClipMode::Centre &&
-            std::any_of(entry.manifest->rows.begin(), entry.manifest->rows.end(), [&](const AudioManifestRow& row) {
+            std::any_of(Recordings(entry).rows.begin(), Recordings(entry).rows.end(), [&](const AudioManifestRow& row) {
                 return row.Usable() && row.sample_rate != spec.sample_rate &&
                        RecordingSamples(row, spec.sample_rate) > spec.clip_samples;
             }))
@@ -316,9 +249,7 @@ std::string VoiceActivityKeptWholeText(const PreparedAudioActivity& activity) {
 uint64_t PreparedAudioClipWorkingBytes(int64_t samples, const PreparedAudioSpec& spec) {
     const auto n = static_cast<uint64_t>(std::max<int64_t>(1, samples));
     uint64_t bytes = n * sizeof(float) * 3;  // decoded, uploaded, resampled
-    // The marks spread to samples, the order they leave, the trimmed clip and
-    // the bands' power: its spectra are computed in blocks bounded there.
-    if (spec.features.voice_activity) bytes += n * sizeof(float) * 6;
+    bytes += RecordingStepsBytes(spec.features, n);
     if (spec.kind != PreparedAudioKind::Features) return bytes;
     // A Kaldi Filterbank frames in blocks it bounds itself: counted as if it
     // held every frame at once.
@@ -372,21 +303,24 @@ PreparedAudioSet::~PreparedAudioSet() {
 namespace {
 
 // A part's PreparedAudioActivity in its batch's metadata: "recorded kept
-// kept_whole shortest longest".
+// kept_whole shortest longest shorter".
 std::string ActivityText(const PreparedAudioActivity& a) {
     return std::to_string(a.recorded) + " " + std::to_string(a.kept) + " " + std::to_string(a.kept_whole) + " " +
-           std::to_string(a.shortest) + " " + std::to_string(a.longest);
+           std::to_string(a.shortest) + " " + std::to_string(a.longest) + " " + std::to_string(a.shorter);
 }
 
 bool ReadActivity(const std::string& text, PreparedAudioActivity& a) {
     std::istringstream in(text);
-    return static_cast<bool>(in >> a.recorded >> a.kept >> a.kept_whole >> a.shortest >> a.longest);
+    if (!(in >> a.recorded >> a.kept >> a.kept_whole >> a.shortest >> a.longest)) return false;
+    if (!(in >> a.shorter)) a.shorter = -1;
+    return true;
 }
 
 void AddActivity(PreparedAudioActivity& total, const PreparedAudioActivity& part) {
     total.recorded += part.recorded;
     total.kept += part.kept;
     total.kept_whole += part.kept_whole;
+    total.shorter = total.shorter < 0 || part.shorter < 0 ? -1 : total.shorter + part.shorter;
     total.shortest = total.shortest == 0 ? part.shortest : std::min(total.shortest, part.shortest);
     total.longest = std::max(total.longest, part.longest);
 }
@@ -607,36 +541,6 @@ std::shared_ptr<arrow::RecordBatch> MakeBatch(const std::shared_ptr<arrow::Schem
     return arrow::RecordBatch::Make(schema, n, {id_array, length_array, list});
 }
 
-// The clips without their silence: `waves` (samples, clips) at the rate, each
-// clip's `own` samples in and what is left of them out, `counted` told of both.
-// A clip with nothing above its background stays as it is: taking its row out
-// would change the split.
-af::array WithoutSilence(const af::array& waves, std::vector<int32_t>& own, int sample_rate,
-                         const AudioVoiceActivity& activity, PreparedAudioActivity& counted) {
-    const auto clips = static_cast<dim_t>(own.size());
-    const audio::AudioFeatureSpec frames = AudioActivityFrames(sample_rate);
-    const af::array lengths(clips, own.data());
-    af::array kept;
-    const af::array trimmed = audio::TrimSilence(waves, lengths, audio::VoiceActivity(waves, lengths, frames, activity.spec),
-                                                 frames, activity.trim, kept);
-    const af::array nothing = af::tile(af::moddims(kept, 1, clips) < 1, static_cast<unsigned>(waves.dims(0)));
-    af::array out = af::select(nothing, waves, trimmed);
-    out.eval();
-    std::vector<int32_t> left(own.size());
-    MaterializeArrayFireToHost(kept.as(s32), left.data(), ArrayFireHostSyncCategory::OutputMaterialization,
-                               "PrepareAudioSet", "arrayfire_one_value_per_clip", "prepared_audio_set_write",
-                               "the samples a Voice Activity leaves of each recording of a chunk");
-    for (size_t c = 0; c < own.size(); ++c) {
-        counted.recorded += own[c];
-        if (left[c] < 1) ++counted.kept_whole;
-        else own[c] = left[c];
-        counted.kept += own[c];
-        counted.shortest = counted.shortest == 0 ? own[c] : std::min<int64_t>(counted.shortest, own[c]);
-        counted.longest = std::max<int64_t>(counted.longest, own[c]);
-    }
-    return out;
-}
-
 // The usable rows of the manifest in chunks of at most `clips_for(longest)`
 // recordings, the longest being the chunk's longest recording.
 std::vector<std::vector<size_t>> Chunks(const std::vector<size_t>& rows, const std::function<int64_t(size_t)>& samples_of,
@@ -668,7 +572,7 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
         result.error = "the recordings were not loaded";
         return result;
     }
-    const AudioManifest& manifest = *entry.manifest;
+    const AudioManifest& manifest = Recordings(entry);
     const bool features = spec.kind == PreparedAudioKind::Features;
     const std::string device = PreparedAudioDeviceId();
     const std::string key = PreparedAudioSetKey(entry, spec, device);
@@ -707,28 +611,28 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
         minimum = AudioFeatureLeastSamples(node, rate);
     }
     const std::optional<AudioVoiceActivity>& activity = spec.features.voice_activity;
-    if (activity) {
-        const audio::AudioFeatureSpec frames = AudioActivityFrames(rate);
-        if (const std::string wrong = audio::ValidateVoiceActivity(activity->spec, frames); !wrong.empty()) {
-            result.error = "the silence cannot be found: " + wrong;
-            return result;
-        }
+    const bool steps = HasRecordingSteps(spec.features);
+    if (std::string wrong = RecordingStepsRefusal(spec.features, rate); !wrong.empty()) {
+        result.error = std::move(wrong);
+        return result;
     }
     const size_t fixed = fixed_frames * bins;
-    // Whether a recording is read from its start to its end: silence is judged
-    // against all of it, and the clip is then cut from what is left.
-    const bool read_whole = !features || spec.clip_mode == AudioClipMode::Whole || activity;
+    // Whether a recording is read from its start to its end: its silence is
+    // judged against all of it, its level is measured over all of it, and the
+    // clip is then cut from what is left.
+    const bool read_whole = !features || spec.clip_mode == AudioClipMode::Whole || steps;
     const auto item = arrow::field("item", arrow::float32(), false);
     const auto schema = arrow::schema(
         {arrow::field("row_id", arrow::int64(), false), arrow::field("length", arrow::int32(), false),
          arrow::field(features ? "features" : "waveform",
                       fixed > 0 ? arrow::fixed_size_list(item, static_cast<int32_t>(fixed)) : arrow::list(item), false)},
         Metadata({"format", "key", "kind", "bins", "fixed_frames", "rows", "device", "sample_rate", "clip", "settings",
-                  "voice_activity"},
+                  "voice_activity", "level"},
                  {kFormat, key, PreparedAudioKindWord(spec.kind), std::to_string(bins), std::to_string(fixed_frames),
                   std::to_string(rows.size()), device, std::to_string(rate), AudioClipModeWord(spec.clip_mode),
-                  features ? FeatureText(node) : std::string("waveform"),
-                  activity ? VoiceActivityText(*activity, rate) : std::string()}));
+                  features ? AudioFeatureText(node) : std::string("waveform"),
+                  activity ? VoiceActivityText(*activity, rate) : std::string(),
+                  spec.features.level ? LevelStepText(*spec.features.level) : std::string()}));
 
     // The samples each recording gives a chunk: its window (Head, Centre) or
     // all of it at the rate.
@@ -771,8 +675,7 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
             // long, or as long as its longest clip.
             std::vector<int32_t> own(n);
             int64_t samples = !read_whole ? spec.clip_samples
-                              : activity  ? std::max(minimum, MinimumClipSamples(AudioActivityFrames(rate)))
-                                          : minimum;
+                                          : std::max(minimum, RecordingStepsLeastSamples(spec.features, rate));
             for (size_t i = 0; i < n; ++i) {
                 const int64_t length =
                     audio::ResampledLength(static_cast<int64_t>(clips[i].samples.size()), clips[i].sample_rate, rate) -
@@ -787,7 +690,7 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
             std::vector<float> values;
             PreparedAudioActivity counted;
             const bool at_rate = std::all_of(clips.begin(), clips.end(), [&](const AudioData& c) { return c.sample_rate == rate; });
-            if (!features && at_rate && !activity) {
+            if (!features && at_rate && !steps) {
                 // Nothing to compute: the decoded samples as they are.
                 for (size_t i = 0; i < n; ++i) {
                     values.insert(values.end(), clips[i].samples.begin(), clips[i].samples.begin() + own[i]);
@@ -796,24 +699,35 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
                 lengths = own;
             } else {
                 WaveformBatch waves = MakeWaveformBatch(kUploader, clips, ids, rate, samples, skips);
-                if (activity) {
-                    af::array left = WithoutSilence(af::moddims(waves.waveform.GetRowMajorFlatArray(),
-                                                                static_cast<dim_t>(samples), static_cast<dim_t>(n)),
-                                                    own, rate, *activity, counted);
+                if (steps) {
+                    af::array left = RunRecordingSteps(af::moddims(waves.waveform.GetRowMajorFlatArray(),
+                                                                   static_cast<dim_t>(samples), static_cast<dim_t>(n)),
+                                                       own, rate, spec.features, counted);
                     if (features) {
                         // The clips, cut from what is left as from recordings
-                        // made without the silence.
+                        // that were like this from the start.
                         const bool whole = spec.clip_mode == AudioClipMode::Whole;
                         std::vector<int64_t> first(n);
                         int64_t longest = whole ? minimum : spec.clip_samples;
+                        bool from_start = true;
                         for (size_t i = 0; i < n; ++i) {
                             const AudioClipWindow window = AudioClipWindowOf(spec.clip_mode, own[i], spec.clip_samples, false, 0,
                                                                              static_cast<int64_t>(chunk[i]));
                             first[i] = static_cast<int64_t>(i) * samples + window.first;
+                            from_start = from_start && window.first == 0;
                             own[i] = static_cast<int32_t>(window.samples);
                             if (whole) longest = std::max(longest, window.samples);
                         }
-                        left = GatherPreparedRows(af::flat(left), first, own, longest, 1);
+                        if (from_start) {
+                            // Whole columns: on ArrayFire's CPU backend the
+                            // gather takes longer than the features.
+                            const af::seq front(0.0, static_cast<double>(std::min(longest, samples) - 1));
+                            af::array clip = af::constant(0.0f, static_cast<dim_t>(longest), static_cast<dim_t>(n));
+                            clip(front, af::span) = left(front, af::span);
+                            left = clip;
+                        } else {
+                            left = GatherPreparedRows(af::flat(left), first, own, longest, 1);
+                        }
                         samples = longest;
                     }
                     waves.waveform = Tensor::FromRowMajorFlatArray(af::flat(left), {n, static_cast<size_t>(samples)});

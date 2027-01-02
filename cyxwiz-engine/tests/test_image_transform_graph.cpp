@@ -27,6 +27,7 @@
 #include <stdexcept>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -37,6 +38,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 // Graph-only: no file loaders.
@@ -828,7 +830,7 @@ void CheckQualityAnalyzer() {
     // Defaults: the flat image fails blur and contrast, the copy is a duplicate.
     const auto config = Compile({quality, resize16}, ce, "quality_graph");
     Check(config.is_valid, "an analyzed dataset trains; errors:\n" + Errors(config));
-    std::vector<std::string> excluded = config.image_excluded_files;
+    std::vector<std::string> excluded = config.excluded_files;
     std::sort(excluded.begin(), excluded.end());
     std::vector<std::string> expected = {copy.string(), flat.string()};
     std::sort(expected.begin(), expected.end());
@@ -848,7 +850,7 @@ void CheckQualityAnalyzer() {
     // A check turned off changes the verdict without a new analysis.
     const auto lenient = Compile(
         {{gui::NodeType::QualityAnalyzer, "Quality", {{"duplicate_check", "false"}}}, resize16}, ce, "quality_graph");
-    Check(lenient.is_valid && lenient.image_excluded_files == std::vector<std::string>({flat.string()}),
+    Check(lenient.is_valid && lenient.excluded_files == std::vector<std::string>({flat.string()}),
           "duplicates off: only the flat image is left out");
 
     CheckRefused({{gui::NodeType::QualityAnalyzer, "Quality", {{"brightness_min", "230"}}}, resize16}, "Quality",
@@ -866,6 +868,9 @@ void CheckQualityAnalyzer() {
                  "Quality", "changed since the analysis", "a new Resize size", ce, "quality_graph");
     WriteBmp(root / "a" / "new.bmp", side, [](int r, int c) { return Texture(99, r, c); });
     CheckRefused({analyzed, resize16}, "Quality", "changed since the analysis", "an added image", ce, "quality_graph");
+    // The folder's write time tells of a change (FolderStamp), and moves with the
+    // system clock: up to 16 ms a tick on Windows, longer than the compile above.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
     fs::remove(root / "a" / "new.bmp");
     Check(Compile({analyzed, resize16}, ce, "quality_graph").is_valid, "removing it again matches the analysis");
 
@@ -878,7 +883,7 @@ void CheckQualityAnalyzer() {
         cyxwiz::PrepareImageSet(entry, cyxwiz::PreparedImageSpecFrom(resize)).set, 8, {0.5f, 0.5f, 0.0f, false, 7}, false, 7);
     batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     Check(batcher.GetNumSamples() + batcher.SamplesIn(cyxwiz::BatcherPhase::Val) == 8, "8 images before the filter");
-    batcher.ExcludeFiles(config.image_excluded_files);
+    batcher.ExcludeFiles(config.excluded_files);
     Check(batcher.GetNumSamples() == 3 && batcher.SamplesIn(cyxwiz::BatcherPhase::Val) == 3, "6 images after it, split 3 + 3");
 
     // As the canvas builds it: Data Input -> Quality Analyzer -> Data Split ->
@@ -929,7 +934,7 @@ void CheckQualityAnalyzer() {
                 origin_errors += issue.message + "\n";
         }
         Check(origin_errors.empty(), "the Split sees the Data Input through the filter:\n" + origin_errors);
-        Check(wired.image_excluded_files.size() == 2,
+        Check(wired.excluded_files.size() == 2,
               "the canvas graph leaves out the same 2 files; errors:\n" + Errors(wired));
     }
 

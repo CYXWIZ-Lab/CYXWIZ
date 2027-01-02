@@ -9,6 +9,7 @@
 #include "pair_scores_chart.h"
 #include "test_executor.h"
 
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -74,11 +75,14 @@ struct View {
     bool classification = false;   // the class tabs apply
     std::string headline;          // "Accuracy 61.04%", "MAE 0.1234", "Token accuracy 41.20%"
     Tone headline_tone = Tone::Neutral;
-    std::string subtitle;          // "5,311 test samples, 1.50 s"
+    // "The best validation checkpoint, epoch 26, on 36 test samples of
+    // tiny_speech, 0.04 s"; without what is not known "5,311 test samples, 1.50 s"
+    std::string subtitle;
     std::string note;              // quick test, 1-NN explanation
     Tone note_tone = Tone::Neutral;  // Warning: a part was tested, or a figure is missing
     std::vector<Chip> chips;
-    std::vector<MeasureTile> measure_tiles;  // the model's own measure and its figures; empty: none to show so
+    std::shared_ptr<const RunMeasureTable> measure_table;  // the measure's figures that read best as a table; null: none
+    std::vector<MeasureTile> measure_tiles;  // the model's own measure (without a table) and its other figures
     PairScoresChart pair_scores;             // Pair Metrics over every pair of the test rows
     std::vector<Tile> tiles;
     std::vector<std::pair<std::string, std::string>> facts;  // best / worst classes, pair and retrieval metrics, regression bias
@@ -86,7 +90,7 @@ struct View {
     MatrixView matrix;
     size_t correct = 0;
     std::vector<int> mistakes;     // indices of misclassified test samples, most confident first
-    std::vector<int> largest_errors;  // regression: every kept row, largest mean |error| first
+    std::vector<int> largest_errors;  // regression: every kept row, largest row error first (TestingMetrics::row_errors, else the mean |error|)
     std::vector<ComparisonRow> comparison;
     std::string comparison_note;
 };

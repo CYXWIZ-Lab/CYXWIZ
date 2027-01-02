@@ -111,9 +111,34 @@ void CheckMoves() {
     Check(!ir::MoveRefusal(v, 3, 0).empty(), "the flip before CLAHE is refused");
     Check(!ir::MoveRefusal(v, 2, 5).empty(), "nothing after Normalize");
     // Dropping a step after itself or after the row before it changes nothing.
-    Check(ir::MoveChangesNothing(v, 4, 3) && ir::MoveChangesNothing(v, 4, 4), "the blur after the flip or itself: no change");
-    Check(ir::MoveChangesNothing(v, 1, 0) && ir::MoveChangesNothing(v, 1, -1), "CLAHE after the Resize: no change");
-    Check(!ir::MoveChangesNothing(v, 4, 2) && !ir::MoveChangesNothing(v, 2, -1), "real moves change the order");
+    const cyxwiz::recipe::Recipe page(9, {}, ir::StepsOf(v, 1));
+    Check(page.MoveChangesNothing(4, 3) && page.MoveChangesNothing(4, 4), "the blur after the flip or itself: no change");
+    Check(page.MoveChangesNothing(1, 0) && page.MoveChangesNothing(1, -1), "CLAHE after the Resize: no change");
+    Check(!page.MoveChangesNothing(4, 2) && !page.MoveChangesNothing(2, -1), "real moves change the order");
+    // The page refuses what the steps refuse, with the same words, and says
+    // nothing about a step that is dropped where it is.
+    for (size_t from = 0; from < v.rows.size(); ++from)
+        for (long long after = -1; after < static_cast<long long>(v.rows.size()); ++after)
+            Check(page.MoveRefusal(from, after) == (after == static_cast<long long>(from) || after == static_cast<long long>(from) - 1
+                                                        ? std::string() : ir::MoveRefusal(v, from, after)),
+                  "the page's refusals");
+}
+
+void CheckPage() {
+    // The page's rows are the steps', in the same groups.
+    const auto c = Graph();
+    const auto v = Build(c);
+    const cyxwiz::recipe::Recipe page(9, {}, ir::StepsOf(v, 1));
+    using cyxwiz::recipe::Group;
+    const Group groups[] = {Group::First, Group::Once, Group::Once, Group::PerBatch, Group::PerBatch, Group::Last};
+    Check(page.Rows().size() == v.rows.size() && page.Filters() == 0, "a row for every step");
+    for (size_t i = 0; i < v.rows.size(); ++i)
+        Check(page.Rows()[i].node_id == v.rows[i].node_id && page.Rows()[i].name == v.rows[i].name && page.Rows()[i].what == v.rows[i].what &&
+                  page.Rows()[i].output == v.rows[i].output_text && page.Rows()[i].group == groups[i] &&
+                  page.Rows()[i].can_move == ir::CanMove(v.rows[i]),
+              "row " + std::to_string(i) + " of the page: " + page.Rows()[i].name);
+    Check(page.Type().Subtitle().rfind(v.subtitle, 0) == 0, "its subtitle: " + page.Type().Subtitle());
+    Check(!page.Additions(Group::Once).empty() && !page.Additions(Group::PerBatch).empty(), "steps and augmentations to add");
 }
 
 void CheckPresetAndMix() {
@@ -224,6 +249,7 @@ void CheckNotReady() {
 int main() {
     CheckRows();
     CheckMoves();
+    CheckPage();
     CheckPresetAndMix();
     CheckUnsizedStep();
     CheckCuts();

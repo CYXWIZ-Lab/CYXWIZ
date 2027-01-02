@@ -72,12 +72,11 @@ Comparison CompareRuns(const TestingMetrics& a, const TestingMetrics& b) {
         bool percent, lower_is_better, show;
         bool sample_count = false;
     };
-    const bool measured_only = MeasuredInsteadOfAccuracy(b.measure);
-    const bool classification = !b.regression_mode && !b.causal_lm_mode && !measured_only;
+    const bool classification = b.Classifies();
     const Row rows[] = {
         // No loss for Test classes that are not in Train.
         {"Loss", a.test_loss, b.test_loss, false, true, std::isfinite(a.test_loss) && std::isfinite(b.test_loss)},
-        {"Accuracy", a.test_accuracy, b.test_accuracy, true, false, !b.regression_mode && !measured_only},
+        {"Accuracy", a.test_accuracy, b.test_accuracy, true, false, classification || b.causal_lm_mode},
         {"Macro precision", a.macro_precision, b.macro_precision, true, false, classification},
         {"Macro recall", a.macro_recall, b.macro_recall, true, false, classification},
         {"Macro F1", a.macro_f1, b.macro_f1, true, false, classification},
@@ -131,7 +130,7 @@ Comparison CompareRuns(const TestingMetrics& a, const TestingMetrics& b) {
         out.latest = format(r.latest);
         const double delta = (r.latest - r.previous) * scale;
         char text[64];
-        std::snprintf(text, sizeof(text), r.percent ? "%+.2f%%" : "%+.4f", delta);
+        std::snprintf(text, sizeof(text), r.percent ? "%+.2f points" : "%+.4f", delta);
         out.change = text;
         if (delta != 0.0) out.change_tone = (r.lower_is_better ? delta < 0.0 : delta > 0.0) ? Tone::Ok : Tone::Warning;
         v.rows.push_back(std::move(out));
@@ -231,9 +230,12 @@ static double RankRegressionRowsImpl(const TestingMetrics& m, RegressionRows row
                                      std::vector<int>& order, const std::function<bool()>& cancelled) {
     order.clear();
     const auto kept = KeptRegressionRows(m);
-    if (!rows.count || rows.problem || !rows.FitsView() || rows.count != kept.count || rows.width != kept.width ||
+    // Rows that have an error of their own are in its order.
+    const bool own = !m.row_errors.empty();
+    const RegressionRows ranked{0, own ? m.row_errors.size() : rows.count};
+    if (!ranked.count || rows.problem || !ranked.FitsView() || rows.count != kept.count || rows.width != kept.width ||
         (Cancellable && cancelled())) return NAN;
-    limit = std::min(limit, rows.count);
+    limit = std::min(limit, ranked.count);
     double bias = 0.0;
     size_t measured = 0;
     if (!limit) {
@@ -257,12 +259,13 @@ static double RankRegressionRowsImpl(const TestingMetrics& m, RegressionRows row
     };
     std::vector<Entry> heap;
     std::vector<double> errors;
-    if (limit == rows.count) errors.reserve(rows.count);
+    if (limit == ranked.count) errors.reserve(ranked.count);
     else heap.reserve(limit);
-    for (size_t row = 0; row < rows.count; ++row) {
+    for (size_t row = 0; row < std::max(rows.count, ranked.count); ++row) {
+        if (Cancellable && own && row && row % 4096 == 0 && cancelled()) return NAN;
         double absolute = 0.0;
         size_t count = 0;
-        for (size_t target = 0; target < rows.width; ++target) {
+        for (size_t target = 0; row < rows.count && target < rows.width; ++target) {
             const size_t i = row * rows.width + target;
             if (Cancellable && i && i % 4096 == 0 && cancelled()) return NAN;
             const double e = static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
@@ -272,8 +275,12 @@ static double RankRegressionRowsImpl(const TestingMetrics& m, RegressionRows row
             ++count;
         }
         measured += count;
-        const Entry item{count ? absolute / static_cast<double>(count) : -1.0, static_cast<int>(row)};
-        if (limit == rows.count) {
+        if (row >= ranked.count) continue;
+        // A model that diverged has infinite errors: first, and finite for the order's ranges.
+        const double error = own ? (std::isnan(m.row_errors[row]) ? -1.0 : std::min<double>(m.row_errors[row], (std::numeric_limits<float>::max)()))
+                                 : count ? absolute / static_cast<double>(count) : -1.0;
+        const Entry item{error, static_cast<int>(row)};
+        if (limit == ranked.count) {
             errors.push_back(item.error);
         } else if (heap.size() < limit || worse(item, heap.front())) {
             if (heap.size() == limit) {
@@ -285,7 +292,7 @@ static double RankRegressionRowsImpl(const TestingMetrics& m, RegressionRows row
         }
     }
     if (Cancellable && cancelled()) return NAN;
-    if (limit == rows.count) {
+    if (limit == ranked.count) {
         if (!OrderRegressionErrors(errors, order, cancelled)) {
             order.clear();
             return NAN;
@@ -327,9 +334,14 @@ static View BuildTestView(const TestingMetrics& m, const TestingMetrics* previou
     v.kind = m.causal_lm_mode ? "causal_lm" : m.regression_mode ? "regression"
            : MeasuredInsteadOfAccuracy(m.measure) ? m.measure->task
            : m.metric_learning_mode ? "metric_learning" : "classification";
-    v.classification = !m.causal_lm_mode && !m.regression_mode && !MeasuredInsteadOfAccuracy(m.measure);
-    v.subtitle = Count(m.total_samples) + (m.causal_lm_mode ? " windows" : " test samples") +
-                 (m.total_time_seconds > 0.0f ? ", " + Fixed(m.total_time_seconds, 2) + " s" : std::string());
+    v.classification = m.Classifies();
+    v.subtitle = Count(m.total_samples) + (m.causal_lm_mode ? " windows" : " test samples");
+    if (!m.tested_dataset.empty()) v.subtitle += " of " + m.tested_dataset;
+    if (m.total_time_seconds > 0.0f) v.subtitle += ", " + Fixed(m.total_time_seconds, 2) + " s";
+    if (!m.tested_model.empty()) {
+        v.subtitle = m.tested_model + ", on " + v.subtitle;
+        v.subtitle[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(v.subtitle[0])));
+    }
     if (m.partial && m.pair_scores)
         v.note = "Quick test: " + Count(static_cast<long long>(m.pair_scores->rows)) +
                  " rows, spread evenly over the Test part. Train > Test > Run Test covers the whole test split.";
@@ -390,15 +402,17 @@ static View BuildTestView(const TestingMetrics& m, const TestingMetrics* previou
                        {Fixed(m.weighted_f1, 4), "weighted F1"}};
         }
     }
-    // The model's own measure: its tiles (the value with its detail, then the
-    // figures that have a name), and what it means or why it is not what was
-    // asked for.
+    // The model's own measure: its table, its tiles (the value with its detail,
+    // then the figures that have a name), and what it means or why it is not what
+    // was asked for. With a table the headline alone has the value.
     if (m.measure) {
-        if (!m.test_measure.detail.empty())
+        v.measure_table = m.test_measure.table;
+        if (!m.test_measure.detail.empty() && !v.measure_table)
             v.measure_tiles.push_back(
                 {m.measure->name, ShortMeasure(m), m.test_measure.detail});
         for (const RunMeasureFigure& figure : m.test_measure.figures)
-            if (!figure.name.empty()) v.measure_tiles.push_back({figure.name, figure.text, figure.detail});
+            if (!figure.name.empty() && !(figure.in_table && v.measure_table))
+                v.measure_tiles.push_back({figure.name, figure.text, figure.detail});
         const std::string& about = m.test_measure.note.empty() ? m.measure->test_about : m.test_measure.note;
         if (!about.empty()) v.note = v.note.empty() ? about : about + " " + v.note;
     }
@@ -516,8 +530,7 @@ static View BuildTestView(const TestingMetrics& m, const TestingMetrics* previou
     // A regression's kept rows: the bias (mean of predicted - true over every
     // target value) and the rows by their mean |error|, largest first.
     if (m.regression_mode) {
-        const auto rows = KeptRegressionRows(m);
-        const double bias = RankRegressionRows(m, rows, rank_regression ? rows.count : 0, v.largest_errors);
+        const double bias = RankRegressionRows(m, KeptRegressionRows(m), rank_regression ? (std::numeric_limits<size_t>::max)() : 0, v.largest_errors);
         if (std::isfinite(bias)) {
             v.facts.emplace_back("Bias", (bias >= 0.0 ? "+" : "") + Fixed(bias, 4) +
                                              (bias > 0.0 ? " (predicts high)" : bias < 0.0 ? " (predicts low)" : ""));

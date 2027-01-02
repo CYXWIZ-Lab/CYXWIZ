@@ -334,7 +334,7 @@ struct TrainingHistory {
     std::vector<int64_t> epoch_timestamps;
 
     // The highest training accuracy and the lowest training loss of any epoch.
-    float best_accuracy = 0.0f;
+    float best_accuracy = 0.0f;  // below 0: the run has none (kNoAccuracy, run_measure.h); the file then holds none
     float best_loss = std::numeric_limits<float>::max();
     // The best epoch as the run judged it (the first epoch is 1; 0: not known)
     // and the series that chose it: "val_<measure>", "val_loss", or "loss" for
@@ -381,7 +381,7 @@ struct ModelManifest {
 
     // Training summary
     int epochs_trained = 0;
-    float final_accuracy = 0.0f;
+    float final_accuracy = 0.0f;  // as best_accuracy
     float final_loss = 0.0f;
 
     // Metadata

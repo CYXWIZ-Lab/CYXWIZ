@@ -1,4 +1,4 @@
-// Explore > Images > Viewer: zoom, pan, rotation and flip (core/image_viewer)
+// Explore > Samples > Viewer: zoom, pan, rotation and flip (core/image_viewer)
 // and the full-size pixels, histograms and channel planes (core/image_pixels).
 #include "../src/core/annotation_manager.h"
 #include "../src/core/image_pixels.h"

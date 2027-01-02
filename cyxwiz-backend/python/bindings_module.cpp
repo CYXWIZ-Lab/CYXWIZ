@@ -97,6 +97,13 @@ public:
         });
     }
 
+    std::vector<std::string> GetNoDecayNames() const override {
+        return Call("get_no_decay_names", [&]() {
+            if (py::function f = Override("get_no_decay_names")) return f().cast<std::vector<std::string>>();
+            return std::vector<std::string>{};
+        });
+    }
+
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override {
         return Call("cached_elements_per_sample", [&]() -> size_t {
             if (py::function f = Override("cached_elements_per_sample")) return f(sample_input_shape).cast<size_t>();
@@ -286,6 +293,7 @@ public:
     TensorMap GetGradients() override { return target_->GetGradients(); }
     bool HasParameters() const override { return target_->HasParameters(); }
     std::vector<std::string> GetStateNames() const override { return target_->GetStateNames(); }
+    std::vector<std::string> GetNoDecayNames() const override { return target_->GetNoDecayNames(); }
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override {
         return target_->CachedElementsPerSample(sample_input_shape);
     }
@@ -479,6 +487,9 @@ void BindModuleBase(py::module_& m) {
         .def("has_parameters", &Module::HasParameters, "Check if module has trainable parameters")
         .def("get_state_names", &Module::GetStateNames,
             "Names of the get_parameters entries kept but not trained (no gradient)")
+        .def("get_no_decay_names", &Module::GetNoDecayNames,
+            "Names of the get_parameters entries that weight decay and an L1 or L2 penalty always leave alone, "
+            "such as a learned scale")
         .def("cached_elements_per_sample", &Module::CachedElementsPerSample, py::arg("sample_input_shape"),
             "For memory estimates: elements one training forward keeps for backward beyond the output, "
             "per sample of this shape (no batch axis); 0 by default")
