@@ -123,6 +123,12 @@ struct ModuleMemory {
     bool unfused_overflow = false;
 };
 
+// An extension's layer that does not say what it holds.
+struct SilentExtension {
+    size_t compiled_layer_index = 0;
+    std::string node_name;
+};
+
 // A configuration's modules and tensors as a build would make them: every
 // compiled layer's, or those of one stage of a layer stack.
 struct ModelLayers {
@@ -130,7 +136,7 @@ struct ModelLayers {
     std::vector<BuiltModuleProvenance> provenance;  // BuildExecutableFromConfig's
     std::vector<CutState> state;                    // every tensor, in GetState's order, its shape known
     std::vector<ModuleMemory> memory;               // of the modules that hold anything
-    std::vector<std::string> silent_extensions;     // extension layers that say neither
+    std::vector<SilentExtension> silent_extensions;
     std::optional<ModelCutContract> contract;       // empty: refused, with why
     std::string no_contract;
 
@@ -142,6 +148,11 @@ struct ModelLayers {
 // those after it are not looked at.
 bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, std::string& error,
                      const ModelStageRange* stage = nullptr);
+
+// Makes `layers`, read of the same configuration, those of `stage`, taken from
+// `whole` (every layer's): what ReadModelLayers gives for the stage, with no layer
+// built again. For a caller that looks at many stages of one model.
+void TakeStageLayers(const ModelLayers& whole, const ModelStageRange& stage, ModelLayers& layers);
 
 // For the calling thread's ArrayFire device (whether the joint Adam step and a
 // layer's neural provider run there). A stage's is what its own machine holds:

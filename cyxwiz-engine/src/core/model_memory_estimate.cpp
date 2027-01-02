@@ -275,12 +275,31 @@ bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, s
                 if (const auto* gru = dynamic_cast<const GRUModule*>(module)) memory.gradient_sums = gru->GradientSumElements();
                 if (const auto* rnn = dynamic_cast<const RNNModule*>(module)) memory.gradient_sums = rnn->GradientSumElements();
                 if (entry.node_type == gui::NodeType::PluginCustom && memory.kept == 0 && memory.working == 0)
-                    layers.silent_extensions.push_back(entry.node_name);
+                    layers.silent_extensions.push_back({entry.compiled_layer_index, entry.node_name});
                 if (memory.kept || memory.working || memory.pass_gradients || memory.gradient_sums || memory.unfused_overflow)
                     layers.memory.push_back(std::move(memory));
             }
         },
         error);
+}
+
+void TakeStageLayers(const ModelLayers& whole, const ModelStageRange& stage, ModelLayers& layers) {
+    layers.first_layer = stage.first_layer;
+    layers.end_layer = stage.end_layer;
+    const auto in_stage = [&](size_t layer) { return layer >= stage.first_layer && layer < stage.end_layer; };
+    const auto take = [&](const auto& from, auto& to) {
+        to.clear();
+        std::copy_if(from.begin(), from.end(), std::back_inserter(to),
+                     [&](const auto& entry) { return in_stage(entry.compiled_layer_index); });
+    };
+    take(whole.provenance, layers.provenance);
+    take(whole.memory, layers.memory);
+    take(whole.silent_extensions, layers.silent_extensions);
+    const std::map<size_t, size_t> layer_of = CompiledLayerOfModule(whole.provenance);
+    layers.state.clear();
+    std::copy_if(whole.state.begin(), whole.state.end(), std::back_inserter(layers.state), [&](const CutState& tensor) {
+        return in_stage(layer_of.at(std::stoul(tensor.name.substr(5))));  // "layer<module>.<name>"
+    });
 }
 
 uint64_t ModelMemoryEstimate::DevicePeakBytes(bool state_in_host) const {
@@ -491,8 +510,8 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     }
 
     out.not_counted = outputs.unknown;
-    for (const std::string& name : layers.silent_extensions)
-        out.not_counted.push_back("what the extension '" + name + "' keeps for the backward pass (it does not say)");
+    for (const SilentExtension& extension : layers.silent_extensions)
+        out.not_counted.push_back("what the extension '" + extension.node_name + "' keeps for the backward pass (it does not say)");
     for (const CutLoss& loss : contract.losses)
         if (loss.needs_reference_model)
             out.not_counted.push_back("the frozen reference model and the extra forward passes of '" + loss.label + "'");

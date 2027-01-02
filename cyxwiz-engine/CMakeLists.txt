@@ -4495,6 +4495,19 @@ set_target_properties(test_model_stage_split PROPERTIES
 )
 add_test(NAME test_model_stage_split COMMAND test_model_stage_split)
 
+# ===== Test: Stage Fit (where a model may be cut and which parts fit a machine) =====
+add_executable(test_stage_fit
+    tests/test_stage_fit.cpp
+    src/gui/node_type_import_registry.cpp
+)
+target_link_libraries(test_stage_fit PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile.
+if(MSVC)
+    target_link_options(test_stage_fit PRIVATE /STACK:4194304)
+endif()
+set_target_properties(test_stage_fit PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME stage_fit COMMAND test_stage_fit)
+
 # ===== Test: Round Update Codec (PyTorch reference fixtures) =====
 add_executable(test_round_update_codec
     tests/test_round_update_codec.cpp

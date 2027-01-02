@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 597 | 455 |
+| Engine tests | 598 | 456 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 30 | 30 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -719,6 +719,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sequence_ignore_index` | One ignore_index for token tagging, as causal LM targets already had. | yes |
 | `test_sound_pieces` | A sound of any length through a model that takes a piece at a time. | yes |
 | `test_speak_model` | A trained speech model speaks from its checkpoint folder alone. | yes |
+| `test_stage_fit` | stage_fit.h: where a layer stack may be cut into stages and which parts fit a machine, against what a stage is refused for and the estimate of every part read by itself. | yes |
 | `test_step_run_capture` | A run of a graph's data steps handed back: each step's query, files and table. | yes |
 | `test_studio_result_trace` | Checks saved result traversal, branch sums, ambiguity, failure evidence and compact rendering. | yes |
 | `test_studio_rolling_capture` | Exercise real directed calls without training a full model. | yes |
