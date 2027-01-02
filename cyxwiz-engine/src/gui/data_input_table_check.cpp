@@ -97,24 +97,25 @@ void TableChecks::Start(const std::string& dataset, std::shared_ptr<const TableC
     if (!plan) return;
     const auto held = std::make_shared<const Held>(dataset);
     if (!held->Id()) return;
-    const auto running = std::make_shared<std::atomic<bool>>(true);
+    const auto running = std::make_shared<std::atomic<bool>>(true), stop = std::make_shared<std::atomic<bool>>(false);
     uint64_t start = 0, before = 0;
     {
         std::lock_guard lock(mutex_);
         std::erase_if(entries_, [](const auto& entry) { return entry.second.table.expired(); });
         Entry& entry = entries_[dataset];
         before = entry.task;
+        if (entry.stop) *entry.stop = true;
         start = ++starts_;
-        entry = {held->Id(), nullptr, running, 0, start};
+        entry = {held->Id(), nullptr, running, stop, 0, start};
     }
     // Without the lock: the manager may run or drop the task at once.
     auto& tasks = cyxwiz::AsyncTaskManager::Instance();
     if (before) tasks.Cancel(before);
     // Also when the task is stopped before it began.
     const std::shared_ptr<void> ends(nullptr, [running](void*) { *running = false; });
-    const uint64_t id = tasks.RunAsync("Reading the rows of " + dataset, [this, dataset, start, held, ends, plan = std::move(plan)](cyxwiz::LambdaTask& task) {
+    const uint64_t id = tasks.RunAsync("Reading the rows of " + dataset, [this, dataset, start, held, ends, stop, plan = std::move(plan)](cyxwiz::LambdaTask& task) {
         // A table that was taken away is not read to its end.
-        const auto stopped = [&] { return task.ShouldStop() || Held(dataset).Id() != held->Id(); };
+        const auto stopped = [&] { return *stop || task.ShouldStop() || Held(dataset).Id() != held->Id(); };
         if (auto checked = Read(dataset, *held, *plan, stopped)) Keep(dataset, start, std::move(checked));
     });
     std::lock_guard lock(mutex_);
@@ -125,7 +126,10 @@ void TableChecks::Stop(const std::string& dataset) {
     uint64_t task = 0;
     {
         std::lock_guard lock(mutex_);
-        if (const auto entry = entries_.find(dataset); entry != entries_.end()) task = entry->second.task;
+        if (const auto entry = entries_.find(dataset); entry != entries_.end()) {
+            task = entry->second.task;
+            if (entry->second.stop) *entry->second.stop = true;
+        }
     }
     if (task) cyxwiz::AsyncTaskManager::Instance().Cancel(task);
 }

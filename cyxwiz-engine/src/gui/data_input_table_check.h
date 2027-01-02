@@ -46,6 +46,7 @@ private:
         std::weak_ptr<const void> table;  // what it is of
         std::shared_ptr<const cyxwiz::data_columns_view::CheckedTable> check;
         std::shared_ptr<const std::atomic<bool>> running;
+        std::shared_ptr<std::atomic<bool>> stop;  // the task's id is known only once it may be running
         uint64_t task = 0;
         uint64_t start = 0;  // the last one that began: an older one keeps nothing
     };

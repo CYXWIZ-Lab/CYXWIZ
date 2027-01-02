@@ -281,7 +281,7 @@ public:
     void Prepare(std::shared_ptr<const ColumnSounds> sounds, const std::vector<int32_t>& steps, const PartPreparation& preparation,
                  const std::string& part) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (reader_) return;
+        if (prepared_) return;
         sounds_ = std::move(sounds);
         PreparedAudioReader& reader = reader_.emplace(sounds_->entry, PitchFeatureOf(features_), batch_size_, kName, true);
         reader.SetWorkers(workers_);
@@ -291,6 +291,7 @@ public:
             if (set.Length(i) != steps[static_cast<size_t>(set.RowId(i))])
                 throw std::runtime_error("the prepared pitch has other frames than the prepared audio");
         FitScale(preparation, part);
+        prepared_ = true;
     }
 
     // The rows' pitch, or where there is one: both are made at once, and a batch
@@ -385,6 +386,7 @@ private:
     std::mutex mutex_;                                     // the audio reader keeps state between calls
     std::shared_ptr<const ColumnSounds> sounds_;
     std::optional<PreparedAudioReader> reader_;  // the same files' pitch, in Hz
+    bool prepared_ = false;                      // for every pin that gives it
     PitchStatistics scale_;
     std::vector<int32_t> speaker_of_;  // by row; empty: the whole set's scale
     std::vector<uint32_t> rows_;       // what the next two are of
