@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -418,6 +419,8 @@ void TestFilesRead() {
     Check(!before.empty() && before == files("p: picture(file)") && files("x: numbers(x)").empty(), "the files a pin reads are told by what a resume compares, and a table alone by nothing");
     const auto pixels = PicturesOf({"1.ppm"}, folder, run);
     WritePicture(folder / "1.ppm", 6, 6, 9);
+    // Written in one tick of the file clock, two pictures of a size have one date.
+    fs::last_write_time(folder / "1.ppm", fs::last_write_time(folder / "1.ppm") + std::chrono::seconds(5));
     Check(files("p: picture(file)") != before && PicturesOf({"1.ppm"}, folder, run) != pixels, "and a picture that changed is seen, and read again");
 }
 
