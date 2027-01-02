@@ -263,7 +263,7 @@ training device's memory, and the Compile report's estimate counts them.
 | Data | Worker threads |
 | --- | --- |
 | Tables | How many threads share the columns of each batch, while they are converted; a table held on the device has nothing left to convert |
-| Images, audio, recordings with their text | How many threads decode the files when they are prepared, once; 0 takes every CPU core |
+| Images and audio, also as the files of a **Picture** or **Sound** pin | How many threads decode the files when they are prepared, once; 0 takes every CPU core |
 
 Neither changes which rows a batch holds, nor their order.
 

@@ -3,8 +3,8 @@
 // and what is chosen there is the node's own parameters (label_column,
 // event_column, column_roles, selected_columns, column_types, column_reading),
 // written at Apply, in one Undo step, and read by the Data Loader as they are.
-// What Apply finds in the cells comes from a stand-in for the check
-// (core/column_check.h), which says what it was asked.
+// The checks of sounds and of number lists (core/column_checks.h) are stand-ins
+// that open no file and say what they were asked.
 
 #include "data_column_test_util.h"
 #include "example_graph_test_util.h"
@@ -12,7 +12,7 @@
 
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/async_task_manager.h"
-#include "../src/core/column_check.h"
+#include "../src/core/column_checks.h"
 #include "../src/core/column_role_store.h"
 #include "../src/core/data_loader_facts.h"
 #include "../src/core/data_registry.h"
@@ -52,40 +52,35 @@ struct {
     std::atomic<bool> waits{false};  // until it is stopped
 } stand_in;
 
-}  // namespace
-
-// Every row of a list that counts in the Mel's frames is off, and adds up with
-// one frame every 200 samples at 16000 Hz; everything else can be read.
-cyxwiz::TableCheck cyxwiz::CheckColumns(const ColumnCheckRequest& request) {
+void CheckedSounds(const cyxwiz::ColumnToCheck& of, std::vector<bool>& usable, cyxwiz::ColumnCheck& found) {
     {
         std::lock_guard lock(stand_in.mutex);
         ++stand_in.asked;
-        stand_in.last = request;
+        stand_in.last = of.request;
         stand_in.last.stopped = nullptr;
     }
-    TableCheck found;
-    while (stand_in.waits && !(request.stopped && request.stopped())) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    found.stopped = request.stopped && request.stopped();
-    found.rows = found.usable = static_cast<size_t>(request.table->num_rows());
-    const std::string rows = std::to_string(found.rows);
-    for (const SetColumn& column : request.columns) {
-        if (!column.in_use) continue;
-        ColumnCheck& check = found.columns[column.name];
-        check.rows = check.usable = found.rows;
-        if (column.type == kSoundType) check.facts.push_back({"Checked", rows + " of " + rows + " files can be read", "", CheckTone::Ok});
-        const auto reading = request.readings.find(column.name);
-        if (column.type != kNumberListType || reading == request.readings.end() || !reading->second.count(kCountedInReading)) continue;
-        if (reading->second.at(kCountedInReading) == "mel_frames") {
-            check.usable = found.usable = 0;
-            check.facts.push_back({"Checked", "0 of " + rows + " rows add up to their recording", "row 1 'wavs/u0.wav': 11 frames and 14 in the recording", CheckTone::Error});
-            check.hints.push_back({{{kCountedInReading, "frames"}, {kCountedHopReading, "200"}, {kCountedRateReading, "16000"}},
-                                   "They add up with one frame every 200 samples at 16000 Hz.", "Use these frames"});
-        } else {
-            check.facts.push_back({"Checked", rows + " of " + rows + " rows add up to their recording", "", CheckTone::Ok});
-        }
-    }
-    return found;
+    while (stand_in.waits && !of.Stopped()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const std::string rows = std::to_string(usable.size());
+    found.facts.push_back({"Checked", rows + " of " + rows + " files can be read", "", cyxwiz::CheckTone::Ok});
 }
+
+// Every row of a list that counts in the Mel's frames is off, and adds up with
+// one frame every 200 samples at 16000 Hz.
+void CheckedLists(const cyxwiz::ColumnToCheck& of, std::vector<bool>& usable, cyxwiz::ColumnCheck& found) {
+    const auto counted = of.Reading().find(cyxwiz::kCountedInReading);
+    if (counted == of.Reading().end()) return;
+    const std::string rows = std::to_string(usable.size());
+    if (counted->second == "mel_frames") {
+        usable.assign(usable.size(), false);
+        found.facts.push_back({"Checked", "0 of " + rows + " rows add up to their recording", "row 1 'wavs/u0.wav': 11 frames and 14 in the recording", cyxwiz::CheckTone::Error});
+        found.hints.push_back({{{cyxwiz::kCountedInReading, "frames"}, {cyxwiz::kCountedHopReading, "200"}, {cyxwiz::kCountedRateReading, "16000"}},
+                               "They add up with one frame every 200 samples at 16000 Hz.", "Use these frames"});
+    } else {
+        found.facts.push_back({"Checked", rows + " of " + rows + " rows add up to their recording", "", cyxwiz::CheckTone::Ok});
+    }
+}
+
+}  // namespace
 
 namespace gui {
 struct SavedGraphTestAccess {
@@ -784,7 +779,7 @@ std::string Utterances() {
 void TestOldRecordings(const std::string& utterances) {
     std::printf("A graph of recordings with their texts, saved before they were columns\n");
     Graph g = TableGraph({{"file_category", "paired_speech"}, {"file_path", utterances}, {"file_type", "csv"}, {"sample_rate", "8000"}, {"audio_durations", "column"},
-                          {"audio_durations_unit", "seconds"}, {"audio_lowercase", "false"}, {"audio_group_col", "speaker"}, {"label_column", ""}});
+                          {"audio_durations_unit", "seconds"}, {"audio_lowercase", "false"}, {"audio_group_col", "speaker"}, {"label_column", ""}, {"skip_rows", "1"}, {"max_rows", "5"}, {"missing_value_tokens", "low"}});
     g.Node(g.loader).parameters["pins"] = "text: text(text); speaker: category(speaker); audio: sound(file); durations: number_list(durations) as=int32";
     Screen s(g);
     const Params before = s.Saved();
@@ -802,6 +797,9 @@ void TestOldRecordings(const std::string& utterances) {
     Check(s.Saved("column_types") == "{\"durations\":\"number_list\",\"file\":\"sound\",\"speaker\":\"category\",\"text\":\"text\"}" &&
               s.Saved("column_reading") == "{\"durations\":{\"counted_in\":\"seconds\"},\"file\":{\"sample_rate\":\"8000\"},\"text\":{\"lower_case\":\"false\"}}",
           "and saves its types and how each is read: " + s.Saved("column_types") + " " + s.Saved("column_reading"));
+    const auto loaded = cyxwiz::DataRegistry::Instance().GetArrowDataset(s.Saved("dataset_name"));
+    Check(loaded && loaded->GetArrowTable()->num_rows() == 40 && loaded->GetArrowTable()->GetColumnByName("speaker")->null_count() == 0,
+          "every row is there: it had read no limit, no lines to skip and no words for missing values");
     std::string left;
     for (const auto& [key, value] : s.Saved())
         if (key.rfind("audio_", 0) == 0 || value == "paired_speech") left += " " + key;
@@ -993,6 +991,8 @@ int main() {
     fs::create_directories(folder);
     cyxwiz::SetProjectCacheRoot(folder / "project");
     (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
+    cyxwiz::TypesOfData::Instance().SetCheck(cyxwiz::kSoundType, CheckedSounds);
+    cyxwiz::TypesOfData::Instance().SetCheck(cyxwiz::kNumberListType, CheckedLists);
     ImGui::CreateContext();
     ImNodes::CreateContext();
     ImGuiIO& io = ImGui::GetIO();

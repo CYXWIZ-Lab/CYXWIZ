@@ -150,28 +150,46 @@ void DataInputDialog::ReadOldRecordings() {
     has_header_ = old_recordings_->has_header;
     quote_char_[0] = old_recordings_->quote;
     quote_char_[1] = '\0';
+    // It read every row, and no word of it was a missing value.
+    skip_rows_ = max_rows_ = 0;
+    missing_value_tokens_[0] = '\0';
     columns_page_->Show(node_->parameters, old_recordings_->columns);
+}
+
+void DataInputDialog::ForgetOldRecordings() {
+    old_recordings_.emplace();
+    columns_page_->Restore(node_->parameters);
 }
 
 void DataInputDialog::RenderOldRecordings() {
     if (!old_recordings_ || !file_path_[0]) return;
     const auto& t = cyxwiz::ui::CurrentTokens();
+    if (old_recordings_->problem.empty() && old_recordings_->renamed.empty()) return;  // another file was chosen
     if (!old_recordings_->problem.empty()) {
         cyxwiz::ui::NoticeLine("The file of the recordings cannot be read: " + old_recordings_->problem + " Choose it again on the Source tab.", t.warning);
         return;
     }
     cyxwiz::ui::NoticeLine("This graph was saved by an older version, with recordings and their texts as one use of a file. They are columns of a table now, "
                            "shown here as they were read. Apply saves them so; until then the graph cannot train.", t.accent);
+    if (!old_recordings_->group.empty() && node_ && node_editor_ && SplitsOfRows().empty())
+        cyxwiz::ui::NoticeLine("The rows of one '" + old_recordings_->group + "' were kept in one part of the split. That needs a Data Split now: put one after "
+                               "this node and choose the column under its Keep together.", t.warning);
+}
+
+std::vector<int> DataInputDialog::SplitsOfRows() const {
+    const auto& nodes = node_editor_->GetNodes();
+    const auto& links = node_editor_->GetLinks();
+    std::vector<int> splits;
+    for (const MLNode& node : nodes)
+        if (node.type == NodeType::DataSplit && DataInputUpstreamOf(node, nodes, links) == node_) splits.push_back(node.id);
+    return splits;
 }
 
 void DataInputDialog::FollowOldRecordings(const cyxwiz::audio_input_view::RecordingsAsTable& old) {
     const auto& nodes = node_editor_->GetNodes();
     const auto& links = node_editor_->GetLinks();
     std::vector<std::pair<int, std::string>> changed;
-    std::vector<int> splits;  // that divide its rows
-    if (!old.group.empty())
-        for (const MLNode& node : nodes)
-            if (node.type == NodeType::DataSplit && DataInputUpstreamOf(node, nodes, links) == node_) splits.push_back(node.id);
+    const std::vector<int> splits = old.group.empty() ? std::vector<int>() : SplitsOfRows();
     for (const MLNode* loader : DataLoadersOf(*node_, nodes, links)) {
         if (!HasSavedPins(*loader)) continue;
         const std::string& saved = loader->parameters.at(cyxwiz::kPinsParameter);

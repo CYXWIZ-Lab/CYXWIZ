@@ -11651,7 +11651,7 @@ void GraphCompiler::CompilePitch(const std::vector<gui::MLNode>& nodes, const st
 
         AudioPitchConfig pitch;
         const auto clips = GraphAudioClipsOf(config.dataset_name);
-        const int sample_rate = clips ? clips->sample_rate : of_table && of_pin->second.shortest > 0 ? of_pin->second.features.spec.sample_rate : 0;
+        const int sample_rate = clips ? clips->sample_rate : of_table ? of_pin->second.rate : 0;
         if (const std::string error = ReadPitchNode(node, pitch); !error.empty()) {
             issue(IssueLevel::Error, name + ": " + error, errors::Compiler::InvalidParameter);
         } else if (!(pitch.spec.f_min >= 1.0f) || !(pitch.spec.f_max > pitch.spec.f_min) ||
@@ -11707,15 +11707,25 @@ void GraphCompiler::CompilePitch(const std::vector<gui::MLNode>& nodes, const st
         const bool speaker_wired = speaker && std::any_of(links.begin(), links.end(), [&](const gui::NodeLink& link) {
                                        return link.from_pin == speaker->pin_id;
                                    });
-        const AudioManifest* manifest = clips ? clips->manifest.get() : nullptr;
-        const bool several_speakers =
-            (manifest && std::any_of(manifest->rows.begin(), manifest->rows.end(),
-                                     [&](const AudioManifestRow& row) { return row.speaker != manifest->rows.front().speaker; })) ||
-            (of_table && speaker && HasSeveralValues(config, speaker->name));
-        if (pitch.per_speaker && !speaker_wired && several_speakers)
+        if (!pitch.per_speaker || !of_table || !speaker) continue;
+        if (!speaker_wired && HasSeveralValues(config, speaker->name))
             issue(IssueLevel::Warning,
                   name + " is normalized per speaker, and the model cannot tell a high voice from a low one: wire the "
                          "speaker pin, or choose Whole set.",
+                  errors::Compiler::InvalidConnectivity);
+        // The measure takes the first one that is wired (sound_reader.cpp).
+        const auto& pins = config.loader_pins.pins;
+        const auto columns_of = [&pins](const std::string& pin) {
+            const auto found = std::find_if(pins.begin(), pins.end(), [&pin](const DataPin& one) { return one.name == pin; });
+            return found == pins.end() ? std::vector<std::string>() : found->columns;
+        };
+        const bool another = std::any_of(config.fields.begin(), config.fields.end(), [&](const CompiledFieldPin& other) {
+            return other.type == kCategoryType && other.role != FieldRole::Unwired && columns_of(other.name) != columns_of(speaker->name);
+        });
+        if (speaker_wired && another)
+            issue(IssueLevel::Warning,
+                  name + " is normalized per speaker, and takes each value of '" + speaker->name + "' as one speaker: it is the first Category "
+                         "pin with a wire. Where another pin gives the speaker, move that one above it on the Data Loader.",
                   errors::Compiler::InvalidConnectivity);
     }
 }

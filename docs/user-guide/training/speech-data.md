@@ -85,10 +85,10 @@ the graph of [Train a voice from real recordings](train-a-voice.md).
    **Number list** for durations. Select a type to change it or the column's
    use. See [Columns](../../main-window/data-input-dialog.md#columns-the-type-and-use-of-each-column).
 5. Select the **Sound** column and set its **Sample rate**. Every recording
-   is then read whole at this rate, as mono. Empty, the rate is the files'
-   own, and all of them need the same one. **Becomes** names the node that
+   is then read whole at this rate, as mono. Empty, it is the rate that most
+   of the files have. **Becomes** names the node that
    makes frames of the sounds, with **Show on canvas**; without one, **Add a
-   Mel Spectrogram** adds it.
+   Mel Spectrogram** adds it after the column's pin.
 6. Select the **Text** column and set **Lower case**. Each character of the
    text is one token.
 7. When the file has durations, select the **Number list** column and choose
@@ -116,11 +116,20 @@ reason. The other lines are of the column's type:
 | Type | What its card shows |
 | --- | --- |
 | **Sound** | The files that can be read, and the seconds of sound in all |
-| **Text** | The texts that can be used, the characters they hold and how often each is there |
+| **Text** | The texts that can be used, the characters they hold, the most frequent first |
 | **Category** | Its values, each with its rows |
 | **Number list** | The rows whose numbers add up to their recording |
 
-A row is usable when every column in use can be read.
+A row is usable when every column in use can be read. Training leaves out a
+row whose recording cannot be read, and refuses a set with an empty cell in a
+column the graph reads: leave those rows out with a **Row Filter**, such as
+`text IS NOT EMPTY`, or fix the file. A text of spaces alone is no empty cell,
+and is refused too: a **SQL Query** step can leave it out. A line of the file
+with more or fewer cells than the others stops the load, and the message names
+the line.
+
+A file that two rows name is trained on twice. Compile warns when the two rows
+are in different parts of the split.
 
 Under the columns, **Rows** gives the rows each part of the Data Split gets,
 for example *Rows: Train 288, Validation 36, Test 36 (Data Split)*.
@@ -200,11 +209,21 @@ was saved with, and says so above them. Nothing changes until you select
 **Apply**, which saves them as a table's; **Undo** takes it back. Until then
 Compile and Train ask you to open the Data Input.
 
+Two things are not as they were. The older version left out a row without a
+text or a speaker; now such rows are refused, as [What Apply
+checks](#what-apply-checks) says. And a run that was stopped cannot be resumed
+with the converted graph: start it again.
+
+When the rows of a speaker were kept in one part of the split and the graph has
+no Data Split, a line says so: add one, and choose the column under its **Keep
+together**.
+
 ## The Data Loader's pins
 
 Link the Data Input's **Dataset** to a Data Split and the Split to a Data
-Loader, or the Data Input straight to a Data Loader. Each column in use
-becomes a pin, as with any other table:
+Loader, or the Data Input straight to a Data Loader. Then give the loader a pin
+for each column in use, as with any other table: double-click it, open
+**Pins**, select **Match to the data again**, **Match them**, then **Apply**.
 
 | Type of data | Its pin carries |
 | --- | --- |

@@ -61,11 +61,11 @@ ColumnFact MissingFact(const Missing& missing, size_t rows, const std::string& c
             "row " + std::to_string(missing.first), CheckTone::Error};
 }
 
-Missing MissingCells(const arrow::ChunkedArray& cells, std::vector<bool>& usable, bool spaces_are_empty = false) {
+Missing MissingCells(const arrow::ChunkedArray& cells, std::vector<bool>& usable) {
     Missing missing;
     if (IsText(cells)) {
         (void)ForEachText(cells, {}, [&](int64_t row, std::string_view cell) {
-            if ((spaces_are_empty ? TrimmedSpeechText(cell) : cell).empty()) missing.Add(static_cast<size_t>(row), usable);
+            if (cell.empty()) missing.Add(static_cast<size_t>(row), usable);
         });
         return missing;
     }
@@ -217,15 +217,19 @@ void CheckSoundCells(const ColumnToCheck& of, std::vector<bool>& usable, ColumnC
 void CheckTextCells(const ColumnToCheck& of, std::vector<bool>& usable, ColumnCheck& found) {
     const auto cells = WithoutDictionary(of.cells);
     if (!IsText(*cells)) throw std::runtime_error("It is stored as " + cells->type()->ToString() + ", and Text reads texts. Choose another type.");
-    const Missing missing = MissingCells(*cells, usable, /*spaces_are_empty=*/true);
+    const Missing missing = MissingCells(*cells, usable);
+    Missing spaces;  // a value, with nothing to read in it
     const auto& reading = of.Reading();
     const auto lower = reading.find(kLowerCaseReading);
     const bool lowercase = lower == reading.end() || lower->second != "false";  // as a run reads it (run_pins.cpp)
     CharacterCounts counts;
     size_t shortest = static_cast<size_t>(-1), longest = 0;
-    if (!ForEachText(*cells, EveryRow(of), [&](int64_t, std::string_view cell) {
+    if (!ForEachText(*cells, EveryRow(of), [&](int64_t row, std::string_view cell) {
             const std::string_view text = TrimmedSpeechText(cell);
-            if (text.empty()) return;
+            if (text.empty()) {
+                if (!cell.empty()) spaces.Add(static_cast<size_t>(row), usable);
+                return;
+            }
             counts.Add(text);
             const size_t length = SpeechCharacterCount(text);
             shortest = std::min(shortest, length);
@@ -246,7 +250,12 @@ void CheckTextCells(const ColumnToCheck& of, std::vector<bool>& usable, ColumnCh
         found.facts.push_back({"By count", shown, "", CheckTone::Plain});
         found.facts.push_back({"Length", (shortest == longest ? "" : CountText(shortest) + " to ") + Counted(longest, "character", "characters"), "", CheckTone::Plain});
     }
-    found.facts.push_back(MissingFact(missing, usable.size(), of.column.name, "text", false));
+    if (missing.rows > 0 || spaces.rows == 0) found.facts.push_back(MissingFact(missing, usable.size(), of.column.name, "text", false));
+    if (spaces.rows > 0)
+        found.facts.push_back({kChecked,
+                               CountText(spaces.rows) + " of " + Counted(usable.size(), "row", "rows") + (spaces.rows == 1 ? " has" : " have") +
+                                   " a text of spaces alone, and training does not start. Leave the rows out before the Data Split (a SQL Query step can), or fix the file.",
+                               "row " + std::to_string(spaces.first), CheckTone::Error});
 }
 
 void CheckCategoryCells(const ColumnToCheck& of, std::vector<bool>& usable, ColumnCheck& found) {

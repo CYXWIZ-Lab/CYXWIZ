@@ -344,12 +344,18 @@ public:
         throw std::logic_error("the sounds of this test are made up");
     }
     std::string FileOfRow(size_t row) const override { return names_[row]; }
-    TimeOfRows Time() const override {
+    TimeOfRows Time(std::span<const int8_t>) const override {
         const auto [shortest, longest] = std::minmax_element(samples_.begin(), samples_.end());
+        if (LengthsUnknown()) return {kRate, cyxwiz::AudioFeatureHop(features_, kRate)};
         return {kRate, cyxwiz::AudioFeatureHop(features_, kRate), *shortest, *longest};
     }
 
     static constexpr int kRate = 8000;
+    // As of a column with a Sample rate of its own whose files nobody has read.
+    static bool& LengthsUnknown() {
+        static bool unknown = false;
+        return unknown;
+    }
     // How many were made so far: one each time the rows are looked at.
     static size_t& Made() {
         static size_t made = 0;

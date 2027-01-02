@@ -441,7 +441,8 @@ public:
             throw std::runtime_error(Here() + e.what());
         }
         format_.longest = 1;
-        for (const int32_t steps : steps_) format_.longest = std::max(format_.longest, static_cast<size_t>(steps));
+        for (size_t row = 0; row < rows_; ++row)
+            if (read_[row] && sounds_->Of(row)) format_.longest = std::max(format_.longest, static_cast<size_t>(steps_[sounds_->of_row[row]]));
         return !stop();
     }
 
@@ -476,6 +477,7 @@ public:
     }
 
     std::span<const uint32_t> Items() const override { return sounds_ ? std::span<const uint32_t>(sounds_->of_row) : std::span<const uint32_t>(); }
+    bool CanLoseRows() const override { return true; }
     std::vector<uint32_t> RowsNotRead(std::string& why) const override {
         std::vector<uint32_t> rows;
         for (size_t row = 0; sounds_ && row < rows_; ++row)
@@ -490,14 +492,20 @@ public:
         return sounds_ && row < rows_ && sounds_->of_row[row] != kNoName ? PathText(sounds_->entry.files[sounds_->of_row[row]]) : std::string();
     }
 
-    TimeOfRows Time() const override {
+    TimeOfRows Time(std::span<const int8_t> parts) const override {
         TimeOfRows time;
         if (!sounds_ && rate_ > 0) time.rate = rate_, time.step = AudioFeatureHop(features_, rate_);
         if (!sounds_ || !sounds_->entry.manifest || sounds_->entry.target_sr <= 0) return time;
         time.rate = sounds_->entry.target_sr;
         time.step = AudioFeatureHop(features_, time.rate);
-        for (const AudioManifestRow& file : sounds_->entry.manifest->rows) {
-            if (!file.Usable()) continue;
+        PartPreparation of;
+        of.parts = parts;
+        std::vector<bool> counted(sounds_->entry.manifest->rows.size(), false);  // a file many rows name, once
+        for (size_t row = 0; row < rows_; ++row) {
+            const uint32_t at = sounds_->of_row[row];
+            if (!of.Uses(row) || !sounds_->Of(row) || counted[at]) continue;
+            counted[at] = true;
+            const AudioManifestRow& file = sounds_->entry.manifest->rows[at];
             const int64_t samples = RecordingSamples(file, time.rate);
             time.longest = std::max(time.longest, samples);
             if (time.shortest == 0 || samples < time.shortest) time.shortest = samples;

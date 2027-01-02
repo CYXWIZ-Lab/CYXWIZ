@@ -325,6 +325,9 @@ void TestRefusals() {
         counted = e.Columns().size() == 1 && e.Columns()[0].name == "x" && e.Columns()[0].rows == 1;
     }
     Check(counted, "empty cells are refused with their column and how many there are");
+    const auto spaces = Batches(TableOf({{"t", Texts({"a", "  ", "b", " "})}}), "t: text(t)", {"", {0, 0, 0, 1}, Order(2)});
+    const std::string nothing = Refusal([&] { spaces->PrepareFittedSteps({}, true); });
+    Check(Has(nothing, "Pin 't': 2 rows hold nothing to read") && Has(nothing, "first row 1"), "a text of spaces alone is refused before the first batch: " + nothing);
     auto stopped = Batches(People(), "x: numbers(x); t: text(t)", {"", {}, Order(2)});
     Check(Has(Refusal([&] { stopped->PrepareFittedSteps({}, true, [] { return true; }); }), "stopped"), "a stop is taken while the data is read");
     PinsSource source;
@@ -490,6 +493,7 @@ public:
         why = "the thing of row 2 is gone";
         return {2, 5, 9, 11};
     }
+    bool CanLoseRows() const override { return true; }
     void Write(const BatchRows& batch, std::span<const int32_t>, size_t, std::byte* out, PartScratch&) const override {
         for (size_t i = 0; i < batch.rows.size(); ++i) reinterpret_cast<float*>(out)[i] = static_cast<float>(batch.rows[i]);
     }
@@ -544,6 +548,19 @@ void TestRowsLeftOut() {
         if (Together(Pass(*found)) != Ids{8}) other += " " + name + ", Validation;";
     }
     Check(other.empty(), "rows that cannot be read leave the batches of a split without them:" + other);
+
+    // What the other pins learn, and are refused for, is of the rows that stay,
+    // whatever the order of the pins.
+    std::vector<std::string> who(12, "ann"), said(12, "ab");
+    who[2] = "only here", said[5] = "xyz", who[9] = "never in Train", said[11] = "  ";
+    const auto fewer = TableOf({{"who", Texts({who.begin(), who.end()})}, {"t", Texts({said.begin(), said.end()})}, {"x", Reals(std::vector<std::optional<double>>(12, 1.0))}});
+    const auto last = Batches(fewer, "who: category(who); t: text(t); h: holes(x)", {"", {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0}, Order(3)});
+    std::vector<FittedStep> learned;
+    const std::string refused = Refusal([&] { learned = last->PrepareFittedSteps({}, true); });
+    const FittedStep* names = FindFittedStep(learned, kCategoryValues, "who");
+    const FittedStep* characters = FindFittedStep(learned, kTextCharacters, "t");
+    Check(refused.empty() && names && names->text.at("values") == std::vector<std::string>{"ann"} && characters && CharacterVocabularyOf(*characters).tokens.size() == 6,
+          "a name and letters that only lost rows have are not learned, and are no reason to refuse: " + refused);
     TypesOfData::Instance().RemoveByProvider("test");
 }
 

@@ -188,9 +188,8 @@ void SpeakModel::ReadPreparation(const CheckpointView& checkpoint) {
     facts_.characters.assign(vocabulary_.tokens.begin() + 4, vocabulary_.tokens.end());
     if (speak_.reads_speaker) {
         const FittedStep* speakers = FindFittedStep(preparation.fitted_steps, kCategoryValues, speak_.speaker);
-        if (!speakers || !speakers->text.contains("values"))
-            CannotSpeak("the names of the model's speakers were not kept with it: train again");
-        facts_.speakers = speakers->text.at("values");
+        if (speakers) facts_.speakers = CategoryNames(*speakers);
+        if (facts_.speakers.empty()) CannotSpeak("the names of the model's speakers were not kept with it: train again");
     }
     // The unit of the pitch it predicts, for a shift in semitones.
     facts_.predicts_pitch = !speak_.averages.empty();

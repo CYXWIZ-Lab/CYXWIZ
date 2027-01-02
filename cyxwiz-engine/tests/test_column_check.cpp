@@ -132,8 +132,9 @@ void TestTexts() {
           "a row without a text cannot be trained on, and it says what to do: " + said);
     request.table = TableOf({{"said", Texts({" ab ", "  ", "c"})}});
     check = CheckColumns(request);
-    Check(check.usable == 2 && Says(check, "said", "Length", "1 to 2 characters", CheckTone::Plain, said) && Has(Fact(check, "said", "Checked")->value, "1 of 3 rows has an empty text"),
-          "the blanks around a text are not read, and one of blanks alone is empty: " + said);
+    Check(check.usable == 2 && Says(check, "said", "Length", "1 to 2 characters", CheckTone::Plain, said) && Has(Fact(check, "said", "Checked")->value, "1 of 3 rows has a text of spaces alone") &&
+              !Has(Fact(check, "said", "Checked")->value, "IS NOT EMPTY") && Fact(check, "said", "Checked")->example == "row 1",
+          "the blanks around a text are not read, and one of blanks alone is a value no Row Filter for empty cells finds: " + said);
     request.table = TableOf({{"said", Texts({"Mu Na", "mu", std::nullopt, "", "M"})}});
     request.readings = {{"said", {{kLowerCaseReading, "false"}}}};
     check = CheckColumns(request);

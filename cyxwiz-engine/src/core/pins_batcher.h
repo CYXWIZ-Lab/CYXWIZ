@@ -69,6 +69,12 @@ inline constexpr int8_t kNotRead = -2;  // of a part, and one of its pins could 
 // `train` those of the Train part.
 size_t TakeOutRowsNotRead(const PartReaders& readers, std::vector<int8_t>& parts, std::string& first, std::vector<uint32_t>* train = nullptr);
 
+// Throws for a row of a part whose own steps are none (an empty list, a text of
+// spaces) in one of `pins`: a loss that reads the lengths divides by a batch's
+// real steps on the device and reads nothing back, and a recurrent layer ends a
+// row at its last step. A pin whose rows are not known yet is passed over.
+void RefuseRowsWithoutSteps(const PartReaders& readers, const std::vector<std::string>& pins, std::span<const int8_t> parts);
+
 class PinsBatcher final : public IBatcher {
 public:
     explicit PinsBatcher(PinsSource source);
@@ -132,7 +138,6 @@ private:
     void PassOver(size_t batches);
     bool LeaveOutRowsNotRead();  // whether there were any
     void ReadRowFacts();
-    void RefuseRowsWithoutSteps() const;
     // `column` when every one of `rows` lies in the table; null, with `error`.
     std::shared_ptr<arrow::ChunkedArray> ColumnFor(const std::string& column, const std::vector<int64_t>& rows,
                                                    std::string& error) const;

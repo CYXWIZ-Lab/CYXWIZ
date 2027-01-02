@@ -102,6 +102,7 @@ public:
 
     std::span<const uint32_t> Items() const override { return of_row_; }
 
+    bool CanLoseRows() const override { return true; }
     std::vector<uint32_t> RowsNotRead(std::string& why) const override {
         std::vector<uint32_t> rows;
         const PreparedImageSet* set = pictures_.Images();

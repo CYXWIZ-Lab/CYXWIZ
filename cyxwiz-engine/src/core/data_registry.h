@@ -581,7 +581,8 @@ public:
                                                         bool use_threads = true,
                                                         const CsvProgressCallback& progress_callback = {},
                                                         char quote_char = '"',
-                                                        const std::vector<std::string>& as_written = {});
+                                                        const std::vector<std::string>& as_written = {},
+                                                        std::string* problem = nullptr);  // CsvProblemText, on failure
     std::shared_ptr<class ArrowDataset> LoadParquetToArrow(const std::string& path, const std::string& name);
     std::shared_ptr<class ArrowDataset> LoadJSONToArrow(const std::string& path, const std::string& name, bool json_lines = false);
     std::shared_ptr<class ArrowDataset> LoadMLDatasetToArrow(const std::string& ml_type, const std::string& name);

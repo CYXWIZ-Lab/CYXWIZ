@@ -826,7 +826,8 @@ bool ParquetBackedDataset::ConvertCsvToParquet(const std::string& csv_path,
                                                  const CsvProgressCallback& progress_callback,
                                                  char quote_char,
                                                  const CsvSourceObserver* source_observer,
-                                                 const std::vector<std::string>& as_written) {
+                                                 const std::vector<std::string>& as_written,
+                                                 std::string* problem) {
     spdlog::info(
         "ParquetBackedDataset::ConvertCsvToParquet: {} -> {} (max_rows={})",
         csv_path,
@@ -901,6 +902,7 @@ bool ParquetBackedDataset::ConvertCsvToParquet(const std::string& csv_path,
         int64_t total_rows = 0;
         int batches_written = 0;
         bool converted = false;
+        std::string read_error;
         const int max_attempts = preflight_widen_integers ? 1 : 2;
         for (int attempt = 0; attempt < max_attempts && !converted; ++attempt) {
           const bool is_retry = !preflight_widen_integers && attempt > 0;
@@ -916,6 +918,7 @@ bool ParquetBackedDataset::ConvertCsvToParquet(const std::string& csv_path,
             spdlog::error(
                 "ConvertCsvToParquet: stable StreamingReader failed for {}: {}",
                 csv_path, maybe_reader.status().ToString());
+            if (problem) *problem = CsvProblemText(maybe_reader.status().ToString());
             cleanup_tmp();
             return false;
           }
@@ -998,6 +1001,7 @@ bool ParquetBackedDataset::ConvertCsvToParquet(const std::string& csv_path,
                            "on attempt {}: {}",
                            batches_written, attempt + 1,
                            read_status.ToString());
+              read_error = read_status.ToString();
               read_failed = true;
               break;
             }
@@ -1103,6 +1107,7 @@ bool ParquetBackedDataset::ConvertCsvToParquet(const std::string& csv_path,
         if (!converted) {
           spdlog::error("ConvertCsvToParquet: CSV read failed with both "
                         "inferred and numeric fallback schemas");
+          if (problem) *problem = CsvProblemText(read_error);
           cleanup_tmp();
           return false;
         }

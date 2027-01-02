@@ -136,7 +136,6 @@ inline void InstallRecordings(int64_t samples = static_cast<int64_t>(kSamples), 
         row.frames = shortest > 0 && i == 0 ? shortest : samples;
         row.rms = 0.1;
         row.label = 0;
-        row.line = i + 2;
         manifest->rows.push_back(row);
     }
     cyxwiz::GraphCompilerDatasetHooks hooks;

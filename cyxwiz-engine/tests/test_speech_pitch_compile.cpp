@@ -169,6 +169,12 @@ void CheckPitchRefusals() {
     Refuses(PitchGraph({{"fmin", "0"}}).a.g, "Pitch", range);
     Refuses(PitchGraph({{"fmax", "2001"}}).a.g, "Pitch", range);
     Check(!Compile(PitchGraph({{"fmax", "2000"}}).a.g).HasErrors(), "a quarter of the sample rate is allowed");
+    MadeUpSounds::LengthsUnknown() = true;
+    cyxwiz::CountFilesRead();  // nothing that is kept of the rows answers
+    const std::string unread = ErrorsOf(Compile(PitchGraph({{"fmax", "2001"}}).a.g));
+    MadeUpSounds::LengthsUnknown() = false;
+    cyxwiz::CountFilesRead();
+    Check(Has(unread, range), "the rate is known before the recordings are read: " + unread);
     Refuses(PitchGraph({{"voicing_threshold", "1"}}).a.g, "Pitch",
             "Pitch 'Pitch': voicing_threshold must be above 0 and below 1, not '1'");
     Refuses(PitchGraph({{"normalization", "none"}}).a.g, "Pitch",
@@ -333,6 +339,36 @@ void CheckSpeakers() {
     Check(!Says(Compile(PitchGraph().a.g), cyxwiz::IssueLevel::Warning, "Pitch", warning), "the pin wired: no warning");
     Install(false);
     Check(!Says(graph({}), cyxwiz::IssueLevel::Warning, "Pitch", warning), "a table without speakers: no warning");
+
+    // Another Category before the speaker: the measure takes the first.
+    std::vector<MadeUpRow> rows;
+    for (int i = 0; i < 8; ++i) rows.push_back({i % 2 ? "calm" : "loud", i % 4 < 2 ? "A" : "B", 1500 + 30 * i, {}});
+    InstallRows(rows);
+    const auto with_mood = [](bool first) {
+        Built b = PitchGraph();
+        Graph& g = b.a.g;
+        std::vector<cyxwiz::DataPin> pins;
+        std::string error;
+        cyxwiz::ParsePins(g.Node(g.loader).parameters.at(cyxwiz::kPinsParameter), pins, error);
+        cyxwiz::DataPin mood;
+        mood.name = "mood", mood.type = cyxwiz::kCategoryType, mood.columns = {"text"};
+        ::gui::ApplyPinsChange(g.Node(g.loader), cyxwiz::AddPin(pins, mood), g.nodes, g.links, g.next_pin);
+        cyxwiz::ParsePins(g.Node(g.loader).parameters.at(cyxwiz::kPinsParameter), pins, error);
+        if (first) ::gui::ApplyPinsChange(g.Node(g.loader), cyxwiz::MovePin(pins, pins.size() - 1, 0), g.nodes, g.links, g.next_pin);
+        const int row = NodeNamed(g, "Speaker row"), of_mood = g.Add(T::Embedding, "Mood embedding", {{"num_embeddings", "3"}, {"embedding_dim", "8"}});
+        const int mood_row = g.Add(T::Unsqueeze, "Mood row", {{"dim", "0"}}), sum = g.Add(T::Add, "Both");
+        InsertAfter(g, row, sum);
+        g.Field("mood", of_mood);
+        g.Link(of_mood, mood_row);
+        g.Link(mood_row, sum, 0, 1);
+        return Compile(g);
+    };
+    const auto taken = [](const std::string& pin) {
+        return "Pitch 'Pitch' is normalized per speaker, and takes each value of '" + pin + "' as one speaker: it is the first Category pin with a wire. Where another "
+               "pin gives the speaker, move that one above it on the Data Loader.";
+    };
+    Check(Says(with_mood(true), cyxwiz::IssueLevel::Warning, "Pitch", taken("mood")) && Says(with_mood(false), cyxwiz::IssueLevel::Warning, "Pitch", taken("speaker")),
+          "two Category pins with a wire: which one is the speaker is said" + IssuesOf(with_mood(true)));
     Install();
 }
 

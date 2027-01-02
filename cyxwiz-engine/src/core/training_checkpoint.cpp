@@ -279,7 +279,8 @@ std::string DataFilesDifference(const std::string& saved_text, const std::string
                 if (file.value("folder_fingerprint", std::string()) != was.at("folder_fingerprint").get<std::string>())
                     return "the files of the data '" + name + "' (" + path +
                            ") are not those the checkpoint's run read: some were added, removed or rewritten";
-                continue;
+                // A table that names them is a file of its own; a folder has no size.
+                if (file.value("bytes", std::uint64_t{0}) == 0 || was.value("bytes", std::uint64_t{0}) == 0) continue;
             }
             const auto bytes = file.at("bytes").get<std::uint64_t>();
             const auto was_bytes = was.at("bytes").get<std::uint64_t>();

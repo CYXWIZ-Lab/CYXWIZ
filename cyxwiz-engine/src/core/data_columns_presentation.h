@@ -118,6 +118,7 @@ struct MadeOfSound {
     std::string frames;   // what a recording gives of it, for the hover
     std::string warning;  // what is wrong, or missing
     int node = -1;        // the node that makes it; -1: none does yet
+    bool can_add = true;  // one can be put after its pin; false: it has none
     bool operator==(const MadeOfSound&) const = default;
 };
 // The shares of the Data Split the rows go to.

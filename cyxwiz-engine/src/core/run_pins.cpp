@@ -4,6 +4,7 @@
 #include "audio_shortest_clip.h"
 #include "classification_decision.h"
 #include "data_types.h"
+#include "label_column_resolver.h"
 #include "label_policy.h"
 #include "loss_node_types.h"
 #include "matching_pairs.h"
@@ -422,7 +423,7 @@ PinsSource MakePinsSource(const TrainingConfiguration& config, std::shared_ptr<a
         // Compile asks the same of the sounds that were read by then.
         for (const auto& [pin, sounds] : compiled.loader_pins.sounds) {
             const PartReader* reader = readers.Find(pin);
-            const PartReader::TimeOfRows time = reader ? reader->Time() : PartReader::TimeOfRows{};
+            const PartReader::TimeOfRows time = reader ? reader->Time(parts) : PartReader::TimeOfRows{};
             if (const auto refusal = RefuseShortestClip(compiled, {time.rate, time.shortest, time.longest}, "the pin '" + pin + "'", pin))
                 throw std::runtime_error(refusal->message);
         }
@@ -523,6 +524,9 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
         if (!read.empty()) all.Prepare(preparation);
         std::string why;  // the run's log says it
         TakeOutRowsNotRead(all, parts, why);
+        std::vector<std::string> names;
+        for (const PartReader* reader : read) names.push_back(reader->Pin().name);
+        RefuseRowsWithoutSteps(all, names, parts);
         for (const int8_t part : parts)
             if (part >= 0 && part <= 2) ++formats->rows[static_cast<size_t>(part)];
         const auto unread = [&all](const DataPin& pin) { return std::find(all.Unread().begin(), all.Unread().end(), pin.name) != all.Unread().end(); };
@@ -537,12 +541,19 @@ std::shared_ptr<const PinFormats> PinFormatsOf(const TrainingConfiguration& conf
         formats->apart = ApartOf(by_pin, parts);
         formats->too_few = TooFewFrames(by_pin, parts);
         for (size_t i = 0; i < wired.size(); ++i)
-            if (const PartReader* reader = all.Find(config.loader_pins.pins[i].name)) formats->times[i] = reader->Time();
+            if (const PartReader* reader = all.Find(config.loader_pins.pins[i].name)) formats->times[i] = reader->Time(parts);
         for (size_t i = 0; i < read.size(); ++i)
             if (const std::span<const uint32_t> items = unread(read[i]->Pin()) ? std::span<const uint32_t>() : read[i]->Items(); !items.empty()) formats->shared.push_back(SharedBetweenParts(at[i], items, parts));
-    } catch (const MissingValuesError&) {
-        // Train offers to fill them, or to drop the rows: nothing is known until then.
+    } catch (const MissingValuesError& e) {
+        // Nothing is known of the rows. Train offers to fill numbers and to drop
+        // the rows without a target; of other cells only this tells.
         formats->pins.assign(wired.size(), std::nullopt);
+        const std::vector<std::string> targets = TrainingTargetColumns(config, label);
+        const bool offered = std::all_of(e.Columns().begin(), e.Columns().end(), [&](const MissingColumn& column) {
+            const auto field = table->schema()->GetFieldByName(column.name);
+            return column.label || (field && IsNumericBatchFeatureType(field->type())) || std::find(targets.begin(), targets.end(), column.name) != targets.end();
+        });
+        if (!offered) formats->problem = e.what();
     } catch (const std::exception& e) {
         formats->pins.assign(wired.size(), std::nullopt);
         formats->problem = e.what();

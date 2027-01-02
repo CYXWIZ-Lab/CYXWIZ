@@ -97,6 +97,7 @@ public:
     void Write(const BatchRows& batch, std::span<const int32_t> lengths, size_t steps, std::byte* out, PartScratch& scratch) const override {
         lists_->Write(batch, lengths, steps, out, scratch);
     }
+    bool CanLoseRows() const override { return true; }
     std::vector<uint32_t> RowsNotRead(std::string& why) const override {
         why = left_out_.empty() ? std::string() : why_;
         return left_out_;
@@ -105,7 +106,7 @@ public:
 private:
     // The numbers as steps of the sound that add up to each row's own.
     std::vector<int32_t> InSteps(CountedLists& lists, const PartReader& sound) const {
-        const PartReader::TimeOfRows time = sound.Time();
+        const PartReader::TimeOfRows time = sound.Time({});
         if (time.step < 1 || time.rate < 1)
             throw std::runtime_error(Here() + "its numbers count something in the pin '" + sound_ + "', whose steps are no time. Set Counted in to Only numbers.");
         std::vector<int32_t> steps(lists.rows.size());

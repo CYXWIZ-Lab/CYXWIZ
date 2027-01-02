@@ -200,7 +200,8 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                             : parquet
                             ? "Failed to load Parquet. Check that the file is a Parquet file "
                               "and the selected columns exist."
-                            : "Failed to load CSV. Check delimiter/header; if "
+                            : "Failed to load CSV" + (load_status.empty() ? std::string(". ") : ": " + load_status + ". ") +
+                              "Check delimiter/header; if "
                               "metadata precedes the header, set Skip first N "
                               "source rows.";
                     }

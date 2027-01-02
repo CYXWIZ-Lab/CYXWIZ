@@ -536,7 +536,7 @@ void TestRecordings(const fs::path& folder) {
     std::smatch file;
     Check(std::regex_search(s.text, file, std::regex("r[0-9]+\\.wav")), "the first recording has a name");
     const auto play = [&] {
-        const std::string id = cyxwiz::PathText(folder / ("wavs/" + file.str()));
+        const std::string id = cyxwiz::PathText(folder / "wavs" / file.str());
         return player.Play(std::make_shared<const std::vector<float>>(80000, 0.1f), 8000, id) && player.Playing(id);
     };
     Check(play(), "it plays");

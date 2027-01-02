@@ -107,10 +107,7 @@ void DataInputDialog::SetSource(const std::string& path) {
         file_size_ = 0;
         RescanFolder();
         sequence_tagging_ = false;
-        if (old_recordings_) {  // not the table it was
-            old_recordings_.emplace();
-            columns_page_->Restore(node_->parameters);
-        }
+        if (old_recordings_) ForgetOldRecordings();
         const bool flat = folder_scan_.class_names.empty();
         const bool noises_or_rooms =
             folder_scan_.kind == data_input::FolderKind::Audio && node_editor_ && node_ &&
@@ -133,7 +130,12 @@ void DataInputDialog::SetSource(const std::string& path) {
         DetectFileType();
         if (file_category_ == FileCategory::Image || file_category_ == FileCategory::Audio)
             file_category_ = FileCategory::Tabular;
-        if (old_recordings_) ReadOldRecordings();
+        if (old_recordings_) {
+            // The same file found elsewhere keeps what it was read with.
+            const auto saved = node_->parameters.find("file_path");
+            if (saved != node_->parameters.end() && cyxwiz::PathFromText(saved->second).filename() == cyxwiz::PathFromText(path).filename()) ReadOldRecordings();
+            else ForgetOldRecordings();
+        }
         if (file_category_ == FileCategory::Text) text_layout_ = TextLayout::SingleFile;
         if (data_input::FileTypeParam(detected_type_) == std::string("zip_text")) format_options_open_ = true;
         if (IsTextFileSource()) {

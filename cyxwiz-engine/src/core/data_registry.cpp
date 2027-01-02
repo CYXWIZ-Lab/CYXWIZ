@@ -939,7 +939,8 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadCSVToArrow(
     bool use_threads,
     const CsvProgressCallback& progress_callback,
     char quote_char,
-    const std::vector<std::string>& as_written) {
+    const std::vector<std::string>& as_written,
+    std::string* problem) {
 
     std::string unique_name = GenerateUniqueName(name.empty() ? fs::path(path).stem().string() : name);
 
@@ -1103,6 +1104,7 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadCSVToArrow(
                 spdlog::error(
                     "LoadCSVToArrow: preflight schema read failed for '{}': {}",
                     path, initial_error);
+                if (problem) *problem = CsvProblemText(initial_error);
                 return nullptr;
             }
             if (progress_callback &&
@@ -1117,6 +1119,7 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadCSVToArrow(
                 spdlog::error(
                     "LoadCSVToArrow: read failed for '{}': {}; numeric fallback also failed: {}",
                     path, initial_error, retry_error);
+                if (problem) *problem = CsvProblemText(retry_error);
                 return nullptr;
             }
             spdlog::info(
@@ -1341,7 +1344,7 @@ DataRegistry::TabularLoadBackend DataRegistry::LoadTabularCSV(
         auto dataset = LoadCSVToArrow(path, name, has_header, delimiter,
                                       skip_rows, max_rows, missing_value_tokens,
                                       selected_columns, decimal_point,
-                                      use_threads, progress_callback, quote_char, as_written);
+                                      use_threads, progress_callback, quote_char, as_written, load_status);
         if (!dataset) {
             // LoadCSVToArrow only publishes after parsing succeeds, so an
             // earlier valid registration remains available on failure.
@@ -1416,7 +1419,8 @@ DataRegistry::TabularLoadBackend DataRegistry::LoadTabularCSV(
                                                        progress_callback,
                                                        quote_char,
                                                        &observer,
-                                                       as_written)) {
+                                                       as_written,
+                                                       load_status)) {
             spdlog::error("LoadTabularCSV: CSV-to-Parquet conversion failed for '{}'", path);
             return TabularLoadBackend::Failed;
         }

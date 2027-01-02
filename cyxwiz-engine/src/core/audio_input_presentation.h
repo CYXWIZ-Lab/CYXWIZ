@@ -78,6 +78,8 @@ FeatureAfterInput FindFeatureAfterPin(const std::vector<::gui::MLNode>& nodes, c
                                       int pin_id, AudioPreprocessingConfig& feature, int* node_id = nullptr);
 // What it makes of a Sound column, for the column's card.
 data_columns_view::MadeOfSound SoundBecomes(FeatureAfterInput found, const AudioPreprocessingConfig& feature, int node_id);
+// Of one that no pin of a Data Loader with a list of pins gives.
+data_columns_view::MadeOfSound SoundWithoutPin();
 // What the found feature node's words depend on (what was found, the node and
 // every parameter of it), for a view that is worked out once per change, not
 // at the screen's rate.
