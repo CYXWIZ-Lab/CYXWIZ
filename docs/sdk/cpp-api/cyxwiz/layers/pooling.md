@@ -178,6 +178,7 @@ Parameters, made as LinearLayer makes its own: attention_weight [A, C or 3C] (W)
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`: Takes the names it holds; throws std::invalid_argument for another shape.
 - `std::map<std::string, Tensor> GetGradients()`
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetGradients then gives them empty) once their owner has used them; the next Backward makes new ones.
 - `std::string GetName() const override`: Layer name for debugging/serialization.
 - `size_t Channels() const`
 - `size_t AttentionSize() const`

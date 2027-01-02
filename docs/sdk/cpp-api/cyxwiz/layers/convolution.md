@@ -34,6 +34,7 @@ BatchFirst reads and gives [N, L, C] instead: the same kernel, its input and out
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 - `int GetInChannels() const`
 - `int GetOutChannels() const`
 - `int GetKernelSize() const`
@@ -54,6 +55,7 @@ BatchFirst reads and gives [N, L, C] instead: the same kernel, its input and out
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 - `int GetInChannels() const`
 - `int GetOutChannels() const`
 - `int GetKernelSize() const`
@@ -72,6 +74,7 @@ BatchFirst reads and gives [N, L, C] instead: the same kernel, its input and out
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 - `int GetChannels() const`
 - `int GetDepthMultiplier() const`
 
@@ -85,6 +88,7 @@ BatchFirst reads and gives [N, L, C] instead: the same kernel, its input and out
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 - `int GetInChannels() const`
 - `int GetOutChannels() const`
 - `int GetKernelSize() const`

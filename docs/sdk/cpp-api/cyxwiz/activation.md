@@ -206,6 +206,7 @@ Backend header of the plugin SDK; [every header](../index.md).
 - `Tensor GetAlpha() const`
 - `void SetAlpha(const Tensor& alpha)`
 - `Tensor GetAlphaGradient() const`
+- `void ReleaseGradients()`: Lets go of the last Backward's gradient (GetAlphaGradient then gives it empty) once its owner has used it; the next Backward makes a new one.
 
 ## Type aliases
 

@@ -91,6 +91,8 @@ Input: [batch_size, in_features] or [in_features] Output: [batch_size, out_featu
   - `weight_grad`: [out_features, in_features]
   - `bias_grad`: [out_features]; ignored without a bias
 
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients once their owner has used them (GetGradients then gives zeros); the next Backward makes new ones.
+
 - `void InitializeWeights()`: Initialize weights using Xavier/Glorot initialization.
 
 **Accessors**
@@ -120,6 +122,7 @@ Input: [batch, in_features] or [batch, steps, in_features] Output: the same with
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`: Throws std::invalid_argument for a weight of another shape.
 - `std::map<std::string, Tensor> GetGradients()`
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetGradients then gives them empty) once their owner has used them; the next Backward makes new ones.
 - `std::string GetName() const override`: Layer name for debugging/serialization.
 - `size_t InFeatures() const`
 - `size_t Classes() const`

@@ -206,7 +206,9 @@ Parameters are added only to modules defined in Python; built-in modules such
 as `LinearModule` refuse `add_parameter`. You may instead override
 `get_parameters`, `set_parameters`, `get_gradients` and `has_parameters`
 yourself; the helpers above do it for you. If you do, and `get_parameters`
-returns state with no gradient, also override `get_state_names` to name it.
+returns state with no gradient, also override `get_state_names` to name it;
+and define `release_gradients(self)` to let go of the gradients your
+`get_gradients` returns, which the next `backward` makes anew.
 
 State, as BatchNorm keeps its running mean, is updated in `forward`, not by
 the optimizer, and used in evaluation:

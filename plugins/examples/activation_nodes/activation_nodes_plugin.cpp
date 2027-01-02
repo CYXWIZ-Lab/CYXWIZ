@@ -78,6 +78,7 @@ public:
         if (it != params.end()) a_ = it->second;
     }
     std::map<std::string, Tensor> GetGradients() override { return {{"a", grad_a_}}; }
+    void ReleaseGradients() override { grad_a_ = Tensor(); }
     bool HasParameters() const override { return true; }
     IncrementalDecoding GetIncrementalDecoding() const override { return IncrementalDecoding::PositionWise; }
     std::string GetName() const override { return "Snake"; }

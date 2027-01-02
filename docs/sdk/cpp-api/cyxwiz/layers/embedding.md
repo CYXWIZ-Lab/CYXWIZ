@@ -30,6 +30,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
 - `std::map<std::string, Tensor> GetGradients()`
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetGradients then gives them empty) once their owner has used them; the next Backward makes new ones. A gradient a tied output projection left for the next Backward stays.
 - `Tensor GetEmbedding(int index) const`
 - `void SetEmbedding(int index, const Tensor& embedding)`
 - `void LoadPretrainedWeights(const Tensor& weights, bool freeze = false)`

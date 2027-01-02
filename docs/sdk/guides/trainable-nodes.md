@@ -400,6 +400,7 @@ public:
         if (it != params.end()) a_ = it->second;
     }
     std::map<std::string, Tensor> GetGradients() override { return {{"a", grad_a_}}; }
+    void ReleaseGradients() override { grad_a_ = Tensor(); }
     bool HasParameters() const override { return true; }
     IncrementalDecoding GetIncrementalDecoding() const override { return IncrementalDecoding::PositionWise; }
     std::string GetName() const override { return "Snake"; }
@@ -422,6 +423,8 @@ short:
   the weights without training it (a running mean, as BatchNorm does) goes in
   `GetParameters` and `SetParameters` only, so saved models keep it, and
   `GetStateNames` names those keys: they need no gradient.
+- `ReleaseGradients` lets go of the gradients; the next `Backward` makes them
+  anew. Without it they stay until then, which takes more memory.
 - `SetParameters` may receive only some of your keys (the gradient check
   sets one at a time): update the ones it holds and keep the others, as
   `SnakeModule` does.

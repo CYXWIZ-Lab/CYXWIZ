@@ -34,6 +34,7 @@ Encoder/decoder constructors reject invalid dimensions or dropout before weight 
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 - `const MultiHeadAttentionLayer& GetSelfAttention() const`
 - `BlockViews Block() const&`
 - `BlockViews Block() const && = delete`
@@ -138,6 +139,7 @@ What tells a repeated block (repeat > 1) which pass it is on: None: x_{k+1} = bl
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones. The zero gradients of a cross attention the last Forward did not run stay: that Forward's Backward does not make them.
 - `const MultiHeadAttentionLayer& GetSelfAttention() const`
 - `float GetFeedForwardDropout() const`
 - `void SetTraining(bool training) override`: Training mode (affects BatchNorm, Dropout, etc.)
