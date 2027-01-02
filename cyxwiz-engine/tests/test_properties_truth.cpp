@@ -729,13 +729,27 @@ int main() {
         auto report = resolve();
         Check(!report.has_issue && report.properties.size() == 1 && report.properties[0].label == "Label column" &&
                   HasStatus(report.properties[0], gui::properties_truth::TruthStatus::OK) &&
-                  report.properties[0].message.find("pins give the loss its targets") != std::string::npos,
+                  report.properties[0].message.find("no wired pin of the Data Loader gives the label") != std::string::npos,
               "with named pins no label column is missing, and no row counts 0 classes");
         input.parameters["label_column"] = "gone";
         Check(resolve().has_issue, "a label the table lacks is still a fault beside pins");
         input.parameters.erase("label_column");
         facts[0].found = false;
         Check(!resolve().has_issue, "before the table is loaded the label is no fault either");
+        facts[0].found = true;
+        loader.parameters["pins"] = "text: text(text); y: category(*label)";
+        int next_pin = 10;
+        gui::BuildDataLoaderOutputs(loader, next_pin);
+        Check(loader.outputs.size() == 2 && !resolve().has_issue, "a label pin nothing reads needs no label");
+        gui::NodeLink to_loss;
+        to_loss.id = 2;
+        to_loss.from_node = 2;
+        to_loss.from_pin = loader.outputs[1].id;
+        to_loss.to_node = 3;
+        const std::vector<gui::NodeLink> wired = {link, to_loss};
+        const std::vector<gui::MLNode> nodes = {input, loader};
+        Check(gui::properties_truth::ResolveNodeTruth(input, gui::properties_truth::NodeTruthContext{&nodes, &wired, &facts}).has_issue,
+              "a wired label pin needs one");
     }
 
     {

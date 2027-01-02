@@ -2896,11 +2896,19 @@ void MarkIssues(NodeTruthReport& report) {
     }
 }
 
-// Whether a Data Loader this Data Input feeds gives the graph named pins.
-bool ReadByNamedPins(const MLNode& data_input, const NodeTruthContext& context) {
+// Whether a Data Loader this Data Input feeds has named pins, and none of them
+// that is wired gives the label.
+bool PinsNeedNoLabel(const MLNode& data_input, const NodeTruthContext& context) {
     if (!context.nodes || !context.links) return false;
     const auto loaders = DataLoadersOf(data_input, *context.nodes, *context.links);
-    return std::any_of(loaders.begin(), loaders.end(), [](const MLNode* loader) { return HasSavedPins(*loader); });
+    return std::any_of(loaders.begin(), loaders.end(), [&](const MLNode* loader) {
+        if (!HasSavedPins(*loader)) return false;
+        const auto pins = cyxwiz::ReadablePins(loader->parameters.at(cyxwiz::kPinsParameter));
+        const auto wired = WiredOutputs(*loader, *context.links);
+        for (size_t i = 0; i < pins.size() && i < wired.size(); ++i)
+            if (wired[i] && pins[i].from == cyxwiz::DataPin::From::Label) return false;
+        return true;
+    });
 }
 
 PropertyTruth BuildDatasetClassesTruth(const DatasetTruthFact& fact) {
@@ -3494,18 +3502,18 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
             true,
             true);
 
-        // A Data Loader with named pins gives the loss its targets by a pin:
-        // no column has to be the label, and there are no classes to count.
-        const bool pins_answer = label_truth.effective_value.empty() && ReadByNamedPins(node, context);
-        if (pins_answer) {
+        // Named pins give the loss its targets without one: no column has to be
+        // the label, and there are no classes to count.
+        const bool no_label_needed = label_truth.effective_value.empty() && PinsNeedNoLabel(node, context);
+        if (no_label_needed) {
             label_truth.statuses.clear();
             AddStatus(label_truth, TruthStatus::OK);
-            label_truth.message = "None: the Data Loader's pins give the loss its targets.";
+            label_truth.message = "None: no wired pin of the Data Loader gives the label.";
         }
 
         // The Data row says whether the table is loaded.
         const DatasetTruthFact* fact = FindDatasetFact(node, context);
-        if (fact && !pins_answer) {
+        if (fact && !no_label_needed) {
             if (!fact->found) {
                 AddStatus(label_truth, TruthStatus::Missing);
                 label_truth.message = fact->message.empty()
