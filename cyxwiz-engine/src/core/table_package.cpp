@@ -828,7 +828,7 @@ public:
     explicit SearchFrom(const fs::path& graph) : before_(GraphDataSearchDirectory()) {
         SetGraphDataSearchDirectoryFromGraphFile(graph.string());
     }
-    ~SearchFrom() { GraphDataSearchDirectory() = before_; }
+    ~SearchFrom() { SetGraphDataSearchDirectory(before_); }
     SearchFrom(const SearchFrom&) = delete;
     SearchFrom& operator=(const SearchFrom&) = delete;
 

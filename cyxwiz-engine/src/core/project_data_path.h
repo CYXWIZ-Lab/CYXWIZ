@@ -2,18 +2,39 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <system_error>
+#include <utility>
 
 namespace cyxwiz {
+
+namespace detail {
+struct GraphDataFolder {
+    std::mutex mutex;
+    std::string path;
+};
+inline GraphDataFolder& TheGraphDataFolder() {
+    static GraphDataFolder folder;
+    return folder;
+}
+}  // namespace detail
 
 // The folder of the graph file open in the editor (set on load and save).
 // A relative data path that does not exist where the project rule puts it
 // is also looked up there and in its parent folders, so an example saved
 // with repo-relative paths loads wherever the Engine was started from.
-inline std::string& GraphDataSearchDirectory() {
-    static std::string directory;
-    return directory;
+// From any thread: a compile in the background looks files up by it.
+inline std::string GraphDataSearchDirectory() {
+    auto& folder = detail::TheGraphDataFolder();
+    const std::lock_guard<std::mutex> lock(folder.mutex);
+    return folder.path;
+}
+
+inline void SetGraphDataSearchDirectory(std::string directory) {
+    auto& folder = detail::TheGraphDataFolder();
+    const std::lock_guard<std::mutex> lock(folder.mutex);
+    folder.path = std::move(directory);
 }
 
 // The folder the Engine was started from (main.cpp sets CYXWIZ_LAUNCH_CWD
@@ -35,9 +56,8 @@ inline std::string EngineLaunchDirectory() {
 }
 
 inline void SetGraphDataSearchDirectoryFromGraphFile(const std::string& graph_file) {
-    GraphDataSearchDirectory() =
-        graph_file.empty() ? std::string{}
-                           : std::filesystem::path(graph_file).parent_path().string();
+    SetGraphDataSearchDirectory(graph_file.empty() ? std::string{}
+                                                   : std::filesystem::path(graph_file).parent_path().string());
 }
 
 // How a data source path in a saved graph is interpreted (TOFIX101 package B).

@@ -438,7 +438,7 @@ void DataInputDialog::SyncHdf5InspectorSource() {
     }
 
     const auto& project_root = cyxwiz::ProjectManager::Instance().GetProjectRoot();
-    const auto& graph_directory = cyxwiz::GraphDataSearchDirectory();
+    const auto graph_directory = cyxwiz::GraphDataSearchDirectory();
     const auto launch_directory = cyxwiz::EngineLaunchDirectory();
     // Avoid repeating the resolver's filesystem probes on every render pass.
     if (hdf5_source_path_ != file_path_ ||
