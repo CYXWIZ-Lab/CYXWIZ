@@ -6421,10 +6421,12 @@ TrainingConfiguration GraphCompiler::CompileRun(
         // as one.
         if (config.stratified && no_shares_to_keep && !config.dataset_roles.policy.whole_classes) {
             config.stratified = false;
-            AddIssue(config, IssueLevel::Info,
-                     "'" + split_node->name + "' keeps each class's share in Train, Validation and Test (Stratified), and the data has no Label column: "
-                     "the rows are divided as they come from the seed.",
-                     split_node->id, split_node->name);
+            // With a group column the split says how it keeps its rows (BindGroupColumn).
+            if (training_input::GroupColumnOf(*dataset_node, split_node).empty())
+                AddIssue(config, IssueLevel::Info,
+                         "'" + split_node->name + "' keeps each class's share in Train, Validation and Test (Stratified), and the data has no Label column: "
+                         "the rows are divided as they come from the seed.",
+                         split_node->id, split_node->name);
         }
     }
     if (config.has_data_split &&

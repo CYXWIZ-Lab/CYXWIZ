@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-12-31
+last_reviewed: 2027-01-02
 related:
   - explore.md
   - missing-values-and-outliers.md
@@ -73,12 +73,19 @@ Text or Numeric: set its role here.
 When the table is a Data Input of the graph, the roles you set are also
 written into that node (`column_roles`; Ctrl+Z on the canvas undoes it), and
 training keeps every ID, Group, Weight and Ignore column out of the
-features. The line under the table names them. Group is not used to split,
-and Weight is not used to weigh rows: every row counts the same, and Compile
-warns about each Weight column (*CW-C-0208*, "The Weight column ... is not
-used in training yet"), unless it is the **Weight column** of the Data Loader,
-which says how often a row is drawn. A table that is not a Data Input says
-its roles guide dashboards and plots only.
+features. The line under the table names them.
+
+- The Data Split keeps the rows of one **Group** value in one part, unless its
+  **Keep together** names another column: see
+  [Keep rows together](../../main-window/data-split-and-loader-dialogs.md#keep-rows-together).
+  A table with two Group columns does not compile until you choose one there.
+- **Weight** is not used to weigh rows: every row counts the same, and Compile
+  warns about each Weight column (*CW-C-0208*, "The Weight column ... is not
+  used in training yet"), unless it is the **Weight column** of the Data
+  Loader, which says how often a row is drawn.
+
+A table that is not a Data Input says its roles guide dashboards and plots
+only.
 
 Setting a different role on the graph's target shows a warning: training
 keeps the Data Input's label.
@@ -185,6 +192,12 @@ quality filters.
 Picking a set of recordings shows its own profile, built from its
 [index table](bring-in-data.md#the-index-of-recordings): no file is read for
 it. The Data Input dialog's Profile tab shows the same.
+
+A table with a [Sound column in use](explore-recordings.md#the-recordings-of-a-table)
+has both profiles: **Columns** and **Recordings of** *column*, at the top of the
+page. In the second, **Fix in Prepare** is there for quiet recordings and long
+silence, and **Measure** needs a graph without steps before the Data Split:
+those say which recordings train, and they run when training starts.
 
 | Section | What it shows |
 | --- | --- |

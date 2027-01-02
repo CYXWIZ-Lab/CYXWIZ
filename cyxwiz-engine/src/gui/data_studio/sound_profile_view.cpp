@@ -10,10 +10,12 @@
 #include "../../core/async_task_manager.h"
 #include "../../core/audio_features.h"
 #include "../../core/data_registry.h"
+#include "../../core/graph_sounds.h"
 #include "../../core/live_graph_compile.h"
 #include "../../core/media_row_filter.h"
 #include "../../core/sample_parts.h"
 #include "../../core/sound_feature_stats.h"
+#include "../../core/sound_gallery_presentation.h"
 #include "../../core/sound_index_service.h"
 
 #include <cyxwiz/device.h>
@@ -76,8 +78,10 @@ std::string SoundProfileView::GraphKey() const {
     const TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
     if (!input_.features.any) return "none";
     if (!config) return graph_key_.empty() ? "none" : graph_key_;  // it does not compile now: as it was
-    const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(dataset_);
-    return entry ? PreparedAudioKeyInUse(*entry, config->audio_preprocessing) + '\n' + PartsKey(*config, dataset_) + LeftOutKey(*config) : "none";
+    const auto entry = RecordingsOf(dataset_);
+    const AudioPreprocessingConfig* features = SoundsOfGraph(*config, dataset_, Column()).features;
+    return entry && features ? PreparedAudioKeyInUse(*entry, *features) + '\n' + SoundPartsKey(*config, dataset_, Column()) + LeftOutKey(*config)
+                             : "none";
 }
 
 void SoundProfileView::Refresh() {
@@ -85,17 +89,18 @@ void SoundProfileView::Refresh() {
     if (auto index = GetSoundIndex(dataset_); index != input_.index) {
         input_.index = std::move(index);
         input_.sample_rate = 0;
-        if (const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(dataset_)) input_.sample_rate = entry->target_sr;
+        if (const auto entry = RecordingsOf(dataset_)) input_.sample_rate = entry->target_sr;
         compile_seen_ = 0;
         graph_key_.clear();
         changed = true;
     }
     if (const TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr) {
-        const AudioPreprocessingConfig& audio = config->audio_preprocessing;
+        const GraphSounds sounds = SoundsOfGraph(*config, dataset_, Column());
         sp::GraphFeatures features;
-        features.any = audio.has_feature_node && !PartsKey(*config, dataset_).empty();
+        features.any = sounds.features && sounds.features->has_feature_node;
         norm_node_id_ = -1;
         if (features.any) {
+            const AudioPreprocessingConfig& audio = *sounds.features;
             features.name = AudioFeatureTitle(AudioFeatureName(audio.feature_type));
             features.bins = AudioFeatureBins(audio);
             features.mel = audio.feature_type == AudioFeatureType::MelSpectrogram && audio.deltas == AudioDeltas::None &&
@@ -104,12 +109,13 @@ void SoundProfileView::Refresh() {
                 features.lowest_hz = audio.spec.f_min;
                 features.highest_hz = audio.spec.f_max > 0.0f ? audio.spec.f_max : input_.sample_rate / 2;
             }
-            features.normalize = config->preprocessing.has_normalization;
+            features.normalize = sounds.scaled;
             if (features.normalize) {
                 norm_node_id_ = config->preprocessing.norm_node_id;
                 features.statistics = config->preprocessing.norm_statistics;
             }
             features.can_set = features.normalize && node_writer_ && norm_node_id_ >= 0;
+            features.parts_known = Column().empty() || !config->training_data_needs_pipeline_run;
         }
         if (features != input_.features) {
             input_.features = std::move(features);
@@ -146,12 +152,13 @@ void SoundProfileView::Refresh() {
 }
 
 void SoundProfileView::ListSets() {
-    const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(dataset_);
+    const auto entry = RecordingsOf(dataset_);
     if (!entry) return;
     sets_wanted_ = false;
     const TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
     std::optional<AudioPreprocessingConfig> features;
-    if (config && input_.features.any) features = config->audio_preprocessing;
+    if (config && input_.features.any)
+        if (const AudioPreprocessingConfig* of_graph = SoundsOfGraph(*config, dataset_, Column()).features) features = *of_graph;
     auto sets = std::make_shared<std::vector<sp::PreparedSet>>();
     sets_task_ = AsyncTaskManager::Instance().RunAsync(
         "Prepared audio sets " + dataset_,
@@ -171,9 +178,10 @@ void SoundProfileView::ListSets() {
 }
 
 void SoundProfileView::Measure() {
-    auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(dataset_);
+    auto entry = RecordingsOf(dataset_);
     const TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
-    if (!entry || !config || stats_task_) return;
+    const AudioPreprocessingConfig* features = config ? SoundsOfGraph(*config, dataset_, Column()).features : nullptr;
+    if (!entry || !features || stats_task_) return;
     *entry = WithoutExcludedFiles(std::move(*entry), dataset_, *config);
     input_.mean.clear();
     input_.std_dev.clear();
@@ -183,11 +191,14 @@ void SoundProfileView::Measure() {
     auto stats = std::make_shared<SoundFeatureStats>();
     stats_task_ = AsyncTaskManager::Instance().RunAsync(
         "Band statistics " + dataset_,
-        [entry = *entry, features = config->audio_preprocessing, split = AudioTrainingSplit(*config), stats,
+        [entry = *entry, features = *features, config = *config, dataset = dataset_, index = input_.index, stats,
          measuring = measuring_](LambdaTask& task) {
             Device::ActivateProcessDeviceOnThisThread();
-            *stats = MeasureSoundFeatures(entry, features, split, [&measuring] { *measuring = true; },
-                                          [&task] { return task.ShouldStop(); });
+            const auto made = [&measuring] { *measuring = true; };
+            const auto stopped = [&task] { return task.ShouldStop(); };
+            *stats = index->column.empty()
+                         ? MeasureSoundFeatures(entry, features, AudioTrainingSplit(config), made, stopped)
+                         : MeasureFeaturesOn(entry, features, [&] { return TrainSoundsOfTable(config, dataset, *index); }, made, stopped);
         },
         nullptr,
         [this, stats, measured = graph_key_](bool success, const std::string& message) {
@@ -356,7 +367,7 @@ void SoundProfileView::RenderSets() {
 void SoundProfileView::Render() {
     const ui::Tokens& t = ui::CurrentTokens();
     if (dataset_.empty()) return;
-    if (!DataRegistry::Instance().IsAudioDataset(dataset_)) {
+    if (!HasRecordings(dataset_)) {
         ImGui::TextColored(t.text_dim, "'%s' is no longer loaded.", dataset_.c_str());
         return;
     }
@@ -364,11 +375,11 @@ void SoundProfileView::Render() {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(dataset_.c_str());
     ImGui::SameLine();
-    ImGui::TextColored(t.text_dim, "recordings \xC2\xB7 index %s", DataRegistry::ImageIndexName(dataset_).c_str());
+    ImGui::TextColored(t.text_dim, "recordings%s \xC2\xB7 index %s", sound_gallery::OfColumn(SoundColumnOf(dataset_)).c_str(),
+                       DataRegistry::ImageIndexName(dataset_).c_str());
     if (!input_.index) {
-        RenderIndexWaiting("recordings", GetSoundIndexStatus(dataset_), [this] {
-            if (const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(dataset_)) BuildSoundIndexInBackground(dataset_, *entry);
-        }, [this] { StopSoundIndex(dataset_); });
+        RenderIndexWaiting("recordings", GetSoundIndexStatus(dataset_), [this] { BuildSoundIndexAgain(dataset_); },
+                           [this] { StopSoundIndex(dataset_); });
         return;
     }
 

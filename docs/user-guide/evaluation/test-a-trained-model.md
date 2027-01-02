@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: evaluation
-last_reviewed: 2026-12-16
+last_reviewed: 2027-01-02
 related:
   - test-results.md
   - threshold-and-calibration.md
@@ -45,10 +45,13 @@ What the results show, section by section, is in
 ## Which rows are tested
 
 The test part is the one the model trained without. The Data Split the
-model trained with (its ratios, **Stratified**, seed, and the images a
-Quality node left out) is kept with the model and in every checkpoint it
+model trained with (its ratios, **Stratified**, seed, the column whose rows
+stay together, and the images a Quality node left out) is kept with the model
+and in every checkpoint it
 saves. When the graph's Data Split changed since, the log says so and the
-test still reads the part the model never saw. A checkpoint from an older
+test still reads the part the model never saw. Recordings with a labels file
+are the exception: their **Group column** is refused when it is another one than
+the model trained with. A checkpoint from an older
 Engine that has no split recorded is tested with the graph's current split.
 
 Image and audio graphs test their Data Split's test part through the same

@@ -716,15 +716,22 @@ std::shared_ptr<const SoundIndex> BuildSoundIndex(const TableSounds& sounds, con
     bool stopped = false;
     std::shared_ptr<const ColumnSounds> found;
     try {
-        found = SoundsOfColumn(column, sounds.folder, sounds.sample_rate, [&](size_t, size_t) { return !(stopped = stopped || (progress && !progress(0, 0))); }, true);
+        found = SoundsOfColumn(column, sounds.folder, sounds.sample_rate,
+                               [&](size_t done, size_t total) { return !(stopped = stopped || (progress && !progress(done, total))); }, true);
     } catch (const std::exception&) {
         if (stopped) return nullptr;
         throw;
     }
 
+    HeardSounds heard;  // what was found when they were decoded, unless another index took it
+    if (found->heard) {
+        const std::lock_guard<std::mutex> lock(found->heard->mutex);
+        heard.facts.swap(found->heard->facts);
+    }
+
     // Each file, then each name without one, and the first row of each.
-    DataRegistry::AudioDatasetEntry entry = found->entry;
-    auto manifest = std::make_shared<AudioManifest>(entry.manifest ? *entry.manifest : AudioManifest{});
+    const auto entry = std::make_shared<DataRegistry::AudioDatasetEntry>(found->entry);
+    auto manifest = std::make_shared<AudioManifest>(entry->manifest ? *entry->manifest : AudioManifest{});
     const size_t files = manifest->rows.size();
     std::vector<int64_t> first(files, -1);
     const auto names = WithoutDictionary(column);
@@ -745,11 +752,14 @@ std::shared_ptr<const SoundIndex> BuildSoundIndex(const TableSounds& sounds, con
     });
     for (AudioManifestRow& file : manifest->rows) file.label = -1;
     manifest->class_names.clear();
-    entry.manifest = manifest;
+    entry->manifest = manifest;
     if (manifest->rows.empty()) throw std::runtime_error("no cell of the column '" + sounds.column + "' names a file");
 
-    auto index = HearAll(entry, "column " + sounds.column, progress, again, threads, nullptr);
+    auto index = HearAll(*entry, "column " + sounds.column, progress, again, threads, again ? nullptr : &heard);
     if (!index) return nullptr;
+    index->column = sounds.column;
+    index->recordings = entry;
+    index->file_of_row = {found, &found->of_row};
     arrow::Int64Builder rows;
     std::shared_ptr<arrow::Array> taken;
     if (auto status = rows.AppendValues(first); !status.ok() || !(status = rows.Finish(&taken)).ok()) throw std::runtime_error(status.ToString());

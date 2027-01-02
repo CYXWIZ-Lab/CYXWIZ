@@ -9,6 +9,7 @@
 #include "../../core/dataset_catalog.h"
 #include "../../core/graph_compiler_dataset_hooks.h"
 #include "../../core/session_query_service.h"
+#include "../../core/sound_index_service.h"
 #include "../icons.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
@@ -106,6 +107,7 @@ void ProfileView::SetActiveDataset(const std::string& dataset_name) {
     error_.clear();
     generation_ = 0;
     own_ = Own::None;
+    show_sounds_ = false;
     Reprofile();
 }
 
@@ -126,9 +128,6 @@ void ProfileView::Reprofile() {
     if (own_ == Own::Images) {
         if (!image_) image_ = std::make_unique<ImageProfileView>();
         image_->SetDataset(dataset_);
-    } else if (own_ == Own::Recordings) {
-        if (!sound_) sound_ = std::make_unique<SoundProfileView>();
-        sound_->SetDataset(dataset_);
     }
     if (own_ != Own::None) {
         error_.clear();
@@ -189,6 +188,7 @@ std::map<std::string, std::vector<std::string>> ProfileView::MissingTexts() cons
 
 void ProfileView::SelectColumn(const std::string& column) {
     selected_ = -1;
+    show_sounds_ = false;
     pending_select_ = column;
     if (!profile_) return;  // picked when the profile arrives
     pending_select_.clear();
@@ -264,7 +264,18 @@ void ProfileView::Render() {
         view.Render();
     };
     if (own_ == Own::Images) return own(*image_);
-    if (own_ == Own::Recordings) {
+    bool sounds = own_ == Own::Recordings;
+    if (const std::string column = sounds ? std::string() : SoundColumnOf(dataset_); !column.empty()) {
+        const std::string recordings = "Recordings of '" + column + "'";
+        const char* const of[] = {"Columns", recordings.c_str()};
+        int shown = show_sounds_;
+        if (ui::SegmentedControl("##profile_of", of, 2, &shown)) show_sounds_ = shown == 1;
+        sounds = show_sounds_;
+        ImGui::Spacing();
+    }
+    if (sounds) {
+        if (!sound_) sound_ = std::make_unique<SoundProfileView>();
+        sound_->SetDataset(dataset_);
         sound_->SetShowCheck(on_samples);
         sound_->SetFix(on_fix);
         return own(*sound_);
@@ -481,7 +492,8 @@ void ProfileView::RenderColumns(float /*width*/) {
                                              "Ignore here to keep a column out: the Data Input node carries the roles, so training follows them.");
         else
             ImGui::TextColored(t.text_dim, ICON_FA_GRADUATION_CAP " Training keeps out of the features: %s (the Data Input node carries the roles). "
-                                           "Group is not used to split and Weight not to weigh rows yet.", kept_out.c_str());
+                                           "The split keeps the rows of one Group value in one part. Weight does not weigh rows, unless it is "
+                                           "the Data Loader's Weight column.", kept_out.c_str());
     } else if (roles_editable_) {
         ImGui::TextColored(t.text_faint, "This table is not a Data Input of the graph: roles set here guide dashboards, plots and ML readiness, "
                                          "not training.");

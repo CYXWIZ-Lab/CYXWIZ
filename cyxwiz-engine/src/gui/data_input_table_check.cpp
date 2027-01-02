@@ -4,6 +4,7 @@
 #include "../core/async_task_manager.h"
 #include "../core/data_loader_facts.h"  // kRowsReadFromDisk
 #include "../core/data_registry.h"
+#include "../core/graph_compiler_dataset_hooks.h"  // GraphTableFolder
 #include "../core/parquet_backed_dataset.h"
 
 #include <arrow/api.h>
@@ -48,12 +49,12 @@ std::shared_ptr<arrow::Table> ReadCells(const cyxwiz::ParquetBackedDataset& disk
 }
 
 // Null: no column of the table needs the check.
-std::shared_ptr<const view::CheckedTable> Read(const Held& held, const TableCheckPlan& plan, const std::function<bool()>& stopped) {
+std::shared_ptr<const view::CheckedTable> Read(const std::string& dataset, const Held& held, const TableCheckPlan& plan, const std::function<bool()>& stopped) {
     auto checked = std::make_shared<view::CheckedTable>();
     checked->read_with = view::ReadWith(plan.facts);
     try {
         cyxwiz::ColumnSampleOptions options;
-        options.folder = plan.folder;
+        options.folder = cyxwiz::GraphTableFolder(dataset, plan.file);
         options.rows_in_all = static_cast<size_t>(held.memory ? held.memory->num_rows() : held.disk->GetNumRows());
         const auto sample = held.memory ? held.memory : held.disk->ReadSpreadRowGroups(cyxwiz::kRowsReadFromDisk);
         if (!sample) throw std::runtime_error("the table on disk cannot be read again");
@@ -64,7 +65,7 @@ std::shared_ptr<const view::CheckedTable> Read(const Held& held, const TableChec
         if (!view::NeedsCheck(request.columns, facts.saved.readings)) return nullptr;
         request.table = held.memory ? held.memory : ReadCells(*held.disk, request.columns);
         request.readings = facts.saved.readings;
-        request.folder = plan.folder;
+        request.folder = options.folder;
         request.feature = plan.feature ? &*plan.feature : nullptr;
         request.stopped = stopped;
         checked->found = cyxwiz::CheckColumns(request);
@@ -114,7 +115,7 @@ void TableChecks::Start(const std::string& dataset, std::shared_ptr<const TableC
     const uint64_t id = tasks.RunAsync("Reading the rows of " + dataset, [this, dataset, start, held, ends, plan = std::move(plan)](cyxwiz::LambdaTask& task) {
         // A table that was taken away is not read to its end.
         const auto stopped = [&] { return task.ShouldStop() || Held(dataset).Id() != held->Id(); };
-        if (auto checked = Read(*held, *plan, stopped)) Keep(dataset, start, std::move(checked));
+        if (auto checked = Read(dataset, *held, *plan, stopped)) Keep(dataset, start, std::move(checked));
     });
     std::lock_guard lock(mutex_);
     if (const auto entry = entries_.find(dataset); entry != entries_.end() && entry->second.start == start) entry->second.task = id;

@@ -169,10 +169,12 @@ double Middle(std::vector<double>& values) {
 
 std::vector<Finding> Findings(const SoundIndex& index, const Totals& t) {
     std::vector<Finding> out;
+    // A Row Filter asks for the last two, and the rows of a table have other columns.
+    const uint32_t helped = kSoundQuiet | kSoundLongSilence | (index.column.empty() ? kSoundClipped | kSoundCopy : 0u);
     const auto add = [&](SoundCheck check, const char* one, const char* many, const std::string& more = {}) {
         if (const size_t n = t.of_check[Bit(check)]; n > 0)
             out.push_back({CountText(n) + " " + (n == 1 ? one : many) + more + ".", SoundChecks()[Bit(check)].key, n,
-                           (check & (kSoundQuiet | kSoundLongSilence | kSoundClipped | kSoundCopy)) != 0});
+                           (check & helped) != 0});
     };
     const auto found = [&](SoundCheck check) { return t.of_check[Bit(check)]; };
     std::string below = Whose(index, kSoundQuiet, found(kSoundQuiet));
@@ -273,7 +275,9 @@ void Bands(const Input& in, View& view) {
                           ", on the training recordings only. Measure makes the prepared set first when there is none.";
     }
     if (!in.error.empty() && !view.running) view.bands_note = in.error;
-    view.can_measure = g.any && !view.running;
+    view.can_measure = g.any && g.parts_known && !view.running;
+    if (g.any && !g.parts_known)
+        view.measure_reason = "The steps before the Data Split say which recordings are in Train, and they run when training starts";
     view.uses_them = g.any && g.normalize && g.statistics == "per_bin";
     view.can_use = g.any && g.normalize && g.can_set && !view.uses_them;
     if (view.uses_them)

@@ -172,7 +172,7 @@ View Build(const Input& in) {
         if (filter.Keeps(source, row)) order.push_back(static_cast<uint32_t>(row));
     Sort(in, order);
     v.matching = order.size();
-    v.matching_text = CountText(order.size()) + " of " + CountText(count) + " " + source.Many();
+    v.matching_text = CountText(order.size()) + " of " + CountText(count) + " " + source.Many() + source.Where();
     v.matches = std::move(order);
     Turn(in, v);
     return v;

@@ -115,6 +115,7 @@ private:
     std::unique_ptr<ImageProfileView> image_;
     std::unique_ptr<SoundProfileView> sound_;
     enum class Own { None, Images, Recordings } own_ = Own::None;
+    bool show_sounds_ = false;  // of a table, the recordings that a column names instead of its columns
     std::string node_known_as_;  // the data whose roles the node and the project agreed on
     const LiveGraphCompile* live_compile_ = nullptr;
     NodeWriter node_writer_;

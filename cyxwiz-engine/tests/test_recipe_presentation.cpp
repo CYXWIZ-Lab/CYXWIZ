@@ -296,7 +296,7 @@ void TestProposals() {
     std::cout << "Fix in Prepare\n";
     Graph g = AudioGraph(kDataset, {{T::GlobalAvgPool, {}}, {T::Dense, kScores}});
     const size_t nodes = g.nodes.size();
-    const auto propose = [&](const char* check, size_t count) { return sr::ProposalFor(check, count, PageOf(g), g.nodes, g.links); };
+    const auto propose = [&](const char* check, size_t count) { return sr::ProposalFor(check, count, PageOf(g), g.nodes); };
     auto fix = propose("quiet", 3);
     Check(Has(fix.why, "3 recordings are quiet") && fix.present < 0 && fix.additions.size() == 2 && fix.additions[0].type == T::EvenLevel &&
               fix.additions[1].type == T::FilterRows,
@@ -403,6 +403,7 @@ void TestRecordingsWithText() {
         in.config = &config;
         in.nodes = &g.nodes;
         in.links = &g.links;
+        if (!config.loader_pins.sounds.empty()) in.pin = config.loader_pins.sounds.begin()->first;
         return sr::StepsOf(in);
     };
     const auto put = [](paired::Graph& g, int step, int after, int output) {
@@ -434,6 +435,15 @@ void TestRecordingsWithText() {
     const auto& rows = steps->Rows();
     const bool two = rows.size() >= 2 && rows[0].name == "Silence" && rows[1].name == "Level";
     Check(two && steps->MoveRefusal(1, -1).empty(), "the silence first, then the level");
+    Check(steps->Filters().empty(), "no filter on the index: rows of a table are left out by its own columns");
+    auto two_pins = config;
+    two_pins.loader_pins.sounds["other"];
+    sr::Input of_other;
+    of_other.config = &two_pins;
+    of_other.nodes = &g.nodes;
+    of_other.links = &g.links;
+    of_other.pin = "other";
+    Check(sr::StepsOf(of_other)->Rows().empty(), "another pin of sounds has none of these steps");
     if (!two) return;
     const int level = rows[1].node_id, after = steps->NodeBefore(-1), output = steps->OutputOf(after);
     const int in = g.Node(level).inputs.at(0).id, out = g.Node(level).outputs.at(0).id;

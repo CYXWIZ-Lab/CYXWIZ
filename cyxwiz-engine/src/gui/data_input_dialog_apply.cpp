@@ -13,6 +13,7 @@
 #include "../core/path_text.h"
 #include "../core/project_data_path.h"
 #include "../core/project_manager.h"
+#include "../core/sound_index_service.h"
 
 #include <algorithm>
 #include <chrono>
@@ -58,9 +59,11 @@ void DataInputDialog::Apply() {
 }
 
 // Which columns need it is the Columns page's to say. Train loads a table
-// unseen: it reads the cells itself.
+// unseen: it reads the cells itself. Its sounds are looked for either way, so
+// Compile learns how long they are and Data Studio has their index.
 void DataInputDialog::CheckLoadedTable() {
     if (is_open_) TableChecks::Instance().Start(loaded_dataset_name_, columns_page_->CheckPlan(false));
+    cyxwiz::IndexSoundsOfTable(loaded_dataset_name_, *node_);
 }
 
 void DataInputDialog::ApplyToNode() {
@@ -514,9 +517,10 @@ void DataInputDialog::ApplyToNode() {
         ctx.excel_sheet_idx    = sheet_idx_;
         ctx.label_column       = node_->parameters["label_column"];
         ctx.time_column        = file_category_ == FileCategory::TimeSeries ? time_column_ : "";
-        if (is_open_)
-            if (auto plan = columns_page_->CheckPlan(true))
-                ctx.loaded = [name = loaded_dataset_name_, plan = std::move(plan)] { TableChecks::Instance().Start(name, plan); };
+        ctx.loaded = [name = loaded_dataset_name_, node = *node_, plan = is_open_ ? columns_page_->CheckPlan(true) : nullptr] {
+            TableChecks::Instance().Start(name, plan);
+            cyxwiz::IndexSoundsOfTable(name, node);
+        };
 
         std::string err;
         if (!loader->ValidateApplyContext(ctx, err)) {

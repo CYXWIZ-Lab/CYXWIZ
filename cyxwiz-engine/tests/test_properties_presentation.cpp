@@ -86,6 +86,37 @@ int main() {
         Check(broken.header.state == "Needs a fix" && !broken.header.state_ok, "Mel to Audio: a compile error needs a fix");
     }
 
+    // ---- Data Split: Stratified goes where the Data Input keeps rows together
+    {
+        NodeMetadata metadata(gui::NodeType::DataSplit, gui::NodeCategory::DataSources, "Data Split", "D");
+        metadata.parameters = {Param("stratified", "bool", "true", "Stratified", "Split", true, false, ""),
+                               Param("group_column", "column", "", "Keep together", "Split")};
+        const std::vector<gui::MLNode> nodes{MakeNode(3, gui::NodeType::DataSplit, "Data Split")};
+        TrainingConfiguration config;
+        config.data_split_node_id = 3;
+        CompiledNodeInputs compiled;
+        compiled.config = &config;
+        Inputs in;
+        in.node = &nodes[0];
+        in.metadata = &metadata;
+        in.nodes = &nodes;
+        in.compiled = &compiled;
+        const auto note = [](const View& view) {
+            for (const auto& group : view.groups)
+                if (!group.notes.empty()) return group.notes.front().text;
+            return std::string();
+        };
+        const View rows = Build(in);
+        Check(FindRow(rows, "stratified") && note(rows).empty(), "Data Split: Stratified shows while each row is divided on its own");
+        config.dataset_roles.policy.group_column = "speaker";
+        const View together = Build(in);
+        Check(!FindRow(together, "stratified") && FindRow(together, "group_column") &&
+                  note(together) == "The Data Input keeps the rows of each 'speaker' together, so Stratified does not apply.",
+              "Data Split: with a column of use Group it goes, and the page says why: " + note(together));
+        config.data_split_node_id = 9;
+        Check(FindRow(Build(in), "stratified"), "Data Split: another split's groups change nothing here");
+    }
+
     // ---- Dense (128): one row, its truth attached, nothing written ---------
     {
         NodeMetadata dense_meta(gui::NodeType::Dense, gui::NodeCategory::Layers, "Dense", "L");

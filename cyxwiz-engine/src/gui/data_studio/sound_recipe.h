@@ -26,6 +26,11 @@ public:
     ~SoundRecipe() override;
     // The player outlives the page.
     void SetPlayer(AudioPlayer* player) { player_ = player; }
+    // The column of a table graph whose recordings have steps behind a pin of its
+    // Data Loader; empty: it has none, or trains on a set of recordings.
+    std::string TableColumn(const TrainingConfiguration& config) const;
+    // Whether a table graph shows those steps: it has others besides.
+    void ShowTable(bool show) { show_table_ = show; }
 
     bool Shows(const ::gui::NodeEditor& editor, const TrainingConfiguration* config) const override;
     std::shared_ptr<const recipe::Steps> Steps(const ::gui::NodeEditor& editor, const TrainingConfiguration* config) override;
@@ -56,7 +61,10 @@ private:
     void Shown(Preview preview);
 
     AudioPlayer* player_ = nullptr;
+    bool show_table_ = false;
     // Of the graph in this frame.
+    std::string dataset_;
+    const AudioPreprocessingConfig* audio_ = nullptr;  // in its compile
     std::vector<int> step_ids_;   // the steps on whole recordings
     std::vector<AudioPreprocessingConfig> through_;
     int augmentation_ = -1, feature_ = -1, normalize_ = -1;

@@ -520,7 +520,9 @@ void TestArrowFile(const std::string& people) {
     s.Use(0);
     message = s.Apply();
     Check(s.InMemory() == "name,age,city,code,y", "every column is read again: " + s.InMemory() + " (" + message + ")");
-    // The file is written anew while it is loaded, and applied with other columns.
+    // The file is written anew while it is loaded, and applied with other
+    // columns. Not while it is looked at: Windows keeps a mapped file as it is.
+    s.Until([] { return !cyxwiz::AsyncTaskManager::Instance().HasActiveTasks(); });
     write(table->GetArrowTable()->Slice(0, 20));
     s.Columns();
     s.Choose("Read it from the file");

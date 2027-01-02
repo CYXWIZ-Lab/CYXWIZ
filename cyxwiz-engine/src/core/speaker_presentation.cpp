@@ -1,6 +1,7 @@
 #include "speaker_presentation.h"
 
 #include "class_part_counts.h"
+#include "graph_label_column.h"
 #include "speaker_layers.h"
 
 #include <cmath>
@@ -46,8 +47,12 @@ void CosineDenseNotes(const ::gui::MLNode& node, const TrainingConfiguration* co
 }
 
 void DataSplitNotes(const ::gui::MLNode& node, const TrainingConfiguration* compiled, std::vector<SettingsNote>& notes) {
+    const bool of_this = compiled && compiled->data_split_node_id == node.id;
+    if (of_this && DeclaredColumn(node, kSplitGroupColumnParameter).empty())
+        if (const std::string& group = compiled->dataset_roles.policy.group_column; !group.empty())
+            notes.push_back({kSplitGroupColumnParameter, "The Data Input keeps the rows of each '" + group + "' together, so Stratified does not apply."});
     if (!SplitsWholeClasses(node.parameters)) return;
-    const bool this_split = compiled && compiled->data_split_node_id == node.id && compiled->class_parts;
+    const bool this_split = of_this && compiled->class_parts;
     if (this_split && compiled->class_parts->known)
         notes.push_back({kSplitPartsOfParameter, WholeClassPartsText(*compiled->class_parts)});
     else if (this_split)

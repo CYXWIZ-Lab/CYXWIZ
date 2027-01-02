@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: data-studio
-last_reviewed: 2026-12-31
+last_reviewed: 2027-01-02
 related:
   - profile.md
   - sound-recipe.md
@@ -18,7 +18,8 @@ related:
 
 **Explore > Samples** in Data Studio shows an audio dataset as a **Grid**, a
 **List** or one recording at a time in the **Viewer** (the first buttons of
-its toolbar). It appears when you pick a folder of recordings. Every fact it
+its toolbar). It appears when you pick a folder of recordings, or a
+[table whose rows name them](#the-recordings-of-a-table). Every fact it
 shows comes from the set's [index table](bring-in-data.md#the-index-of-recordings), so the
 files are read once. Until the index is ready, the page says how many files
 are read.
@@ -105,6 +106,25 @@ set.
 in Query. To hear recordings beside charts of the set, connect a
 [Dashboard](../../reference/nodes/visualization/dashboard.md) node to its Data
 Input: it has a Samples widget.
+
+## The recordings of a table
+
+A table whose rows name sound files, such as a `metadata.csv` with a column of
+recordings and one of their text, shows them too. Its column needs the type
+**Sound** and a use on the Data Input's
+[Columns tab](../../main-window/data-input-dialog.md#columns-the-type-and-use-of-each-column). **Apply** reads the files
+in the background, and **Samples** shows once they are read.
+
+- Each file is there once, also when many rows name it. Its text and its other
+  columns are those of the first of these rows, and **Search** finds the text too.
+- The line over the recordings names the column: *12 of 12 recordings of the
+  column 'audio'*. With two Sound columns in use, the first one is shown.
+- **Part** is the part of the rows that name the file, and *several parts* when
+  they are in more than one. With steps before the Data Split it is not shown:
+  they run when training starts.
+- **Model hears** takes the steps behind the column's pin of the Data Loader.
+- A file is not left out here. Leave its rows out with a
+  [Row Filter](../../main-window/row-filter-dialog.md) on the table's own columns.
 
 ## Leave recordings out of training
 

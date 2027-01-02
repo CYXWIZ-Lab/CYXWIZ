@@ -12,11 +12,15 @@
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/async_task_manager.h"
 #include "../src/core/audio_manifest.h"
+#include "../src/core/data_parts.h"
+#include "../src/core/graph_model.h"
+#include "../src/core/normalize_from_training.h"
 #include "../src/core/path_text.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/sound_gallery_presentation.h"
 #include "../src/core/sound_index.h"
 #include "../src/core/sound_index_service.h"
+#include "../src/core/sound_reader.h"
 
 #include <arrow/api.h>
 #include <cyxwiz/audio_processing.h>
@@ -251,6 +255,9 @@ void TestCategories(const fs::path& project) {
     Check(spoken_index->Count() == 5 && Found(*spoken_index, "lost.wav") == "Cannot be read" &&
               Has(spoken_index->Problem(4), "'lost.wav', which is not there"),
           "each file a table's rows name is there once, and one that is missing says so: " + spoken_index->Problem(4));
+    Check(cyxwiz::samples::Build({&spoken}).matching_text == "5 of 5 recordings of the column 'audio'" &&
+              cyxwiz::samples::Build({&recordings}).matching_text == "8 of 8 recordings",
+          "the page names the table's column: " + cyxwiz::samples::Build({&spoken}).matching_text);
     std::string groups;
     for (const auto& category : spoken.Categories()) groups += category.name + "(" + std::to_string(category.values.size()) + ") ";
     Check(groups == "speaker(2) take(2) ", "the columns of few values group them: " + groups);
@@ -479,6 +486,79 @@ void TestService(const fs::path& project) {
     registry.UnloadDataset(name);
 }
 
+// The sounds of a table loaded by a Data Input: read once for the run, Compile
+// and the index, by the first column of sounds in use.
+void TestTableOfDataInput(const fs::path& project) {
+    std::printf("The recordings of a loaded table\n");
+    using data_columns_test::TableOf, data_columns_test::Texts;
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    const std::string name = "talks", made = cyxwiz::DataRegistry::ImageIndexName(name);
+    const fs::path folder = project / "talks";
+    std::vector<std::optional<std::string>> voices, echoes, words;
+    for (int i = 0; i < 6; ++i) {
+        const std::string file = std::to_string(i) + ".wav";
+        WriteAudio(folder / "voice" / file, kWav, 8000, Tone(800 + 80 * i, 300.0 + 40.0 * i, 8000));
+        WriteAudio(folder / "echo" / file, kWav, 8000, Tone(1600 + 80 * i, 500.0 + 40.0 * i, 8000, 0.3));
+        voices.push_back("voice/" + file);
+        echoes.push_back("echo/" + file);
+        words.push_back("word " + std::to_string(i));
+    }
+    const auto tasks_done = [] {
+        for (int i = 0; i < 1000 && cyxwiz::AsyncTaskManager::Instance().HasActiveTasks(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    };
+    registry.RegisterArrowTable(TableOf({{"word", Texts(words)}, {"voice", Texts(voices)}, {"echo", Texts(echoes)}}), name);
+    gui::MLNode input;
+    input.type = gui::NodeType::DataInput;
+    input.parameters["file_path"] = cyxwiz::PathText(folder / "talks.csv");
+
+    // Compile asks how long they are with the same column, folder and rate: they are kept for it.
+    const auto voice = registry.GetArrowDataset(name)->GetArrowTable()->GetColumnByName("voice");
+    const std::string beside = cyxwiz::PathText(fs::path(folder).make_preferred());
+    const uint64_t before = cyxwiz::ColumnCheckSourcesGeneration();
+    cyxwiz::IndexSoundsOfTable(name, input);
+    tasks_done();
+    const auto index = cyxwiz::GetSoundIndex(name);
+    if (!index) return Check(false, "the table's recordings are indexed: " + cyxwiz::GetSoundIndexStatus(name).error);
+    Check(index->column == "voice" && index->Count() == 6 && index->Text(2) == "word 2", "of the first column of sounds, found by its names: " + index->column);
+    Check(index->files_read == 0, "each was decoded once, for the run and for the index: " + std::to_string(index->files_read));
+    Check(cyxwiz::ColumnCheckSourcesGeneration() != before, "the graph on the canvas compiles again, now that they are known");
+    const auto known = cyxwiz::KnownSoundsOfColumn(voice, beside, 0);
+    Check(known && known->entry.manifest->fingerprint == index->recordings->manifest->fingerprint, "and a compile, which reads none, finds them");
+    const auto alone = BuildSoundIndex({registry.GetArrowDataset(name)->GetArrowTable(), "voice", beside}, {}, true);
+    std::string other;
+    for (size_t r = 0; r < index->Count(); ++r)
+        if (index->facts[r].digest != alone->facts[r].digest || index->facts[r].rms != alone->facts[r].rms) other += " " + index->Inside(r);
+    Check(other.empty(), "they sound as an index of their own says" + other);
+    Check(cyxwiz::HasRecordings(name) && cyxwiz::SoundColumnOf(name) == "voice" &&
+              cyxwiz::RecordingsOf(name)->manifest == index->manifest && registry.GetArrowDataset(made),
+          "Data Studio has them, and their table");
+
+    cyxwiz::IndexSoundsOfTable(name, input);
+    tasks_done();
+    Check(cyxwiz::GetSoundIndex(name) == index, "asked again, nothing is read or made again");
+    input.parameters[cyxwiz::kColumnReadingParameter] = cyxwiz::ColumnReadingText({{"voice", {{cyxwiz::kSampleRateReading, "4000"}}}});
+    cyxwiz::IndexSoundsOfTable(name, input);
+    tasks_done();
+    Check(cyxwiz::GetSoundIndex(name) != index && cyxwiz::RecordingsOf(name)->target_sr == 4000, "read at another rate, they are other recordings");
+
+    input.parameters["column_roles"] = R"({"voice": "ignore"})";
+    cyxwiz::IndexSoundsOfTable(name, input);
+    tasks_done();
+    Check(cyxwiz::SoundColumnOf(name) == "echo", "turned off, the next column of sounds: " + cyxwiz::SoundColumnOf(name));
+    input.parameters[cyxwiz::kColumnTypesParameter] = cyxwiz::ColumnTypesText({{"echo", "text"}});
+    cyxwiz::IndexSoundsOfTable(name, input);
+    tasks_done();
+    Check(!cyxwiz::HasRecordings(name) && !cyxwiz::GetSoundIndex(name) && !registry.GetArrowDataset(made),
+          "none in use: the index and its table go");
+
+    input.parameters.erase("column_roles");
+    cyxwiz::IndexSoundsOfTable(name, input);
+    registry.UnloadDataset(name);
+    tasks_done();
+    Check(!cyxwiz::HasRecordings(name) && !registry.GetArrowDataset(made), "unloaded while they are read, nothing is left of them");
+}
+
 // libsndfile has one place for why a file did not open, which every open clears.
 void TestReasons(const fs::path& set) {
     std::printf("Why a file cannot be read, while others are opened\n");
@@ -601,6 +681,7 @@ int main() {
         TestNotUtf8(project);
         TestHeardWhileChecked(project);
         TestService(project);
+        TestTableOfDataInput(project);
         TestSpokenDigits();
     } catch (const std::exception& e) {
         Check(false, std::string("unexpected: ") + e.what());

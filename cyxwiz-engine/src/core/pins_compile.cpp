@@ -16,7 +16,6 @@
 #include "matching_pairs.h"
 #include "parquet_backed_dataset.h"
 #include "paired_speech_text.h"
-#include "path_text.h"
 #include "role_transform.h"
 #include "sequence_length_readers.h"
 #include "sequence_paths.h"
@@ -343,8 +342,7 @@ SavedPins ReadSavedPins(const std::vector<gui::NodeLink>& links, const gui::MLNo
     std::string error;
     LoaderPins& list = saved.loader;
     list.set_name = config.dataset_name;
-    const std::string file = GraphDatasetSourcePath(config.dataset_name).value_or(Parameter(data_input, "file_path"));
-    if (!file.empty()) list.folder = PathText(PathFromText(file).parent_path());
+    list.folder = GraphTableFolder(config.dataset_name, Parameter(data_input, "file_path"));
     if (!ReadColumnTypes(Parameter(data_input, kColumnTypesParameter), list.column_types, error)) {
         Report(config, data_input, "The types chosen for the columns of " + Quoted(data_input.name) + " cannot be read: " + error,
                errors::Compiler::InvalidParameter);

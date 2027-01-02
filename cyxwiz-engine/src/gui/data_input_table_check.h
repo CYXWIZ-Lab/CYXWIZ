@@ -22,7 +22,7 @@ struct TableCheckPlan {
     // As the Columns page has them. Its looks are not used: they can be of the
     // start of the file, and the check is of the whole table.
     cyxwiz::data_columns_view::ColumnsFacts facts;
-    std::string folder;  // the table's file is there
+    std::string file;  // the table's
     std::optional<cyxwiz::AudioPreprocessingConfig> feature;
 };
 

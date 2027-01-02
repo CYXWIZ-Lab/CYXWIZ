@@ -5,10 +5,12 @@
 #include "audio_features.h"
 #include "data_types.h"
 #include "graph_compiler.h"
+#include "normalize_from_training.h"  // ColumnCheckSourcesChanged
 #include "paired_speech_text.h"
 #include "path_text.h"
 #include "pitch_statistics_fit.h"
 #include "prepared_audio_reader.h"
+#include "sound_index.h"  // HearWhileChecking
 #include "table_part_reader.h"
 
 #include <arrayfire.h>
@@ -81,7 +83,10 @@ std::shared_ptr<const ColumnSounds> FindSounds(const arrow::ChunkedArray& column
     entry.clip_mode = AudioClipMode::Whole;
     entry.files.reserve(files.size());
     for (const std::string& file : files) entry.files.push_back(PathFromText(file));
-    if (!entry.files.empty()) LoadAudioManifest(entry, progress);
+    if (!entry.files.empty()) {
+        sounds->heard = std::make_shared<HeardSounds>();
+        LoadAudioManifest(entry, progress, HearWhileChecking(sounds->heard));
+    }
     return sounds;
 }
 
@@ -204,6 +209,7 @@ public:
         CountFilesRead();
         lock.unlock();
         done_.notify_all();
+        if (!stopped) ColumnCheckSourcesChanged();  // how long they are is known: the graph on the canvas compiles again
         if (failed) std::rethrow_exception(failed);
         return sounds;
     }

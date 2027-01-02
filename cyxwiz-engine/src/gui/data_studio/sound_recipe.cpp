@@ -6,6 +6,7 @@
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
 #include "../../core/async_task_manager.h"
+#include "../../core/graph_sounds.h"
 #include "../../core/live_graph_compile.h"
 #include "../../core/path_text.h"
 #include "../../core/sound_index_service.h"
@@ -44,7 +45,11 @@ void SoundRecipe::Restart() {
 }
 
 bool SoundRecipe::Shows(const ::gui::NodeEditor& editor, const TrainingConfiguration* config) const {
-    return sr::IsSoundGraph(editor.GetNodes(), config);
+    return sr::IsSoundGraph(editor.GetNodes(), config) || (show_table_ && config && !TableColumn(*config).empty());
+}
+
+std::string SoundRecipe::TableColumn(const TrainingConfiguration& config) const {
+    return config.loader_pins.sounds.empty() ? std::string() : SoundColumnToShow(config, SoundColumnOf(config.loader_pins.set_name));
 }
 
 std::shared_ptr<const recipe::Steps> SoundRecipe::Steps(const ::gui::NodeEditor& editor, const TrainingConfiguration* config) {
@@ -55,20 +60,26 @@ std::shared_ptr<const recipe::Steps> SoundRecipe::Steps(const ::gui::NodeEditor&
     step_ids_.clear();
     through_.clear();
     augmentation_ = feature_ = normalize_ = -1;
+    audio_ = nullptr;
     if (!config) return sr::StepsOf(in);
-    in.dataset = config->dataset_name;
+    const std::string column = TableColumn(*config);
+    const GraphSounds behind = column.empty() ? GraphSounds{} : SoundsOfGraph(*config, config->loader_pins.set_name, column);
+    dataset_ = column.empty() ? config->dataset_name : config->loader_pins.set_name;
+    audio_ = behind.features ? behind.features : &config->audio_preprocessing;
+    in.dataset = column.empty() ? dataset_ : "The column '" + column + "' of " + dataset_;
+    in.pin = behind.pin;
     serial_ = editor.GetLiveCompile()->ResultSerial();
-    const AudioPreprocessingConfig& audio = config->audio_preprocessing;
+    const AudioPreprocessingConfig& audio = *audio_;
     if (audio.voice_activity)
-        if (const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(config->dataset_name); entry && entry->manifest)
+        if (const auto entry = RecordingsOf(dataset_); entry && entry->manifest)
             in.activity = KnownVoiceActivity(entry->manifest->fingerprint, entry->target_sr, *audio.voice_activity);
-    const auto steps = sr::RecordingStepNodes(*in.nodes, *in.links);
+    const auto steps = sr::RecordingStepNodes(*in.nodes, *in.links, config->loader_pins.SoundsOf(in.pin));
     for (const ::gui::MLNode* step : steps) {
         step_ids_.push_back(step->id);
         through_.push_back(sr::ThroughStep(audio, steps, step->id));
     }
     if (audio.has_feature_node) feature_ = audio.feature_node_id;
-    if (config->preprocessing.has_normalization) normalize_ = config->preprocessing.norm_node_id;
+    if (config->preprocessing.has_normalization && (in.pin.empty() || behind.scaled)) normalize_ = config->preprocessing.norm_node_id;
     if (audio.has_augmentation)
         for (const auto& node : *in.nodes)
             if (node.type == NodeType::AudioAugmentation && augmentation_ < 0) augmentation_ = node.id;
@@ -96,7 +107,9 @@ std::string SoundRecipe::SampleText() const {
 }
 
 void SoundRecipe::Refresh(const TrainingConfiguration& config) {
-    if (auto index = GetSoundIndex(config.dataset_name); index != index_) {
+    auto index = GetSoundIndex(dataset_);
+    if (index && index->column != TableColumn(config)) index = nullptr;  // of another column, which the graph does not read
+    if (index != index_) {
         Leave();
         index_ = std::move(index);
         picks_ = index_ ? sr::PicksOf(*index_) : std::vector<sr::Pick>();
@@ -112,8 +125,8 @@ void SoundRecipe::Refresh(const TrainingConfiguration& config) {
     if (row_ < 0) row_ = picks_.empty() ? 0 : static_cast<long long>(picks_.front().row);
     const std::string asked = std::to_string(serial_) + "|" + std::to_string(row_);
     if (asked == asked_) return;
-    auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(config.dataset_name);
-    if (!entry || entry->manifest != index_->manifest) return;  // loaded again: the index follows
+    auto entry = RecordingsOf(dataset_);
+    if (!entry || !audio_ || entry->manifest != index_->manifest) return;  // loaded again: the index follows
     asked_ = asked;
     ids_ = step_ids_;
     const auto row = static_cast<size_t>(row_);
@@ -122,7 +135,7 @@ void SoundRecipe::Refresh(const TrainingConfiguration& config) {
 
     SoundRecipeRequest request;
     request.entry = std::move(*entry);
-    request.config = config.audio_preprocessing;
+    request.config = *audio_;
     request.through = through_;
     request.row = row;
     std::string key = SoundRecipeKey(request);

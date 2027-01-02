@@ -51,16 +51,23 @@ std::string Setting(const std::string& settings, const std::string& name) {
 SoundFeatureStats MeasureSoundFeatures(const DataRegistry::AudioDatasetEntry& entry, const AudioPreprocessingConfig& features,
                                        const SampleSplitSettings& split, const std::function<void()>& measuring,
                                        const std::function<bool()>& stopped) {
+    return MeasureFeaturesOn(
+        entry, features, [&] { return SplitSamples(entry.manifest->UsableRows(), entry.manifest->Labels(), split, entry.manifest->Groups()).train; },
+        measuring, stopped);
+}
+
+SoundFeatureStats MeasureFeaturesOn(const DataRegistry::AudioDatasetEntry& entry, const AudioPreprocessingConfig& features,
+                                    const std::function<std::vector<size_t>()>& train, const std::function<void()>& measuring,
+                                    const std::function<bool()>& stopped) {
     SoundFeatureStats stats;
     if (!entry.manifest) {
         stats.error = "The recordings are not loaded: select Apply on the Data Input.";
         return stats;
     }
     try {
-        const std::vector<size_t> usable = entry.manifest->UsableRows();
-        const SampleSplitParts parts = SplitSamples(usable, entry.manifest->Labels(), split, entry.manifest->Groups());
-        stats.usable = usable.size();
-        stats.measured_on = parts.train.size();
+        const std::vector<size_t> rows = train();
+        stats.usable = entry.manifest->UsableRows().size();
+        stats.measured_on = rows.size();
         PreparedAudioReader reader(entry, features, kBatch, "Profile");
         RoleTransform transform;
         transform.normalize = true;
@@ -68,7 +75,7 @@ SoundFeatureStats MeasureSoundFeatures(const DataRegistry::AudioDatasetEntry& en
         reader.SetNormalize(transform);
         reader.PrepareData(stopped);
         if (measuring) measuring();
-        reader.PrepareFittedSteps({}, true, parts.train, stopped);
+        reader.PrepareFittedSteps({}, true, rows, stopped);
         const AudioBinStatistics& bins = reader.BinStatistics().value();
         stats.mean = bins.mean;
         stats.std_dev = bins.std;

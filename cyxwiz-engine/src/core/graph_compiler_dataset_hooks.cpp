@@ -3,6 +3,7 @@
 #include "graph_compiler.h"
 #include "arrow_dataset.h"
 #include "parquet_backed_dataset.h"
+#include "path_text.h"
 #include "sparse_feature_dataset.h"
 
 #include <utility>
@@ -128,6 +129,10 @@ std::optional<std::string> GraphDatasetSourcePath(const std::string& name) {
     const auto& catalog = Catalog();
     if (name.empty() || !catalog.source_path) return std::nullopt;
     return catalog.source_path(name);
+}
+
+std::string GraphTableFolder(const std::string& name, const std::string& file) {
+    return PathText(PathFromText(GraphDatasetSourcePath(name).value_or(file)).lexically_normal().parent_path().make_preferred());
 }
 
 }  // namespace cyxwiz

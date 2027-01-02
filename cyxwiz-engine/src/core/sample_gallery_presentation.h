@@ -58,6 +58,8 @@ public:
     virtual ~Source() = default;
     virtual const char* One() const = 0;   // "image"
     virtual const char* Many() const = 0;  // "images"
+    // " of the column 'audio'": the one of a table that names them; empty: a set.
+    virtual std::string Where() const { return {}; }
     virtual size_t Count() const = 0;
     virtual std::string_view File(size_t row) const = 0;  // its name
     virtual std::string Path(size_t row) const = 0;  // the whole path, UTF-8
@@ -131,7 +133,7 @@ struct View {
     std::vector<std::vector<std::string>> groups;        // its value in each category
     std::vector<std::vector<std::string>> cells;         // Source::Columns()
     size_t matching = 0;                   // rows the filter keeps
-    std::string matching_text;             // "100 of 400 recordings"
+    std::string matching_text;             // "100 of 400 recordings of the column 'audio'"
     size_t page = 0, pages = 0;
     bool has_previous = false, has_next = false;
     std::string showing;                   // "1 to 60 of 25,000"

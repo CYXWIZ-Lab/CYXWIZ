@@ -24,7 +24,8 @@
 // other name; an empty cell, fewer values than parts, a value with rows of two
 // classes beside whole classes, and marks that part a value are refused by words;
 // without such a column each row's part is what it was. Which column it is: the
-// Data Split's, as the source names it, before the Data Input's.
+// Data Split's, as the source names it, before the Data Input's. Run Test on a
+// graph whose Data Split keeps other rows together since tests the run's rows.
 // The partition fingerprint and policy: a split without a group column keeps
 // the fingerprint it had; SetSplitGroupColumn makes the split not by class.
 #include "oracle/oracle_header.h"
@@ -34,11 +35,13 @@
 #include "../src/core/label_policy.h"
 #include "../src/core/parquet_arrow_batcher.h"
 #include "../src/core/parquet_backed_dataset.h"
+#include "../src/core/run_pins.h"
 #include "../src/core/sample_split.h"
 #include "../src/core/split_partitioning.h"
 #include "../src/core/training_batcher_setup.h"
 #include "../src/core/training_input_graph.h"
 #include "../src/core/training_input_preparation.h"
+#include "../src/core/training_recipe.h"
 
 #include <arrow/api.h>
 #include <arrow/compute/api.h>
@@ -58,6 +61,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -622,6 +626,58 @@ void CheckPartitionFingerprint() {
     Check(supplied.policy.group_column.empty(), "every role supplied: nothing is split, no group column");
 }
 
+// Run Test on a graph whose Data Split was changed: each row's part is the one it
+// had in the run, whatever keeps the rows together now.
+void CheckTrainedSplitTaken() {
+    const auto table = [] {
+        arrow::StringBuilder who, session, kind;
+        for (int row = 0; row < 24; ++row) {
+            (void)who.Append("s" + std::to_string(row % 8));
+            (void)session.Append("t" + std::to_string(row / 4));
+            (void)kind.Append(row % 2 ? "a" : "b");
+        }
+        return arrow::Table::Make(arrow::schema({arrow::field("who", arrow::utf8()), arrow::field("session", arrow::utf8()),
+                                                 arrow::field("kind", arrow::utf8())}),
+                                  {who.Finish().ValueOrDie(), session.Finish().ValueOrDie(), kind.Finish().ValueOrDie()});
+    }();
+    const auto run = [](const std::string& group) {
+        cyxwiz::TrainingConfiguration config;
+        config.train_ratio = 0.6f;
+        config.val_ratio = config.test_ratio = 0.2f;
+        config.stratified = true;
+        auto& roles = config.dataset_roles;
+        roles.policy.stratified = roles.manifest.stratified = true;
+        roles.policy.method = roles.manifest.split_method = cyxwiz::PartitionSplitMethod::Stratified;
+        cyxwiz::SetSplitGroupColumn(roles, group);
+        return config;
+    };
+    const auto parts = [&](const cyxwiz::TrainingConfiguration& config) { return cyxwiz::RunRowParts(config, table, "kind"); };
+    for (const auto& [trained, now, says] : {std::tuple<std::string, std::string, std::string>{"who", "", "the rows of each 'who' in one part"},
+                                             {"", "who", "no rows kept together"},
+                                             {"who", "session", "the rows of each 'who' in one part"}}) {
+        const auto was = run(trained);
+        auto config = run(now);
+        const std::string what = "trained with '" + trained + "', now '" + now + "'";
+        Check(parts(config) != parts(was), what + ": other rows would be tested");
+        const std::string said = cyxwiz::TakeTrainedSplit(was, config);
+        Check(said.find(says) != std::string::npos && said.find("0.60 / 0.20 / 0.20, seed 42") != std::string::npos, what + ": " + said);
+        Check(parts(config) == parts(was), what + ": the rows the run left out are tested");
+        const auto& policy = config.dataset_roles.policy;
+        Check(policy.group_column == trained && policy.stratified == trained.empty() && policy.method == was.dataset_roles.policy.method &&
+                  config.dataset_roles.manifest.group_column == trained,
+              what + ": the split is recorded as the run's");
+        Check(cyxwiz::TakeTrainedSplit(was, config).empty(), what + ": the same split says nothing");
+    }
+    // A checkpoint keeps what the split did: with a group, not by class.
+    auto kept = run("who"), config = run("who");
+    kept.stratified = false;
+    const std::string said = cyxwiz::TakeTrainedSplit(kept, config);
+    Check(said.empty(), "the same split read from a checkpoint says nothing: " + said);
+    kept.split_seed = 7;
+    const std::string seed = cyxwiz::TakeTrainedSplit(kept, config);
+    Check(seed.find("seed 7)") != std::string::npos && config.split_seed == 7, "another seed alone: " + seed);
+}
+
 }  // namespace
 
 int main() {
@@ -646,6 +702,7 @@ int main() {
     CheckKeptTogetherRefused();
     CheckWhichColumn();
     CheckPartitionFingerprint();
+    CheckTrainedSplitTaken();
     if (failures) {
         std::cerr << failures << " check(s) failed\n";
         return 1;

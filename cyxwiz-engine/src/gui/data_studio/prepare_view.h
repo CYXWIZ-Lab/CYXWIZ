@@ -120,6 +120,7 @@ private:
     TransformStepView transform_;    // a scale, power or log step (TOFIX129 D2)
     RecipeView recipe_view_;         // a graph of pictures or recordings (TOFIX178 1.6, TOFIX137)
     SoundRecipe* sounds_ = nullptr;  // its kind for recordings
+    bool show_sounds_ = false;       // of a table graph, the steps on the recordings that a column names
     TableGrid grid_;
     std::string grid_key_;           // node, dataset and completion shown
     std::shared_ptr<PartCounts> parts_;
