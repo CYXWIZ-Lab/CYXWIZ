@@ -12,7 +12,7 @@
     {"why": "the same plugin twice", "requires": ["com.example.robot-worlds", "com.example.robot-worlds"], "accepted": false},
     {"why": "the pack's own plugin", "requires": ["com.example.robot-worlds", "com.example.world-editor"], "accepted": false},
     {"why": "capital letters", "requires": ["com.example.Robot-Worlds"], "accepted": false},
-    {"why": "a letter outside ASCII, whose UTF-8 bytes are all lower-case letters in Windows-1252", "requires": ["com.example.\u30da"], "accepted": false},
+    {"why": "a letter outside ASCII, whose UTF-8 bytes are all lower-case letters in Latin-1 and Windows-1252", "requires": ["com.example.\u3d75"], "accepted": false},
     {"why": "a space", "requires": ["com.example.robot worlds"], "accepted": false},
     {"why": "an empty id", "requires": [""], "accepted": false},
     {"why": "a leading dot", "requires": [".example"], "accepted": false},

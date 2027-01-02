@@ -6,11 +6,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <clocale>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -792,11 +794,19 @@ int main() {
         // What is a letter does not depend on the C locale of the process:
         // judged where the bytes of other alphabets are letters too, where the
         // system has such a locale.
+        const std::string previous_locale = std::setlocale(LC_CTYPE, nullptr);
 #if defined(_WIN32)
-        std::setlocale(LC_CTYPE, ".1252");
+        constexpr const char* kLatin1Locales[] = {".1252"};
 #else
-        std::setlocale(LC_CTYPE, "en_US.ISO-8859-1");
+        constexpr const char* kLatin1Locales[] = {"en_US.ISO-8859-1", "en_US.ISO8859-1", "en_US.iso88591"};
 #endif
+        // Some systems take any name: the locale counts when the bytes of the
+        // letter in the cases (E3 B5 B5) are lower-case letters in it.
+        if (std::none_of(std::begin(kLatin1Locales), std::end(kLatin1Locales), [](const char* name) {
+                return std::setlocale(LC_CTYPE, name) != nullptr && std::islower(0xE3) && std::islower(0xB5);
+            })) {
+            std::cout << "Skipped: no Latin-1 locale on this system to judge the plugin-requires cases in\n";
+        }
         for (const auto& item : document["cases"]) {
             auto body = PluginBody(pack_key);
             body["plugin_id"] = document["plugin_id"];
@@ -810,7 +820,7 @@ int main() {
                         "accepted plugin requirements were not kept as signed"))
                 return 1;
         }
-        std::setlocale(LC_CTYPE, "C");
+        std::setlocale(LC_CTYPE, previous_locale.c_str());
         auto needing = PluginBody(pack_key);
         needing["plugin_requires"] = Json::array({"com.example.robot-worlds"});
         if (!Expect(verify(needing, verified) && verified.plugin_requires.size() == 1,
