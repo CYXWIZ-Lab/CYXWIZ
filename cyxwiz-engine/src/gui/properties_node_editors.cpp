@@ -591,7 +591,7 @@ void LanguageProperties(MLNode& node, const cyxwiz::NodeMetadata& metadata,
         } else {
             ui::FieldLabel(title);
             double x = 0;
-            if (!cyxwiz::ReadNodeNumber(value, x) || !std::isfinite(x))
+            if (!cyxwiz::ReadNodeDecimal(value, x))
                 x = std::numeric_limits<double>::quiet_NaN();
             const bool integral = spec.type == "int";
             const double high = key == "seed" ? double(UINT32_MAX) : key == "passes" ? 12 :

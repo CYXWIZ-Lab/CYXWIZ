@@ -55,7 +55,7 @@ void DataLoaderDialog::KeepOneStart() {
 void DataLoaderDialog::RenderCheckpoints() {
     Tick("Save the best validation checkpoint", "save_best_checkpoint");
     ImGui::TextDisabled("Saved whenever the validation loss improves.");
-    Whole("Early stop patience", "early_stopping_patience", 0, 100000, "epochs without improvement; 0 = off");
+    Whole("Early stop patience", "early_stopping_patience", 0, 100000, "validation checks without improvement; 0 = off");
     Whole("Keep resume checkpoints", "keep_resume_checkpoints", 0, 100,
           "saved at each epoch end; Train > Resume a run... continues one; 0 = none");
     Whole("Checkpoint every (minutes)", "resume_checkpoint_every_minutes", 0, 1440,

@@ -6,16 +6,21 @@
 #include <arrow/util/key_value_metadata.h>
 #include <nlohmann/json.hpp>
 
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <limits>
 #include <set>
-#include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace cyxwiz {
 
 namespace {
+
+test_predictions_detail::SourceView Borrow(const TestPredictionsSource& source) {
+    return {source.row_ids, source.dataset, source.loss, source.seconds, source.partial, source.files, source.model_serial, source.mae};
+}
 
 std::shared_ptr<arrow::Array> Finish(arrow::ArrayBuilder& builder) {
     std::shared_ptr<arrow::Array> array;
@@ -25,7 +30,8 @@ std::shared_ptr<arrow::Array> Finish(arrow::ArrayBuilder& builder) {
 
 // The row_id column first, when the source knows one row per sample, then
 // the file column when it names each row's file.
-bool AddRowIds(const TestPredictionsSource& source, size_t rows, std::vector<std::shared_ptr<arrow::Field>>& fields,
+bool AddRowIds(const test_predictions_detail::SourceView& source, size_t rows,
+               std::vector<std::shared_ptr<arrow::Field>>& fields,
                std::vector<std::shared_ptr<arrow::Array>>& columns) {
     if (source.row_ids.size() != rows) return true;
     arrow::Int64Builder ids;
@@ -41,7 +47,8 @@ bool AddRowIds(const TestPredictionsSource& source, size_t rows, std::vector<std
     return columns.back() != nullptr;
 }
 
-std::shared_ptr<arrow::Table> MakeTable(const TestPredictionsSource& source, const std::vector<std::string>& class_names,
+std::shared_ptr<arrow::Table> MakeTable(const test_predictions_detail::SourceView& source,
+                                        const std::vector<std::string>& class_names,
                                         std::vector<std::shared_ptr<arrow::Field>> fields,
                                         const std::vector<std::shared_ptr<arrow::Array>>& columns) {
     for (const auto& column : columns) {
@@ -94,18 +101,31 @@ std::shared_ptr<arrow::Table> BuildTestPredictionsTable(const std::vector<int>& 
                                                         int probability_classes,
                                                         const std::vector<std::string>& class_names,
                                                         const TestPredictionsSource& source) {
+    return Borrow(source).Classifier(ground_truth, predictions, confidences, class_probabilities,
+                                     probability_classes, class_names);
+}
+
+std::shared_ptr<arrow::Table> test_predictions_detail::SourceView::Classifier(
+    const std::vector<int>& ground_truth, const std::vector<int>& predictions,
+    const std::vector<float>& confidences, const std::vector<float>& class_probabilities,
+    int probability_classes, const std::vector<std::string>& class_names) const {
     const size_t rows = ground_truth.size();
-    if (rows == 0 || predictions.size() != rows || confidences.size() != rows) return nullptr;
+    if (rows == 0 || !std::in_range<int64_t>(rows) ||
+        predictions.size() != rows || confidences.size() != rows) return nullptr;
     const size_t classes = probability_classes > 1 ? static_cast<size_t>(probability_classes) : 0;
-    const bool with_scores = classes > 0 && class_probabilities.size() == rows * classes;
+    const bool with_scores = classes > 0 && class_probabilities.size() / classes == rows &&
+                             class_probabilities.size() % classes == 0;
 
     std::vector<std::shared_ptr<arrow::Field>> fields;
     std::vector<std::shared_ptr<arrow::Array>> columns;
-    if (!AddRowIds(source, rows, fields, columns)) return nullptr;
+    if (!AddRowIds(*this, rows, fields, columns)) return nullptr;
 
     arrow::Int64Builder truth;
     arrow::Int64Builder predicted;
     arrow::DoubleBuilder confidence;
+    const int64_t count = static_cast<int64_t>(rows);
+    if (!truth.Reserve(count).ok() || !predicted.Reserve(count).ok() || !confidence.Reserve(count).ok())
+        return nullptr;
     for (size_t i = 0; i < rows; ++i) {
         if (!truth.Append(ground_truth[i]).ok() || !predicted.Append(predictions[i]).ok() ||
             !confidence.Append(confidences[i]).ok()) {
@@ -132,6 +152,7 @@ std::shared_ptr<arrow::Table> BuildTestPredictionsTable(const std::vector<int>& 
             // The index fallback can itself be an earlier class's literal name.
             while (!used.insert(name).second) name += "_";
             arrow::DoubleBuilder score;
+            if (!score.Reserve(count).ok()) return nullptr;
             for (size_t i = 0; i < rows; ++i) {
                 if (!score.Append(class_probabilities[i * classes + c]).ok()) return nullptr;
             }
@@ -139,23 +160,32 @@ std::shared_ptr<arrow::Table> BuildTestPredictionsTable(const std::vector<int>& 
             columns.push_back(Finish(score));
         }
     }
-    return MakeTable(source, class_names, std::move(fields), columns);
+    return MakeTable(*this, class_names, std::move(fields), columns);
 }
 
 std::shared_ptr<arrow::Table> BuildRegressionPredictionsTable(const std::vector<float>& truth,
                                                               const std::vector<float>& predicted, int width,
                                                               const TestPredictionsSource& source,
                                                               const std::vector<float>& row_errors) {
+    return Borrow(source).Regression(truth, predicted, width, row_errors);
+}
+
+std::shared_ptr<arrow::Table> test_predictions_detail::SourceView::Regression(
+    const std::vector<float>& truth, const std::vector<float>& predicted, int width,
+    const std::vector<float>& row_errors) const {
     const bool values = width >= 1 && !truth.empty() && truth.size() == predicted.size() && truth.size() % static_cast<size_t>(width) == 0;
     if (!values && (row_errors.empty() || !truth.empty())) return nullptr;
     const size_t targets = values ? static_cast<size_t>(width) : 0;
     const size_t rows = values ? truth.size() / targets : row_errors.size();
+    if (!std::in_range<int64_t>(rows)) return nullptr;
+    const int64_t count = static_cast<int64_t>(rows);
 
     std::vector<std::shared_ptr<arrow::Field>> fields;
     std::vector<std::shared_ptr<arrow::Array>> columns;
-    if (!AddRowIds(source, rows, fields, columns)) return nullptr;
+    if (!AddRowIds(*this, rows, fields, columns)) return nullptr;
     if (row_errors.size() == rows) {
         arrow::DoubleBuilder errors;
+        if (!errors.Reserve(count).ok()) return nullptr;
         for (const float error : row_errors)
             if (!errors.Append(error).ok()) return nullptr;
         fields.push_back(arrow::field("row_error", arrow::float64()));
@@ -166,6 +196,8 @@ std::shared_ptr<arrow::Table> BuildRegressionPredictionsTable(const std::vector<
         arrow::DoubleBuilder true_values;
         arrow::DoubleBuilder predicted_values;
         arrow::DoubleBuilder errors;
+        if (!true_values.Reserve(count).ok() || !predicted_values.Reserve(count).ok() || !errors.Reserve(count).ok())
+            return nullptr;
         for (size_t i = 0; i < rows; ++i) {
             const double y = truth[i * targets + t];
             const double p = predicted[i * targets + t];
@@ -179,7 +211,7 @@ std::shared_ptr<arrow::Table> BuildRegressionPredictionsTable(const std::vector<
         columns.push_back(Finish(predicted_values));
         columns.push_back(Finish(errors));
     }
-    return MakeTable(source, {}, std::move(fields), columns);
+    return MakeTable(*this, {}, std::move(fields), columns);
 }
 
 
@@ -215,11 +247,11 @@ uint64_t TestPredictionsModelSerial(const arrow::Table& table) {
     if (!metadata) return 0;
     const int at = metadata->FindKey(kTestPredictionsModelSerialKey);
     if (at < 0) return 0;
-    try {
-        return std::stoull(metadata->value(at));
-    } catch (const std::exception&) {
-        return 0;
-    }
+    const auto& text = metadata->value(at);
+    uint64_t serial = 0;
+    const auto end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, serial);
+    return parsed.ec == std::errc{} && parsed.ptr == end ? serial : 0;
 }
 
 }  // namespace cyxwiz

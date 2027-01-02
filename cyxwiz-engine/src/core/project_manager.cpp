@@ -2,7 +2,7 @@
 #include "core/python_package_list.h"
 #include "async_task_manager.h"
 #include "core/engine_config.h"
-#include "core/child_process.h"
+#include "core/project_python_command.h"
 #include "core/python_detector.h"
 #include "core/settings_folder_move.h"
 #include "core/user_folders.h"
@@ -13,6 +13,10 @@
 #include <algorithm>
 #include <cctype>
 #include <system_error>
+#include <thread>
+#ifdef _WIN32
+#include <winerror.h>
+#endif
 #include <vector>
 #include <spdlog/spdlog.h>
 
@@ -186,7 +190,9 @@ void UpdatePythonEnvAfterSaveAs(const fs::path& old_root, const fs::path& new_ro
     }
 }
 
-bool CreateProjectVenv(const fs::path& project_dir, std::string* error_out) {
+bool CreateProjectVenv(const fs::path& project_dir, std::string* error_out,
+                       const std::function<bool()>& cancelled) {
+    if (cancelled()) return false;
     fs::path venv_dir = project_dir / "python";
     auto& config = cyxwiz::core::EngineConfig::Instance();
 
@@ -226,16 +232,40 @@ bool CreateProjectVenv(const fs::path& project_dir, std::string* error_out) {
     const auto command_with_pip = BuildVenvCommand(system_python, venv_dir, true);
     const auto command_without_pip = BuildVenvCommand(system_python, venv_dir, false);
 
+    // Only clean up a directory claimed by this attempt. Never retry in or
+    // remove an existing project folder if setup raced another creator.
+    if (cancelled()) return false;
+    if (!fs::create_directory(venv_dir)) {
+        if (error_out) *error_out = "The project Python directory already exists";
+        return false;
+    }
     spdlog::info("Venv command: {}", CommandText(command_with_pip));
-    int result = cyxwiz::core::RunHidden(command_with_pip);
-    if (result != 0) {
-        spdlog::warn("Venv creation command failed, exit_code={}", result);
+    auto result = cyxwiz::core::RunProjectPythonCommand(command_with_pip, cancelled);
+    if (result && *result != 0 && !cancelled()) {
+        spdlog::warn("Venv creation command failed, exit_code={}", *result);
         spdlog::info("Retrying venv creation without pip");
         spdlog::info("Venv command (no pip): {}", CommandText(command_without_pip));
-        result = cyxwiz::core::RunHidden(command_without_pip);
+        result = cyxwiz::core::RunProjectPythonCommand(command_without_pip, cancelled);
+    }
+    if (!result || cancelled()) {
+        // A partial folder prevents automatic creation on the next open.
+        std::error_code ec;
+        fs::remove_all(venv_dir, ec);
+#ifdef _WIN32
+        // The job leader has stopped, but ensurepip's descendants may
+        // briefly hold files open. Retry only transient sharing failures.
+        for (int retry = 0; retry < 10 &&
+             (ec.value() == ERROR_SHARING_VIOLATION || ec.value() == ERROR_ACCESS_DENIED ||
+              ec.value() == ERROR_DIR_NOT_EMPTY); ++retry) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            fs::remove_all(venv_dir, ec);
+        }
+#endif
+        if (ec) spdlog::warn("Could not clean up cancelled venv: {}", ec.message());
+        return false;
     }
 
-    if (result == 0) {
+    if (*result == 0) {
         std::string venv_interpreter = GetVenvInterpreterPath(venv_dir);
         if (!fs::exists(venv_interpreter)) {
             spdlog::warn("Venv created but interpreter not found: {}", venv_interpreter);
@@ -250,7 +280,7 @@ bool CreateProjectVenv(const fs::path& project_dir, std::string* error_out) {
     }
 
     // Venv creation failed
-    spdlog::error("Venv creation failed, exit_code={}", result);
+    spdlog::error("Venv creation failed, exit_code={}", *result);
     if (fs::exists(venv_dir)) {
         std::error_code ec;
         fs::remove_all(venv_dir, ec);
@@ -280,7 +310,9 @@ void QueueProjectVenvCreation(const fs::path& project_dir, const std::string& pr
         [project_root](cyxwiz::LambdaTask& task) {
             task.ReportProgress(0.05f, "Preparing virtual environment...");
             std::string error;
-            if (!CreateProjectVenv(fs::path(project_root), &error)) {
+            const auto cancelled = [&task] { return task.IsCancelRequested(); };
+            if (!CreateProjectVenv(fs::path(project_root), &error, cancelled)) {
+                if (cancelled()) return;
                 throw std::runtime_error(error.empty() ? "Failed to create project venv" : error);
             }
             // Preferences > Python > Packages to install; Python starts after them
@@ -289,13 +321,15 @@ void QueueProjectVenvCreation(const fs::path& project_dir, const std::string& pr
                 const std::string names = cyxwiz::core::JoinPackageList(packages);
                 task.ReportProgress(0.5f, "Installing " + names + "...");
                 const std::string python = GetVenvInterpreterPath(fs::path(project_root) / "python");
-                const int code = cyxwiz::core::RunHidden(cyxwiz::core::PipInstallCommand(python, packages));
-                if (code == 0) {
+                const auto code = cyxwiz::core::RunProjectPythonCommand(
+                    cyxwiz::core::PipInstallCommand(python, packages), cancelled);
+                if (!code) return;
+                if (*code == 0) {
                     spdlog::info("Installed {} in the new environment", names);
                 } else {
                     spdlog::warn("Could not install {} in the new environment (pip exit code {}); install them "
                                  "with pip in the Python console",
-                                 names, code);
+                                 names, *code);
                 }
             }
             task.ReportProgress(1.0f, "Virtual environment ready");
@@ -684,7 +718,11 @@ bool ProjectManager::SaveProject() {
         return false;
     }
 
-    MaybeUpdateProjectPythonEnv(fs::path(project_root_));
+    // Saving the workspace during exit can see python.exe while venv is
+    // still installing pip. Only the setup worker may publish that interpreter.
+    if (!IsPythonEnvSetupPending(project_root_)) {
+        MaybeUpdateProjectPythonEnv(fs::path(project_root_));
+    }
 
     return WriteProjectFile(project_file_path_);
 }

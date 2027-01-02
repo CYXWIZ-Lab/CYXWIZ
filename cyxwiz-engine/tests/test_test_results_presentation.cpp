@@ -349,6 +349,19 @@ void CheckDeferredRegressionOrder() {
     const auto full_bias = RankRegressionRows(m, KeptRegressionRows(m), reference.size(), order);
     Check(std::isfinite(full_bias) && order == reference,
           "descending score ranges agree with stable reference across ties");
+    // More than 20 rows share the worst score. Their original indices break
+    // the cut-off tie and the mean still includes every finite pair.
+    const auto large_rows = KeptRegressionRows(m);
+    const std::vector<int> top(reference.begin(), reference.begin() + 20);
+    Check(RankRegressionRows(m, large_rows, 20, order) == full_bias && order == top,
+          "synchronous top 20 agrees with full bias and stable reference");
+    Check(RankRegressionRows(m, large_rows, 20, order, {}) == full_bias && order == top,
+          "an empty cancellation callback selects the synchronous path");
+    Check(RankRegressionRows(m, large_rows, 20, order, [] { return false; }) == full_bias && order == top,
+          "cancellable top 20 agrees with the synchronous result");
+    polls = 0;
+    Check(std::isnan(RankRegressionRows(m, large_rows, 20, order, [&] { return ++polls == 2; })) &&
+              order.empty(), "cancelling the heap scan discards the previous top 20");
     m.regression_predictions[42] = (std::numeric_limits<float>::max)();
     stable_reference();
     RankRegressionRows(m, KeptRegressionRows(m), reference.size(), order, [] { return false; });

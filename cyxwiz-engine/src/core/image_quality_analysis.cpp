@@ -371,7 +371,7 @@ GraphImageQualityResult ResolveImageQuality(const std::string& dataset_name, int
         if (!analysis) {
             const auto previous = parameters.find("analysis_key");
             result.error = previous != parameters.end() && !previous->second.empty()
-                ? "the images or the Resize size changed since the analysis: open Quality Analyzer and click Analyze"
+                ? "the images or the Resize size changed since the analysis: open Quality Analyzer and click Analyze again"
                 : "the images are not analyzed yet: open Quality Analyzer and click Analyze";
             return result;
         }

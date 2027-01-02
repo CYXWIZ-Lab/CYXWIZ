@@ -6295,8 +6295,8 @@ std::string PipelineExecutor::AdmitInputTable(const Node& node, const std::strin
     if (table_bytes * 2 > budget) {
         ReportError(node.name + ": its input (" + sqlstep::FormatCount(disk->GetNumRows()) + " rows) is on disk and needs about " +
                     FormatDataBytes(table_bytes * 2) + " of memory to read, over the data budget of " +
-                    FormatDataBytes(budget) + ". Select fewer columns in Data Input, or raise the data budget "
-                    "in Preferences > Data.");
+                    FormatDataBytes(budget) + ". Select fewer columns in Data Input, or raise Data budget (MB) "
+                    "in Preferences > General.");
         return "";
     }
     spdlog::info("[Pipeline] {}: reading its input from disk ({} rows, about {})", node.name,

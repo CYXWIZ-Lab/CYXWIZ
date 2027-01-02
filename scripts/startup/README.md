@@ -7,7 +7,7 @@ in the Python console and in every script you run.
 
 ## Set them
 
-**Edit > Preferences > Python > When Python starts > Startup scripts**:
+**File > Preferences > Python > When Python starts > Startup scripts**:
 
 - **Add a script...** picks a `.py` (or `.cyx`) file. Add as many as you
   need; they run in the order shown.

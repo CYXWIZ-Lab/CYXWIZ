@@ -79,7 +79,7 @@ void ToolbarPanel::RenderStudioDebuggerPreferences() {
     ImGui::Spacing();
     ImGui::TextUnformatted("Top images: channels");
     static const char* const kChannels[] = {"The Dense head's strongest votes", "The clicked channel",
-                                            "The 16 strongest for the sample"};
+                                            "The 16 strongest for this sample"};
     int channels = static_cast<int>(settings.top_images_channels);
     if (ui::SegmentedControl("##top_images_channels", kChannels, 3, &channels))
         settings.top_images_channels = static_cast<core::TopImagesChannels>(channels);
