@@ -8,6 +8,7 @@
 #include "core/job_admission.h"
 #include "core/own_programs.h"
 #include "core/training_failure.h"
+#include "node_data_dir.h"
 #include "node_job.pb.h"
 
 #include <chrono>
@@ -118,6 +119,7 @@ private:
     std::filesystem::path log_;
     std::filesystem::path records_;  // of its run
     std::filesystem::path checkpoints_;
+    std::optional<UsedByJob> used_;
     std::optional<core::JobContainer> container_;  // when it is closed in, until its program has ended
     core::JobBounds bounds_;                       // and then only
     std::vector<std::filesystem::path> writes_in_;

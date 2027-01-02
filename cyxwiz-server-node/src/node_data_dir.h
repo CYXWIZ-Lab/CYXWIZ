@@ -197,8 +197,23 @@ inline void UseJobCheckpoints(const std::string& job_id) {
     std::filesystem::last_write_time(NodeJobCheckpointDir(job_id), std::filesystem::file_time_type::clock::now(), none_yet);
 }
 
-// Deletes checkpoints nobody came back for, and old logs. `starting`: no job runs yet, so
-// what a crash left of fetched data, models and kernels belongs to no job any more.
+// Folders and files that a job's program works with while this lives. Nothing else tells that
+// they are in use: the program can give them any date. Deleting in there meanwhile, it could
+// lead the node out to the owner's files.
+class UsedByJob {
+public:
+    explicit UsedByJob(std::vector<std::filesystem::path> paths);
+    ~UsedByJob();
+    UsedByJob(const UsedByJob&) = delete;
+    UsedByJob& operator=(const UsedByJob&) = delete;
+
+private:
+    std::vector<std::filesystem::path> paths_;
+};
+
+// Deletes checkpoints nobody came back for, and old logs, but for what a job uses.
+// `starting`: no job runs yet, so what a crash left of fetched data, models and kernels
+// belongs to no job any more.
 void DeleteLeftoversOfJobs(const std::filesystem::path& root, bool starting);
 
 }  // namespace cyxwiz::servernode

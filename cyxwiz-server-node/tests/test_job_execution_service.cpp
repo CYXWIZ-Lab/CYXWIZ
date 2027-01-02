@@ -2550,6 +2550,15 @@ static void MakeClosedFolder(const std::filesystem::path& folder) {
 #endif
 }
 
+// What is in `to` shows in `from` too
+static void MakeWayOut(const std::filesystem::path& from, const std::filesystem::path& to) {
+#ifdef _WIN32
+    REQUIRE(std::system(("mklink /J \"" + from.string() + "\" \"" + to.string() + "\" > nul").c_str()) == 0);
+#else
+    std::filesystem::create_directory_symlink(to, from);
+#endif
+}
+
 TEST_CASE("What is in the way of counting and deleting a job's files does not save the rest", "[job][data]") {
     namespace fs = std::filesystem;
     using namespace cyxwiz::servernode;
@@ -2573,6 +2582,25 @@ TEST_CASE("What is in the way of counting and deleting a job's files does not sa
     DeleteOfJob(folder);
     CHECK_FALSE(fs::exists(folder));
     DeleteOfJob(folder);
+
+    // Nothing leads out of there
+    const auto owners = fs::path(folder) += "_of_its_owner";
+    fs::create_directories(owners);
+    fs::create_directories(folder / "in");
+    std::ofstream(owners / "file") << "1234567";
+    MakeWayOut(folder / "out", owners);
+    MakeWayOut(folder / "in" / "out", owners);
+    all = true;
+    CHECK(BytesOfJob(folder, all) == 0);
+    DeleteOfJob(folder);
+    CHECK_FALSE(fs::exists(folder));
+    MakeWayOut(folder, owners);
+    CHECK(BytesOfJob(folder, all) == 0);
+    DeleteOfJob(folder);
+    CHECK_FALSE(fs::exists(folder));
+    CHECK(all);
+    CHECK(fs::file_size(owners / "file") == 7);
+    fs::remove_all(owners);
 }
 
 TEST_CASE("Nodes that share a folder clean it only when they are alone", "[job][data]") {
@@ -2816,7 +2844,9 @@ TEST_CASE("A job re-sent after an interruption resumes from its checkpoints", "[
             std::lock_guard<std::mutex> lock(run.mutex);
             if (run.first_running_epoch == 0 && m.running_epoch > 0) {
                 run.first_running_epoch = m.running_epoch;
-                // The hourly clean-up, at the worst moment
+                // The hourly clean-up, at the worst moment, and with a date that only the job's program gives it
+                std::error_code none_yet;
+                fs::last_write_time(checkpoints, fs::file_time_type::clock::now() - std::chrono::hours(24 * 30), none_yet);
                 cyxwiz::servernode::DeleteLeftoversOfJobs(cyxwiz::servernode::NodeDataRoot(), false);
                 run.checkpoints_cleaned = !fs::exists(checkpoints);
             }

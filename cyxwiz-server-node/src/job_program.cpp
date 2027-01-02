@@ -181,6 +181,8 @@ JobProgram::JobProgram(const JobProgramStart& how, std::function<JobOrders()> wa
     if (how.hides_cuda) start.environment.emplace_back("CUDA_VISIBLE_DEVICES", "-1");
 
     log_ = NewJobLogFile(how.job_id);
+    checkpoints_ = NodeJobCheckpointDir(how.job_id);
+    used_.emplace(std::vector{checkpoints_, log_});
     std::error_code ec;
     std::filesystem::create_directories(log_.parent_path(), ec);
     if (ec) spdlog::warn("Job {} trains without a log: {} cannot be made", how.job_id, PathText(log_.parent_path()));
@@ -210,7 +212,7 @@ void JobProgram::DeleteRecords() {
     std::error_code ec;
     // Only an empty one goes
     std::filesystem::remove(records_.parent_path(), ec);
-    if (!checkpoints_.empty()) std::filesystem::remove(checkpoints_, ec);
+    std::filesystem::remove(checkpoints_, ec);
 }
 
 // Its folders, and nothing else of this computer
@@ -221,7 +223,6 @@ void JobProgram::CloseIn(cyxwiz::core::ChildProgramStart& start, const JobProgra
     Open(records_.parent_path());
     bool all = true;
     data_ = BytesOfJob(records_.parent_path(), all);
-    checkpoints_ = NodeJobCheckpointDir(how.job_id);
     Open(checkpoints_);
     auto kernels = records_ / "kernels";
     if (how.reservation.empty()) std::filesystem::create_directories(kernels);

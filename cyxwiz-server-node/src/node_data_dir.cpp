@@ -8,6 +8,8 @@
 #include <spdlog/spdlog.h>
 
 #include <cctype>
+#include <mutex>
+#include <set>
 #include <stdexcept>
 
 #ifdef _WIN32
@@ -85,7 +87,23 @@ std::uint64_t BytesOf(const fs::path& path) {
 #endif
 }
 
+std::mutex g_used_mutex;
+std::multiset<fs::path> g_used;
+
+fs::path Plain(const fs::path& path) { return fs::absolute(path).lexically_normal(); }
+
 }  // namespace
+
+UsedByJob::UsedByJob(std::vector<fs::path> paths) : paths_(std::move(paths)) {
+    for (auto& path : paths_) path = Plain(path);
+    std::lock_guard<std::mutex> lock(g_used_mutex);
+    g_used.insert(paths_.begin(), paths_.end());
+}
+
+UsedByJob::~UsedByJob() {
+    std::lock_guard<std::mutex> lock(g_used_mutex);
+    for (const auto& path : paths_) g_used.erase(g_used.find(path));
+}
 
 std::string NodeJobFolder(const std::string& job_id) {
     constexpr std::size_t kLongest = 48;
@@ -149,7 +167,13 @@ void DeleteLeftoversOfJobs(const fs::path& root, bool starting) {
             if (changed < oldest || not_told) old.push_back(kept->path());
         }
     }
-    for (const auto& path : old) DeleteOfJob(path);
+    for (const auto& path : old) {
+        {
+            std::lock_guard<std::mutex> lock(g_used_mutex);
+            if (g_used.count(Plain(path)) > 0) continue;
+        }
+        DeleteOfJob(path);
+    }
 }
 
 }  // namespace cyxwiz::servernode
