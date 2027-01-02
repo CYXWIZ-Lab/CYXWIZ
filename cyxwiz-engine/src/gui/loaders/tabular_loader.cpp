@@ -224,11 +224,11 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                                               ? "; " + cyxwiz::data_input_view::FormatCount(text.summary.replaced) +
                                                     " bytes that are not UTF-8 replaced"
                                               : std::string());
-                        dataset = reg.RegisterArrowTable(text.table, name);
+                        dataset = reg.RegisterArrowTable(text.table, name, path);
                     } else if (file_type == "zip_text") {
                         dataset = reg.RegisterArrowTable(
                             LoadZipTextSelection(path, archive_member, {},
-                                [&task] { return task.ShouldStop(); }), name);
+                                [&task] { return task.ShouldStop(); }), name, path);
                     } else if (file_type == "json") {
                         dataset = reg.LoadJSONToArrow(path, name,
                             json_lines || std::filesystem::path(path).extension() == ".jsonl");
@@ -247,7 +247,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                                 "Selected columns do not match the loaded schema";
                         } else {
                             dataset = reg.RegisterArrowTable(
-                                projected->GetArrowTable(), name);
+                                projected->GetArrowTable(), name, path);
                         }
                     }
                     task.ReportProgress(0.9f, "Finalizing");

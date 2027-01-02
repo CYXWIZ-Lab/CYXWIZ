@@ -140,7 +140,7 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadArrowTable(
     arrow_datasets_[dataset_name] = dataset;
     parquet_backed_datasets_.erase(dataset_name);
     sparse_feature_datasets_.erase(dataset_name);
-    ForgetTabularSourcePathUnlocked(dataset_name);
+    RememberTabularSourcePathUnlocked(dataset_name, path);
     last_access_times_[dataset_name] = std::chrono::steady_clock::now();
 
     spdlog::info("Loaded Arrow dataset '{}': {} rows, {} columns, {} bytes",
@@ -164,7 +164,7 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadArrowTable(
 }
 
 std::shared_ptr<ArrowDataset> DataRegistry::RegisterArrowTable(
-    std::shared_ptr<arrow::Table> table, const std::string& name) {
+    std::shared_ptr<arrow::Table> table, const std::string& name, const std::string& source_path) {
 
     std::lock_guard<std::mutex> lock(mutex_);
 
@@ -182,7 +182,8 @@ std::shared_ptr<ArrowDataset> DataRegistry::RegisterArrowTable(
     arrow_datasets_[dataset_name] = dataset;
     parquet_backed_datasets_.erase(dataset_name);
     sparse_feature_datasets_.erase(dataset_name);
-    ForgetTabularSourcePathUnlocked(dataset_name);
+    if (source_path.empty()) ForgetTabularSourcePathUnlocked(dataset_name);
+    else RememberTabularSourcePathUnlocked(dataset_name, source_path);
     last_access_times_[dataset_name] = std::chrono::steady_clock::now();
 
     spdlog::debug("{} Arrow dataset '{}': {} rows, {} columns, {} bytes",
@@ -196,6 +197,7 @@ std::shared_ptr<ArrowDataset> DataRegistry::RegisterArrowTable(
     if (on_loaded_) {
         DatasetInfo info;
         info.name = dataset_name;
+        info.path = source_path;
         info.num_samples = dataset->GetNumRows();
         info.memory_usage = dataset->GetMemoryUsage();
         info.is_loaded = true;

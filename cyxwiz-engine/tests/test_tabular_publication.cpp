@@ -620,6 +620,11 @@ void TestSourceChanged() {
     load();
     fs::remove(csv);
     Check(registry.DatasetSourceChanged("source_table"), "a file that is gone is a change (the load then says so)");
+    write(csv, "a,b\n1,2\n");
+    registry.RegisterArrowTable(MakeTable(5), "source_table", csv.string());
+    Check(!registry.DatasetSourceChanged("source_table") && registry.GetTabularSourcePath("source_table"), "a table registered with its file knows it");
+    later(csv);
+    Check(registry.DatasetSourceChanged("source_table"), "and that it changed");
     Check(registry.RegisterArrowTable(MakeTable(5), "source_none") && !registry.DatasetSourceChanged("source_none"),
           "a table made in memory has no file");
 
