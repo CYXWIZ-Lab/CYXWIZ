@@ -89,11 +89,11 @@ int ExpectedHostSyncs(size_t inputs) {
     return af::getActiveBackend() == AF_BACKEND_ONEAPI ? static_cast<int>(inputs) : 0;
 }
 
-void RunProbe(af::Backend backend, int device, const char* label) {
+bool RunProbe(af::Backend backend, int device, const char* label) {
     if (!SwitchAllows(backend)) {
         WARN(label << ": the test device switch hides this backend (" << SwitchName()
                    << "); device probe not exercised");
-        return;
+        return false;
     }
     BackendGuard guard;
     try {
@@ -104,7 +104,7 @@ void RunProbe(af::Backend backend, int device, const char* label) {
         guard.active = true;
     } catch (...) {
         WARN(label << ": ArrayFire backend not available in this process; device probe not exercised");
-        return;
+        return false;
     }
     cyxwiz::NeuralOpRequest request;
     request.op = cyxwiz::NeuralOp::DeviceProbe;
@@ -114,7 +114,7 @@ void RunProbe(af::Backend backend, int device, const char* label) {
     auto provider = cyxwiz::NeuralProviderRegistry::Instance().FindSupporting(request);
     if (!provider) {
         WARN(label << ": no provider serves device-resident execution here; not exercised");
-        return;
+        return false;
     }
     const af::array values = af::randu(static_cast<dim_t>(request.elements)) - 0.5f;
     const cyxwiz::Tensor input = cyxwiz::Tensor::FromSemanticArray(values, {request.elements});
@@ -131,7 +131,7 @@ void RunProbe(af::Backend backend, int device, const char* label) {
     if (!status.ok && status.reason == cyxwiz::BackendFallbackReason::OpenclProviderUnsupportedContract &&
         status.detail.find("serves GPU devices only") != std::string::npos) {
         WARN(label << ": not a GPU, declined by the provider as designed; device probe not exercised");
-        return;
+        return false;
     }
     INFO(label << " provider " << provider->ProviderId() << ": " << status.detail);
     REQUIRE(status.ok);
@@ -151,6 +151,7 @@ void RunProbe(af::Backend backend, int device, const char* label) {
     // A v1 (host-copy) call with a device-resident request is refused.
     cyxwiz::NeuralOpBuffers host_buffers;
     CHECK_FALSE(provider->Execute(request, host_buffers).ok);
+    return true;
 }
 
 }  // namespace
@@ -507,6 +508,33 @@ void RunAttentionBackward(const AttentionCase& c) {
 }
 
 }  // namespace
+
+// Run [cuda_attention_first] alone in a fresh process to cover lazy initialization.
+TEST_CASE("CUDA attention survives the first general device operation",
+          "[neural_provider][device_resident][attention][cuda][cuda_attention_first]") {
+    SkipUnlessSwitchAllows(AF_BACKEND_CUDA);
+    BackendGuard guard;
+    guard.previous = af::getActiveBackend();
+    guard.previous_device = af::getDevice();
+    guard.active = true;
+    try {
+        af::setBackend(AF_BACKEND_CUDA);
+    } catch (const af::exception&) {
+        SKIP("ArrayFire CUDA device unavailable");
+    }
+    // ActiveDeviceServed executes a probe and would initialize the general kernels first.
+    const auto target = cyxwiz::CaptureCurrentNeuralDeviceTarget();
+    if (cyxwiz::NeuralProviderRegistry::Instance().ListServing(target).empty())
+        SKIP("No device-resident CUDA provider");
+
+    const AttentionCase attention{"padded d8", 2, 4, 4, 8, 8, 8, 0, false, 0, 0.0f, false, {8, 3}};
+    RunAttentionForward(attention);
+    RunAttentionBackward(attention);
+    const bool probe_ran = RunProbe(AF_BACKEND_CUDA, af::getDevice(), "cuda after attention");
+    REQUIRE(probe_ran);
+    RunAttentionForward(attention);
+    RunAttentionBackward(attention);
+}
 
 TEST_CASE("Fused attention forward matches the materialized reference on CUDA",
           "[neural_provider][device_resident][attention][cuda]") {
