@@ -65,6 +65,7 @@ enum class NodeCategory {
     Signal,           // Sliders, Sine, Scope (for simulation)
 
     Plugin,           // Plugin-defined custom nodes
+    LanguageTraining, // Language policy and reward training
     Unknown           // Fallback
 };
 
@@ -754,9 +755,26 @@ enum class NodeType {
     Rprop,
     LARS,
 
+    // Built-in language training workflows (TOFIX286). Append only.
+    LanguagePrompts,
+    LanguagePolicy,
+    LanguageReference,
+    LanguageScorer,
+    LanguageRollouts,
+    LanguageAdam,
+    LanguagePPO,
+    LanguageGRPO,
+    LanguagePairs,
+    LanguageFitReward,
+    LanguageOutput,
+
     // Special sentinel value
     Unknown
 };
+
+constexpr bool IsLanguageTrainingNode(NodeType type) {
+    return type >= NodeType::LanguagePrompts && type <= NodeType::LanguageOutput;
+}
 
 // The task nodes, in the order of the Environment node's task pins (and of
 // the task document's groups); -1: not a task node.

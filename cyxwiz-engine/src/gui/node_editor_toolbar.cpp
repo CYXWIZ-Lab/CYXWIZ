@@ -7,6 +7,7 @@
 // (core/studio_toolbar_presentation). The counts and what the canvas is
 // doing are in the canvas footer (RenderCanvasFooter).
 #include "node_editor.h"
+#include "language_graph_panel.h"
 
 #include "dock_style.h"
 #include "icons.h"
@@ -188,6 +189,24 @@ void NodeEditor::DrawGraphMenu() {
     if (ImGui::MenuItem(ICON_FA_FLOPPY_DISK "  Save", "Ctrl+S")) SaveFromStudio();
     if (ImGui::MenuItem(ICON_FA_FILE_EXPORT "  Save As...", "Ctrl+Shift+S")) SaveAsFromStudio();
     if (ItemOrReason(ICON_FA_FOLDER_OPEN "  Load...", nullptr, menu.load)) ShowLoadDialog();
+    if (ImGui::BeginMenu("Language training")) {
+        using namespace cyxwiz::language_graph;
+        const bool empty = nodes_.empty() && links_.empty() && in.locked.empty();
+        if (!empty) ImGui::TextDisabled("Start a new workflow on an empty canvas.");
+        for (auto method : {Method::PPO, Method::GRPO, Method::Reward}) {
+            const char* name = method == Method::PPO ? "PPO" : method == Method::GRPO ? "GRPO" : "Fit reward model";
+            if (ImGui::MenuItem(name, nullptr, false, empty)) {
+                SaveUndoState();
+                AppendWorkflow(method, nodes_, links_, next_node_id_, next_pin_id_, next_link_id_);
+                for (const auto& n : nodes_) pending_positions_[n.id] = {n.initial_pos_x, n.initial_pos_y};
+                pending_positions_frames_ = 3;
+                SetModeFromBar(2);
+                ClearValidationState();
+            }
+        }
+        if (ImGui::MenuItem("Training monitor")) cyxwiz::language_graph::panel::Show();
+        ImGui::EndMenu();
+    }
     ImGui::Separator();
     if (ItemOrReason(ICON_FA_COPY "  Export a copy of the graph...", nullptr, menu.export_graph)) ExportGraphCopy();
     if (open_python_node_maker_callback_ && ImGui::MenuItem(ICON_FA_WAND_MAGIC_SPARKLES "  Make a Python node..."))
@@ -363,6 +382,7 @@ void NodeEditor::ShowToolbar() {
 
     // ---- The state the bar shows.
     auto& training_mgr = cyxwiz::TrainingManager::Instance();
+    const bool language_active = cyxwiz::language_graph::panel::Active();
     const bool training_active = training_mgr.IsTrainingActive();
     const bool training_paused = training_active && training_mgr.IsPaused();
     // Keep progress and Cancel tied to the same run across toolbar actions.
@@ -459,7 +479,9 @@ void NodeEditor::ShowToolbar() {
     st::BarWidths w;
     w.graph = W(chip);
     w.graph_icon = W(chip_icon);
-    if (training_active) {
+    if (language_active) {
+        w.run = w.run_compact = W("Language run") + pause_w + W("Stop...") + 3 * sp;
+    } else if (training_active) {
         w.run = spinner_w + ImGui::CalcTextSize("Paused at epoch 0000 / 0000").x + sp + pause_w + stop_w + stop_options_w;
         w.run_compact =
             spinner_w + ImGui::CalcTextSize("Paused 0000 / 0000").x + sp + pause_w + stop_w + stop_options_w;
@@ -794,7 +816,9 @@ void NodeEditor::ShowToolbar() {
     }
 
     // The run group: Train, or the run's line with Pause / Resume and Stop.
-    if (training_active || rl_active) {
+    if (language_active) {
+        cyxwiz::language_graph::panel::Toolbar();
+    } else if (training_active || rl_active) {
         ImGui::AlignTextToFramePadding();
         if (training_active) {
             const std::string line = st::TrainingRunText(metrics.current_epoch, metrics.total_epochs, training_paused,

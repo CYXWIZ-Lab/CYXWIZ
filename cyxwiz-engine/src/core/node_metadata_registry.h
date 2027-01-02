@@ -184,6 +184,7 @@ private:
 
     // Initialize RL nodes
     void InitializeRLNodes();
+    void InitializeLanguageTrainingNodes();
 
     // Initialize export nodes
     void InitializeExportNodes();

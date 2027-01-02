@@ -5,6 +5,7 @@
 // Includes cycle detection, reachability analysis, and graph integrity checks.
 
 #include "node_editor.h"
+#include "../core/language_graph.h"
 #include "../core/pipeline_runtime_capabilities.h"
 #include "../core/extension_node_metadata.h"
 #include "../core/extension_node_registry.h"
@@ -32,6 +33,10 @@ bool NodeEditor::ValidateGraph(std::string& error_message) {
         return false;
     }
 
+    if (cyxwiz::language_graph::Present(nodes_)) {
+        error_message = cyxwiz::language_graph::Compile(nodes_, links_).error;
+        return error_message.empty();
+    }
     // An RL graph has no data input or output: its own compile checks it (TOFIX195 S4.3)
     if (std::any_of(nodes_.begin(), nodes_.end(), [](const MLNode& n) { return cyxwiz::IsRLGraphNode(n.type); })) {
         cyxwiz::GraphCompiler compiler;
@@ -184,6 +189,7 @@ bool NodeEditor::Expects2DInput(NodeType type) const {
 }
 
 bool NodeEditor::IsGraphValid() const {
+    if (cyxwiz::language_graph::Present(nodes_)) return true; // Compile reports incomplete ports.
     // Extension nodes count as the compiler counts them (TOFIX125): a
     // trainable layer is a model layer, a loss node the loss. A graph built
     // only from plugin or Python nodes can train.

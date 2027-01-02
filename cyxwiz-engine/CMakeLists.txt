@@ -830,6 +830,20 @@ set(ENGINE_SOURCES
     src/core/language_model_checkpoints.cpp
     src/core/resume_run_presentation.cpp
     src/core/language_model_loader.cpp
+    src/core/human_feedback.cpp
+    src/core/reward_model.cpp
+    src/core/language_rollout.cpp
+    src/core/rollout_records.cpp
+    src/core/language_ppo_step.cpp
+    src/gui/language_graph_panel.cpp
+    src/core/language_cycle.cpp
+    src/core/language_ppo.cpp
+    src/gui/panels/language_ppo_panel.cpp
+    src/core/grpo_step.cpp
+    src/core/grpo_trainer.cpp
+    src/gui/panels/grpo_panel.cpp
+    src/gui/panels/human_feedback_panel.cpp
+    src/gui/panels/rollout_panel.cpp
     # DNN inference (Phase 3)
     src/inference/dnn_preprocessor.cpp
     src/gui/panels/model_panel.cpp
@@ -6302,6 +6316,31 @@ configure_training_executor_harness(test_checkpoint_tokenizer)
 add_test(NAME CheckpointTokenizer COMMAND test_checkpoint_tokenizer)
 
 # ===== Test: Preference tuning step (DPO, next to test_sequence_logprob's math) =====
+add_executable(test_language_graph tests/test_language_graph.cpp)
+target_link_libraries(test_language_graph PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_language_graph)
+add_test(NAME LanguageGraph COMMAND test_language_graph)
+
+add_executable(test_language_ppo tests/test_language_ppo.cpp)
+target_link_libraries(test_language_ppo PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_language_ppo)
+add_test(NAME LanguagePPO COMMAND test_language_ppo)
+
+add_executable(test_grpo tests/test_grpo.cpp)
+target_link_libraries(test_grpo PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_grpo)
+add_test(NAME LanguageGRPO COMMAND test_grpo)
+
+add_executable(test_language_rollout tests/test_language_rollout.cpp)
+target_link_libraries(test_language_rollout PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_language_rollout)
+add_test(NAME LanguageRollout COMMAND test_language_rollout)
+
+add_executable(test_human_feedback tests/test_human_feedback.cpp)
+target_link_libraries(test_human_feedback PRIVATE cyxwiz-engine-lib)
+configure_training_executor_harness(test_human_feedback)
+add_test(NAME HumanFeedback COMMAND test_human_feedback)
+
 add_executable(test_preference_presentation tests/test_preference_presentation.cpp src/core/preference_presentation.cpp)
 target_include_directories(test_preference_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(test_preference_presentation PRIVATE cxx_std_17)
@@ -11122,9 +11161,15 @@ add_custom_target(cyxwiz-oracle-tests)
 # rejected path. Generation checks sampling parity and preview cancellation.
 add_test(NAME CausalLMTesting COMMAND test_causal_lm_testing)
 add_test(NAME LanguageModelGenerationCPU COMMAND test_language_model_generation cpu)
-add_dependencies(cyxwiz-oracle-tests test_preference_presentation test_preference_step
-    test_sequence_batch_padding test_causal_lm_testing test_language_model_generation)
-set_tests_properties(PreferencePresentation PreferenceStep SequenceBatchPadding
+add_dependencies(cyxwiz-oracle-tests
+    test_language_graph test_language_ppo test_grpo test_language_rollout test_human_feedback
+    test_training_flow_presentation test_nodes_panel_presentation test_node_type_numbers test_compiled_node_presentation
+    test_preference_presentation test_preference_step test_sequence_batch_padding
+    test_causal_lm_testing test_language_model_generation)
+set_tests_properties(
+    LanguageGraph LanguagePPO LanguageGRPO LanguageRollout HumanFeedback
+    training_flow_presentation test_nodes_panel_presentation test_node_type_numbers compiled_node_presentation
+    PreferencePresentation PreferenceStep SequenceBatchPadding
     CausalLMTesting LanguageModelGenerationCPU PROPERTIES
     LABELS "oracle;cpu" ENVIRONMENT "CYXWIZ_TEST_ARRAYFIRE_BACKEND=cpu")
 foreach(_oracle_test IN LISTS CYXWIZ_ORACLE_TESTS)

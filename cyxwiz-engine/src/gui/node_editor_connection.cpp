@@ -6,6 +6,7 @@
 // new connections, and manage connection limits.
 
 #include "node_editor.h"
+#include "../core/language_graph.h"
 #include "subgraph_presentation.h"
 #include "icons.h"
 #include "separate_windows.h"
@@ -120,6 +121,12 @@ bool NodeEditor::ValidateLink(int from_pin, int to_pin, std::string& error) cons
         return false;
     }
 
+    if (cyxwiz::language_graph::Present(nodes_)) {
+        if (!cyxwiz::language_graph::LinkAllowed(nodes_, from_pin, to_pin)) {
+            error = "Connect matching language training ports.";
+            return false;
+        }
+    }
     // Fitted values reach only the State input of the same kind of node.
     if (std::string words = StateLinkRefusalFor(from_pin, to_pin); !words.empty()) {
         error = std::move(words);

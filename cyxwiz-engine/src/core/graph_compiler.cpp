@@ -1,4 +1,5 @@
 #include "graph_compiler.h"
+#include "language_graph.h"
 #include "optimizer_parameter.h"
 #include "dense_optimizer_node.h"
 #include <cyxwiz/optimizers/optimizer_limits.h>
@@ -5807,6 +5808,20 @@ TrainingConfiguration GraphCompiler::Compile(
     bool allow_unloaded_data,
     Purpose purpose)
 {
+    if (language_graph::Present(nodes)) {
+        TrainingConfiguration config;
+        const auto launch = language_graph::Compile(nodes, links);
+        config.strict_execution = true;
+        config.is_valid = launch.error.empty() && purpose == Purpose::Training;
+        if (!config.is_valid) {
+            config.error_message = launch.error.empty() ? "Use the policy decoder graph for inference." : launch.error;
+            config.issues.push_back({IssueLevel::Error, launch.node, "Language training", config.error_message});
+        } else {
+            config.loss_type = launch.plan.method == language_graph::Method::PPO ? gui::NodeType::LanguagePPO :
+                launch.plan.method == language_graph::Method::GRPO ? gui::NodeType::LanguageGRPO : gui::NodeType::LanguageFitReward;
+        }
+        return config;
+    }
     // A Mel to Audio node trains nothing: the graph compiles as it does
     // without the node, so no plan, layer or check can see it, and the node
     // is checked against the result.

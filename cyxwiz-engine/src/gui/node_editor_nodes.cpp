@@ -569,6 +569,7 @@ ImVec4 NodeCategoryColour(NodeCategory category) {
         case NodeCategory::TimeSeries:     hue = NodeHue::TimeSeries; break;
         case NodeCategory::Audio:          hue = NodeHue::Audio; break;
         case NodeCategory::DNN:            hue = NodeHue::DNN; break;
+        case NodeCategory::LanguageTraining:
         case NodeCategory::RL:             hue = NodeHue::RL; break;
         case NodeCategory::Signal:         hue = NodeHue::Signal; break;
         case NodeCategory::Plugin:         hue = NodeHue::Plugin; break;

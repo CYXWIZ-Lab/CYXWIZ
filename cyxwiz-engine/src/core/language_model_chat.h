@@ -34,6 +34,8 @@ public:
     std::vector<int64_t> Encode(const std::string& text) const;
     std::string Decode(const std::vector<int64_t>& ids) const;  // End-of-sequence left out.
     std::string TokenText(int64_t id) const;                    // One token, for the token inspector.
+    int64_t BosId() const;
+    int64_t UnkId() const;
     int64_t EosId() const;
     int64_t PadId() const;  // Negative when the tokenizer has no padding token.
     size_t VocabularySize() const;

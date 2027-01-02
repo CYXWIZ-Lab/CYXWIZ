@@ -248,6 +248,49 @@ Allow memory for both models. Each training batch uses three policy
 forward passes. The frozen reference scores both answers. For eligible
 fixed-order runs, the Engine can reuse those scores in later epochs.
 
+## Train a policy with a reward model
+
+Start with a trainable causal decoder, its graph and a checkpoint.
+Keep a compatible frozen decoder for the reference and reward model.
+Keep your reviews, prompts and checkpoints in a private project.
+
+1. In **Tools > Text > Language Model Generation**, choose **Human feedback**.
+2. Choose **Open pairs** to load a JSON Lines queue. Review each pair
+   and choose **Save and next**. Use **Tie** for equally good answers and
+   **Abstain** when you cannot judge them. Neither counts as a win.
+3. Choose **Export log** to save the reviewed pairs.
+4. On an empty CyxGraph canvas, open the graph menu and choose
+   **Language training > Fit reward model**.
+5. In **Human preferences**, select the exported log. Set **Frozen
+   reference** to the reference decoder and **Training output** to a
+   writable folder outside your checkpoints.
+6. Press **F5** to fit the ranking head. Keep the resulting `reward.json`
+   together with the identity of its frozen decoder.
+7. On a new empty canvas, choose **Language training > PPO** to train
+   with a value head, or **Language training > GRPO** to compare multiple
+   answers to each prompt.
+8. Select **Prompts** and supply a JSON Lines file with a unique `id`,
+   a `prompt` and a shared `template` per row. In **Rollouts**, set the
+   answer count and token limit. GRPO needs at least two answers per prompt.
+9. Set **Language policy** to your trainable graph and checkpoint.
+   Use the same **Frozen reference** as in the reward workflow.
+   In **Reward model**, select the fitted scorer. Set **Training output**
+   to a writable parent folder.
+10. In the learner, set **Rollout cycles** and **Passes per batch**.
+    Each cycle samples new answers and each pass reuses that cycle's batch.
+    Three cycles with four passes produce twelve optimizer updates.
+11. Press **F5**. With animation enabled, green lights show collection
+    and amber lights show policy updates. In **Language training**, use
+    **Rewards** to inspect responses and scores for the current batch.
+12. After the run finishes, [load its candidate](../evaluation/language-model-generation.md)
+    and compare it with the starting model on independent prompts.
+    A higher reward alone does not establish better answers.
+
+To inspect a batch before training, open **Rollouts** in **Language Model
+Generation**. For an interruption, choose **Stop and keep a checkpoint**.
+To resume, open the same graph and choose **Train > Resume a run**.
+Keep the sources, settings and previous cycle checkpoints in place.
+
 ## Train at a longer context
 
 Models with rotary positions (RoPE) have no weights tied to the context

@@ -25,6 +25,15 @@ stack or a graph with branches, with any of its tokenizers. Open it with
 This panel is for using the model yourself. To serve a model to other
 applications over HTTP, use **Deploy** instead.
 
+Choose **Move to its own window** to keep generation beside the graph.
+Choose **Dock back into the main window** to return it to the workspace.
+
+After [training a policy](../training/fine-tune-language-models.md) in this
+project session, choose **Load PPO candidate** or **Load GRPO candidate**
+to try the latest completed policy. Saving a candidate leaves the current
+generation model in place until you load the candidate. To reopen it in a
+later session, use the checkpoint source with the saved graph and checkpoint.
+
 ## Load a model
 
 With no model loaded, the panel offers three sources. The same three are in
