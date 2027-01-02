@@ -56,6 +56,7 @@ std::mutex g_mutex;
 std::optional<std::vector<LentPath>> g_paths;
 std::string g_problem;
 std::filesystem::path g_job_program;
+std::string g_job_program_not_closed_in;
 std::vector<NodeDeviceMemory> g_memory;
 
 }  // namespace
@@ -191,20 +192,30 @@ std::string LentProblem() {
     return g_problem;
 }
 
-void SetJobProgram(std::filesystem::path program) {
+void SetJobProgram(std::filesystem::path program, std::string not_closed_in) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_job_program = std::move(program);
+    g_job_program_not_closed_in = std::move(not_closed_in);
 }
 
-std::string JobProgramProblem() {
+JobProgramTrouble JobProgramProblem() {
     std::filesystem::path program;
+    std::string not_closed_in;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         program = g_job_program;
+        not_closed_in = g_job_program_not_closed_in;
     }
     std::error_code ec;
-    if (program.empty() || std::filesystem::is_regular_file(program, ec)) return {};
-    return "the program that trains jobs, cyxwiz-node-job, is missing";
+    if (!program.empty() && !std::filesystem::is_regular_file(program, ec)) {
+        return {"the program that trains jobs, cyxwiz-node-job, is missing",
+                "Install the node again. If it goes missing once more, a virus scanner may have taken it away."};
+    }
+    if (not_closed_in.empty()) return {};
+    return {"jobs cannot be closed in on this computer: " + not_closed_in,
+            "The node tries it again every 10 minutes. It has to be started on this computer's own desktop, not over SSH, and "
+            "to keep the data of jobs on an NTFS disk of this computer. Else jobs train only with jobs.closed_in: false in the "
+            "settings file, and their program then has all of your rights."};
 }
 
 void SetNodeDeviceMemory(std::vector<NodeDeviceMemory> devices) {

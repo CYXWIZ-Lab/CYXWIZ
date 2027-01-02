@@ -190,6 +190,15 @@ void TestChildProgram(const std::filesystem::path& self, const std::filesystem::
     error.clear();
     Check(!ChildProgram::Start(missing, error) && !error.empty(), "PATH is never searched");
 
+    // One that cannot be closed in does not start at all.
+    ChildProgramStart closed = start;
+    closed.closed_in = cyxwiz::core::ClosedIn{"no container", "no capability", 1ull << 30};
+    error.clear();
+    Check(!ChildProgram::Start(closed, error) && !error.empty(), "a program is closed in, or does not start");
+    closed.ends_with_parent = false;
+    error.clear();
+    Check(!ChildProgram::Start(closed, error) && !error.empty(), "one that is closed in ends with its parent");
+
     // End, and letting go: a helper ends with its parent, an application stays.
     start.arguments = {"--wait-for", (folder / "go").string(), (folder / "went").string()};
     for (const bool helper : {true, false}) {

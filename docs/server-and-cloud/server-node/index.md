@@ -23,8 +23,8 @@ sends training jobs straight to it, peer to peer. A node can also
 [serve your own models](serve-models.md) to programs on its computer.
 
 > **Experimental.** Server nodes are not in the release packages: you build
-> them from source. Their network services are not all authenticated and
-> jobs run without a sandbox. Read [Security notes](../security.md) before
+> them from source. Their network services are not all authenticated, and on
+> Linux and macOS jobs run without a sandbox. Read [Security notes](../security.md) before
 > you open a node's ports to anyone.
 
 ## Three programs

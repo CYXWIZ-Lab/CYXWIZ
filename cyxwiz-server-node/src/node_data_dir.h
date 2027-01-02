@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -72,12 +71,17 @@ inline std::filesystem::path NodeLogFile(const std::string& setting, const std::
     return file.is_relative() ? std::filesystem::path(config_path).parent_path() / file : file;
 }
 
-// A job's name as a folder's.
-inline std::string NodeJobFolder(const std::string& job_id) {
-    std::string folder;
-    for (const char c : job_id) folder.push_back(std::isalnum(static_cast<unsigned char>(c)) ? c : '_');
-    return folder.empty() ? "job" : folder;
-}
+// A job's name as a folder's: never the folder of another name, also where a disk does not tell
+// small letters from large ones, and never too long for Windows.
+std::string NodeJobFolder(const std::string& job_id);
+
+// What a job's program made can be in the way of who looks for it: names and paths that Windows
+// takes only in its own form, and folders that let nobody in. Both go on after such a one.
+//
+// Deletes it, as far as that can be, and says in the log what stays.
+void DeleteOfJob(const std::filesystem::path& path);
+// The bytes of a file, or of all that is in a folder. `all`: false when a folder let nobody in.
+std::uint64_t BytesOfJob(const std::filesystem::path& path, bool& all);
 
 // The dataset files a remote job fetched. Removed when the job finishes.
 inline std::filesystem::path NodeJobDataDir(const std::string& job_id) {
@@ -95,6 +99,12 @@ inline std::filesystem::path NodeJobCheckpointDir(const std::string& job_id) {
 // A job's trained model, until its Engine can no longer fetch it.
 inline std::filesystem::path NodeJobModelDir(const std::string& job_id) {
     return NodeDataRoot() / "models" / NodeJobFolder(job_id);
+}
+
+// What the jobs of a reservation compiled for its device, for the next one of them. Nobody
+// else's job runs it: it goes with the reservation.
+inline std::filesystem::path NodeKernelDir(const std::string& reservation_id) {
+    return NodeDataRoot() / "kernels" / NodeJobFolder(reservation_id);
 }
 
 // The log of the program that trains a job: one for each run, so that a job sent again does
@@ -188,24 +198,7 @@ inline void UseJobCheckpoints(const std::string& job_id) {
 }
 
 // Deletes checkpoints nobody came back for, and old logs. `starting`: no job runs yet, so
-// what a crash left of fetched data and models belongs to no job any more.
-inline void DeleteLeftoversOfJobs(const std::filesystem::path& root, bool starting) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    if (starting) {
-        for (const char* folder : {"jobs", "models", "groups"}) fs::remove_all(root / folder, ec);
-    }
-    const auto oldest = fs::file_time_type::clock::now() - kNodeCheckpointsKept;
-    std::vector<fs::path> old;
-    for (const char* folder : {"checkpoints", "logs"}) {
-        ec.clear();
-        for (fs::directory_iterator kept(root / folder, ec), end; !ec && kept != end; kept.increment(ec)) {
-            std::error_code unread;
-            const auto changed = fs::last_write_time(kept->path(), unread);
-            if (!unread && changed < oldest) old.push_back(kept->path());
-        }
-    }
-    for (const auto& path : old) fs::remove_all(path, ec);
-}
+// what a crash left of fetched data, models and kernels belongs to no job any more.
+void DeleteLeftoversOfJobs(const std::filesystem::path& root, bool starting);
 
 }  // namespace cyxwiz::servernode

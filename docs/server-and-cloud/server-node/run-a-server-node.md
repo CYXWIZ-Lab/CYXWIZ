@@ -25,8 +25,9 @@ Use this when the node's programs are built and `--doctor` passes (see
 listed for others to reserve.
 
 > **Experimental.** Run nodes only on machines and networks you control:
-> some of the node's services accept calls without a sign-in, and jobs run
-> with the daemon's rights and no sandbox. See [Security notes](../security.md).
+> some of the node's services accept calls without a sign-in, and on Linux and
+> macOS jobs run with the daemon's rights and no sandbox. See
+> [Security notes](../security.md).
 
 ## What the node needs
 
@@ -241,7 +242,13 @@ is away the log says so once, and then once an hour.
    The training runs in a program of its own, `cyxwiz-node-job`, which the daemon
    starts for this job and ends with it; on Windows the Task Manager lists it as "CyxWiz Server
    Node (training job)". A job whose program breaks off ends alone: the node and its
-   other jobs go on.
+   other jobs go on. On Windows the program is [closed in](../security.md#what-is-protected):
+   it gets to the job's own folders and to little else. For that the node gives jobs the right
+   to read its program and its libraries, and no other file beside them (of an installed Engine's
+   runtime pack, the whole folder); Windows shows it on those
+   files as an unknown account whose name begins with `S-1-15-3-1024`. The node needs to be allowed
+   to change these rights: keep its programs in a folder of your own, or in Program Files, where
+   Windows opens them already.
 4. Jobs run until the reservation ends. When time runs out mid-job, the node
    saves a checkpoint at the batch the job stops on (any kind of data),
    stops the job and tells the Engine "Reservation ended". The checkpoint
@@ -413,6 +420,10 @@ stopped this job".
 | Engine: "Crashed", "the program that trained this job broke off" | The training failed in a way it could not report. The end of the job's [log](#how-a-reserved-job-runs) may say where. The node goes on, and the job can be sent again: it goes on from its last checkpoint. When it happens to every job, check the devices (`cyxwiz-node check-devices`). |
 | The node says "the program that trains jobs, cyxwiz-node-job, is missing", and nobody can reserve it | `cyxwiz-node-job` is not in the folder of `cyxwiz-server-daemon`; a virus scanner may have taken it away. Put it back, or build the node again. The node takes jobs again at once. |
 | A job fails with "this node could not start the program that trains jobs" | Something keeps `cyxwiz-node-job` from starting, such as a virus scanner. The reason comes after these words. |
+| The node says "jobs cannot be closed in on this computer", and nobody can reserve it | On Windows the node tries this when it starts, and every 10 minutes while it does not work; the reason comes after these words. Windows needs a desktop for it: start the node on the computer itself, not over SSH. The data of jobs has to be on an NTFS disk of this computer, not on a USB stick or a network drive: name another folder in `CYXWIZ_NODE_DATA_DIR`. When something else is in the way and you trust everybody who can reserve the node, set [`jobs.closed_in: false`](settings.md#what-a-job-may-take) and start the node again. |
+| The node says "Jobs are not closed in here" | `jobs.closed_in` is `false` in the settings file: a job's program has all of your rights. Take the line out and start the node again. |
+| Engine: "Out of memory", "this node had no memory left for the program that trained this job" | The job took more of the computer's memory than it may, or the computer had none left. On Windows [`jobs.memory_mb`](settings.md#what-a-job-may-take) is the limit. A smaller batch needs less. |
+| Engine: "Crashed", "this job wrote more than the 50 GB that a job may write on this node" | The job's checkpoints and other files grew past [`jobs.disk_gb`](settings.md#what-a-job-may-take). |
 | The machine is on another network now, with another address | Nothing to do: with its next heartbeat, about every 10 seconds, the node tells the central server where it is. |
 | A job is refused "This node is checking its devices" | The check takes some minutes. Send the job again after it. |
 | `cyxwiz-node` says "No node runs" | The daemon is not started: start it, or let `cyxwiz-node service on` do it now and with the computer. Or it listens at another address: give it with `--node ADDRESS`. |

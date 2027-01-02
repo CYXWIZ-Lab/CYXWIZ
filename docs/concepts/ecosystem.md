@@ -132,8 +132,9 @@ The remote parts are newer than the desktop app. In this release:
   preparation steps (tokenizers, vectorizers, normalisation, time series,
   audio features) or image, audio or text folder inputs are refused with the
   reason; prepare such data in the Engine first.
-- A job runs on the node with the node's own rights and is **not sandboxed**: run
-  a node only for Engines you trust. See [Security](../security/index.md).
+- On Windows a job runs closed in on the node; on Linux and macOS it has the node's own
+  rights and is **not sandboxed**. Run a node only for Engines you trust. See
+  [Security](../security/index.md).
 
 How to reserve a node and train on it is in
 [Server Connection](../server-and-cloud/server-address.md); datasets in CyxCloud are

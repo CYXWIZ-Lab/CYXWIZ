@@ -169,38 +169,116 @@ std::string WrongWithModelFile(const std::filesystem::path& file) {
     return {};
 }
 
-JobProgram::JobProgram(const std::filesystem::path& program, const std::string& job_id, std::function<JobOrders()> wanted,
-                       const JobStopLimits& limits)
-    : wanted_(std::move(wanted)), limits_(limits) {
+JobProgram::JobProgram(const JobProgramStart& how, std::function<JobOrders()> wanted)
+    : wanted_(std::move(wanted)), limits_(how.limits) {
     cyxwiz::core::ChildProgramStart start;
-    start.program = program;
+    start.program = how.program;
     start.passes_on = JobMayKnow;
     start.pipes = true;
     // Beside the job's data, and gone with them: nobody reads them on a node
-    records_ = NodeJobDataDir(job_id) / "run";
+    records_ = NodeJobDataDir(how.job_id) / "run";
     start.environment = {{"CYXWIZ_DEBUG_RUN_ROOT", PathText(std::filesystem::absolute(records_))}};
+    if (how.hides_cuda) start.environment.emplace_back("CUDA_VISIBLE_DEVICES", "-1");
 
-    log_ = NewJobLogFile(job_id);
+    log_ = NewJobLogFile(how.job_id);
     std::error_code ec;
     std::filesystem::create_directories(log_.parent_path(), ec);
-    if (ec) spdlog::warn("Job {} trains without a log: {} cannot be made", job_id, PathText(log_.parent_path()));
+    if (ec) spdlog::warn("Job {} trains without a log: {} cannot be made", how.job_id, PathText(log_.parent_path()));
     else start.output_file = log_;
     std::string error;
-    {
+    try {
+        if (how.closed_in) CloseIn(start, how);
         std::lock_guard<std::mutex> lock(core::OwnProgramsChange());
         program_ = cyxwiz::core::ChildProgram::Start(start, error);
         if (program_) counts_as_ours_.emplace(program_->Id());
+    } catch (const std::exception& e) {  // it is not closed in, and so it does not start
+        error = e.what();
     }
     if (!program_) {
+        DeleteRecords();
         throw JobProgramError(TrainingFailureKind::Internal, "this node could not start the program that trains jobs: " + error);
     }
 }
 
 JobProgram::~JobProgram() {
     program_->End();
+    DeleteRecords();
+}
+
+void JobProgram::DeleteRecords() {
+    DeleteOfJob(records_);
     std::error_code ec;
-    std::filesystem::remove_all(records_, ec);
-    std::filesystem::remove(records_.parent_path(), ec);  // only an empty one goes
+    // Only an empty one goes
+    std::filesystem::remove(records_.parent_path(), ec);
+    if (!checkpoints_.empty()) std::filesystem::remove(checkpoints_, ec);
+}
+
+// Its folders, and nothing else of this computer
+void JobProgram::CloseIn(cyxwiz::core::ChildProgramStart& start, const JobProgramStart& how) {
+    bounds_ = *how.closed_in;
+    core::OpenProgramToJobs(how.program);  // each time: what was put there since came with rights of its own
+    container_.emplace(NodeDataRoot());
+    Open(records_.parent_path());
+    bool all = true;
+    data_ = BytesOfJob(records_.parent_path(), all);
+    checkpoints_ = NodeJobCheckpointDir(how.job_id);
+    Open(checkpoints_);
+    auto kernels = records_ / "kernels";
+    if (how.reservation.empty()) std::filesystem::create_directories(kernels);
+    else Open(kernels = NodeKernelDir(how.reservation));
+
+    auto& variables = start.environment;
+    for (auto& variable : container_->KeepsItsFilesIn(records_)) variables.push_back(std::move(variable));
+    variables.emplace_back("AF_JIT_KERNEL_CACHE_DIRECTORY", PathText(std::filesystem::absolute(kernels)));
+    start.closed_in = container_->With(bounds_.memory);
+}
+
+void JobProgram::Open(const std::filesystem::path& folder) {
+    container_->Open(folder);
+    writes_in_.push_back(folder);
+}
+
+// The bytes that the job has on the disk, but for its data
+std::uint64_t JobProgram::ItsFiles() {
+    bool all = true;
+    std::uint64_t bytes = BytesOfJob(log_, all);
+    for (const auto& folder : writes_in_) bytes += BytesOfJob(folder, all);
+    // A folder that is just being deleted lets nobody in either, but not each time
+    kept_out_ = all ? 0 : kept_out_ + 1;
+    return bytes - std::min(bytes, data_);
+}
+
+// What Windows does not limit for a program that is closed in: its files
+void JobProgram::LookAtItsDisk() {
+    const auto now = steady_clock::now();
+    if (!container_ || !has_job_ || now < next_look_) return;
+    next_look_ = now + 2s;
+    const auto its_fault = [this](const std::string& why) {
+        program_->End();
+        for (const auto& folder : writes_in_) DeleteOfJob(folder);  // else they would stay for days
+        DeleteOfJob(log_);
+        throw JobProgramError(TrainingFailureKind::Crashed, why + ", so the node ended it");
+    };
+    const auto too_much = fmt::format("this job wrote more than the {} GB that a job may write on this node", bounds_.disk >> 30);
+    if (now >= next_count_) {
+        if (ItsFiles() > bounds_.disk) its_fault(too_much);
+        if (kept_out_ == 3) its_fault("this job kept the node from looking at its files");
+        // Many files take a while
+        next_count_ = now + std::max<steady_clock::duration>(2s, 20 * (steady_clock::now() - now));
+    }
+    if (RoomForJobs(NodeDataRoot()) == 0) {
+        // What it hid in files without a name comes back with its end
+        const auto free = [] {
+            std::error_code no_answer;
+            const auto disk = LookAtDisk()(NodeDataRoot(), no_answer);
+            return no_answer ? 0 : disk.available;
+        };
+        const auto before = free();
+        program_->End();
+        const auto after = free();
+        if (ItsFiles() + (after - std::min(after, before)) > bounds_.disk) its_fault(too_much);
+        throw JobProgramError(TrainingFailureKind::Internal, std::string(kDiskIsFull) + ", so the node ended the job");
+    }
 }
 
 TrainingFailureKind JobProgram::Blame() const {
@@ -315,6 +393,7 @@ std::optional<nodejob::FromJob> JobProgram::Hear() {
     nodejob::FromJob said;
     while (true) {
         PassOnOrders();
+        LookAtItsDisk();
         if (ends_at_ && steady_clock::now() >= *ends_at_) {
             spdlog::warn("The program of a job (process {}) did not stop in its time: the node ends it. Its log: {}", Id(),
                          PathText(log_));
@@ -324,6 +403,11 @@ std::optional<nodejob::FromJob> JobProgram::Hear() {
         if (Receive(said)) break;
     }
     if (const auto wrong = words_.Wrong(said, told_.stop || told_.stop_with_checkpoint); !wrong.empty()) MadeNoSense(wrong);
+    if (said.has_ready() && !said.ready().problem().empty()) {
+        program_->End();
+        throw JobProgramError(TrainingFailureKind::Internal,
+                              "the program that trains jobs cannot do it here: " + Readable(said.ready().problem()));
+    }
     if (said.has_ended()) {
         auto& ended = *said.mutable_ended();
         ended.set_error(Readable(ended.error()));
@@ -340,6 +424,7 @@ bool JobProgram::SaveModel(const std::filesystem::path& file, std::string& probl
         problem = "the job has no model any more";
         return false;
     }
+    if (container_) Open(file.parent_path());
     saving_ = true;
     if (ends_at_) ends_at_ = steady_clock::now() + limits_.save;
     nodejob::ToJob message;

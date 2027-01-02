@@ -440,6 +440,24 @@ std::string WriteModel(cyxwiz::IExecutableModel& model, const fs::path& file) {
     }
 }
 
+// Why no job can train here; empty: one can
+std::string WhatIsWrongHere() {
+    try {
+        if (!cyxwiz::Initialize()) return "the node's compute library could not start";
+        // The node made this folder for it; a disk of the network is out of its reach
+        const auto file = cyxwiz::servernode::FolderInVariable("CYXWIZ_DEBUG_RUN_ROOT") / "tried";
+        std::error_code ec;
+        fs::create_directories(file.parent_path(), ec);
+        std::string word;
+        std::ofstream(file) << "tried";
+        std::ifstream(file) >> word;
+        fs::remove(file, ec);
+        return word == "tried" ? std::string() : "it cannot use the folder " + cyxwiz::PathText(file.parent_path());
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -456,16 +474,14 @@ int main() {
         return kJobExitFault;
     }
     nodejob::FromJob ready;
-    ready.mutable_ready();
+    ready.mutable_ready()->set_problem(Utf8(WhatIsWrongHere()));
     node.Say(ready);
     const auto said = node.Wait(nodejob::ToJob::kJob);
     const auto level = core::ParseLogLevel(said.job().log_level()).value_or(spdlog::level::info);
 
     cyxwiz::GraphTrainingJobResult result;
     try {
-        const bool runs = cyxwiz::Initialize();
-        spdlog::set_level(level);  // Initialize sets its own
-        if (!runs) throw std::runtime_error("the node's compute library could not start");
+        spdlog::set_level(level);
         result = Train(node, said.job());
     } catch (const std::bad_alloc&) {
         result.failure = cyxwiz::TrainingFailureKind::OutOfMemory;

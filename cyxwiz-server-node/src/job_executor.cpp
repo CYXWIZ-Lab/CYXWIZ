@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <limits>
 #include <map>
+#include <random>
 #include <stdexcept>
 #include <type_traits>
 
@@ -30,6 +31,32 @@ JobExecutor::JobExecutor(const std::string& node_id, std::filesystem::path job_p
 
 JobExecutor::~JobExecutor() {
     StopAllWithCheckpoint();
+}
+
+std::string JobExecutor::TryJobProgram(const std::function<bool()>& give_up) {
+    JobProgramStart start;
+    start.program = job_program_;
+    start.job_id = fmt::format("start-check-{:08x}", std::random_device{}());  // another node may use this folder too
+    start.hides_cuda = true;
+    start.closed_in = closed_in_;
+    start.limits.stop = {};  // once its time is over
+    std::error_code ec;
+    std::filesystem::remove(failed_check_log_, ec);  // one of them is enough
+    std::filesystem::path log;
+    try {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+        JobProgram program(start, [&] {
+            JobOrders orders;
+            orders.stop = std::chrono::steady_clock::now() >= until || (give_up && give_up());
+            return orders;
+        });
+        log = failed_check_log_ = program.Log();
+        if (!program.Hear()) return "the program that trains jobs did not answer";
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    std::filesystem::remove(log, ec);  // there is no job in it
+    return {};
 }
 
 void JobExecutor::StopAllWithCheckpoint() {
@@ -50,7 +77,7 @@ void JobExecutor::StopAllWithCheckpoint() {
     }
 }
 
-bool JobExecutor::ExecuteJobAsync(const protocol::JobConfig& job_config) {
+bool JobExecutor::ExecuteJobAsync(const protocol::JobConfig& job_config, const std::string& reservation) {
     std::string job_id = job_config.job_id();
 
     spdlog::info("Received job execution request: {}", job_id);
@@ -58,6 +85,7 @@ bool JobExecutor::ExecuteJobAsync(const protocol::JobConfig& job_config) {
     // Create job state
     auto job_state = std::make_shared<JobState>();
     job_state->config = job_config;
+    job_state->reservation = reservation;
     job_state->is_running = true;
     job_state->should_cancel = false;
     job_state->start_time = std::chrono::steady_clock::now();
@@ -505,11 +533,12 @@ JobExecutor::Trained JobExecutor::RunTraining(const std::string& job_id, JobStat
 
     // Train on the route admission checked (see NodeJobRoute)
     const auto route = NodeJobRoute();
+    cyxwiz::DeviceInfo device;
     if (route) {
         const auto path = fmt::format("{} device {}", cyxwiz::ExecutionDeviceSelectionBackendName(route->type),
                                       route->device_id);
-        const auto device = cyxwiz::Device(route->type, route->device_id).GetInfo().name;
-        core::JobsOfThisNode().RunsOn(job_id, device, path);
+        device = cyxwiz::Device(route->type, route->device_id).GetInfo();
+        core::JobsOfThisNode().RunsOn(job_id, device.name, path);
     }
     DescribeThisNode(job, route);
 
@@ -530,14 +559,25 @@ JobExecutor::Trained JobExecutor::RunTraining(const std::string& job_id, JobStat
         }
     }
 
-    JobStopLimits limits;
+    JobProgramStart start;
+    start.program = job_program_;
+    start.job_id = job_id;
+    start.reservation = state->reservation;
+    start.closed_in = closed_in_;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
-        limits = stop_limits_;
+        start.limits = stop_limits_;
+    }
+    // Else it opens a card that is not lent, and keeps memory on it: cyxwiz::Initialize() tries CUDA
+    // first. Not for OpenCL: NVIDIA's goes by the same variable, and the devices would get other numbers.
+    start.hides_cuda = route && route->type != cyxwiz::DeviceType::CUDA && route->type != cyxwiz::DeviceType::OPENCL;
+    if (start.closed_in && route && (device.shares_host_memory || !device.shares_host_memory_known)) {
+        // What its owner lends is this computer's own memory. It is for the job, and its program needs some besides
+        start.closed_in->memory =
+            std::max(start.closed_in->memory, core::LentDeviceBytes(route->type, route->device_id) + (1ull << 30));
     }
     state->program = std::make_unique<JobProgram>(
-        job_program_, job_id,
-        [state] { return JobOrders{state->should_cancel, state->stop_with_checkpoint, state->is_paused}; }, limits);
+        start, [state] { return JobOrders{state->should_cancel, state->stop_with_checkpoint, state->is_paused}; });
     auto& program = *state->program;
     spdlog::info("Job {} trains in a program of its own (process {}); its log: {}", job_id, program.Id(),
                  PathText(program.Log()));

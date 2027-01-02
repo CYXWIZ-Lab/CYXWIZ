@@ -57,6 +57,7 @@
 #include "core/compute_runtime_paths.h"
 #include "core/route_qualification_snapshot.h"
 #include "core/machine_compute_preference.h"
+#include "core/materialization_memory_guard.h"
 #include "core/training_benchmark.h"
 #include "group_worker.h"
 #include "core/processor.h"
@@ -65,6 +66,7 @@
 #include "node_doctor.h"
 #include "job_execution_service.h"
 #include "core/backend_manager.h"
+#include "core/closed_in.h"
 #include "core/metrics_collector.h"
 #include "core/config_manager.h"
 #include "core/lent_devices.h"
@@ -595,11 +597,18 @@ int main(int argc, char** argv) {
         const auto job_program = program.parent_path() / "cyxwiz-node-job";
 #endif
         cyxwiz::servernode::core::SetJobProgram(job_program);
-        if (!cyxwiz::servernode::core::JobProgramProblem().empty()) {
+        if (!cyxwiz::servernode::core::JobProgramProblem().why.empty()) {
             spdlog::error("The program that trains jobs is not there: {}. This node takes no jobs; install it again",
                           cyxwiz::PathText(job_program));
         }
         auto job_executor = std::make_shared<cyxwiz::servernode::JobExecutor>(node_id, job_program);
+        const bool close_jobs_in = cyxwiz::servernode::core::kClosesJobsIn && node_config.jobs_closed_in;
+        cyxwiz::servernode::JobLimits().jobs_are_open = cyxwiz::servernode::core::kClosesJobsIn && !close_jobs_in;
+        if (close_jobs_in) {
+            const auto half = cyxwiz::DetectMaterializationMemorySnapshot().total_bytes / 2;
+            job_executor->CloseJobsIn({node_config.jobs_memory_mb > 0 ? std::uint64_t(node_config.jobs_memory_mb) << 20 : half,
+                                       std::uint64_t(node_config.jobs_disk_gb) << 30});
+        }
 
         // Create deployment manager
         auto deployment_manager = std::make_unique<cyxwiz::servernode::DeploymentManager>(node_memory);
@@ -702,12 +711,27 @@ int main(int argc, char** argv) {
         // Once the port is this node's own, and before a job can use the folders
         const auto data_root = cyxwiz::servernode::NodeDataRoot();
         std::optional<cyxwiz::servernode::core::FolderUse> data_folder;
-        const auto use_data_folder = [&data_folder, &data_root] {
-            data_folder.emplace(data_root, [&data_root] { cyxwiz::servernode::DeleteLeftoversOfJobs(data_root, true); });
+        auto try_job_program = [&, before = std::string()]() mutable {
+            if (!close_jobs_in || !std::filesystem::is_regular_file(job_program)) return;
+            const auto problem = job_executor->TryJobProgram([] { return g_shutdown.load(); });
+            if (g_shutdown) return;
+            cyxwiz::servernode::core::SetJobProgram(job_program, problem);
+            if (problem == before) return;
+            before = problem;
+            const auto trouble = cyxwiz::servernode::core::JobProgramProblem();
+            if (problem.empty()) spdlog::info("Jobs can be closed in on this computer now: this node takes them");
+            else spdlog::error("This node takes no jobs: {}. {}", trouble.why, trouble.next_step);
+        };
+        const auto use_data_folder = [&] {
+            data_folder.emplace(data_root, [&data_root] {
+                cyxwiz::servernode::DeleteLeftoversOfJobs(data_root, true);
+                cyxwiz::servernode::core::DeleteLeftContainers(data_root);
+            });
             if (!data_folder->Cleaned()) {
                 spdlog::warn("What earlier jobs left in {} stays for now: another node uses the folder, or it cannot be "
                              "written", cyxwiz::PathText(data_root));
             }
+            try_job_program();
         };
         if (!p2p_service->StartServer(daemon_config.p2p_address, use_data_folder)) {
             spdlog::error("Failed to start the job service on {}; is the port in use (another "
@@ -742,6 +766,10 @@ int main(int argc, char** argv) {
             spdlog::info("  Training jobs:        up to {} at once", cyxwiz::servernode::JobLimits().max_concurrent_jobs.load());
         } else {
             spdlog::info("  Training jobs:        off (training.enabled)");
+        }
+        if (cyxwiz::servernode::JobLimits().jobs_are_open) {
+            spdlog::warn("  Jobs are not closed in (jobs.closed_in): the program that trains them has all of your rights. Set "
+                         "it to true, unless you trust everybody who can reserve this node.");
         }
         const cyxwiz::servernode::core::NodeConfig closed;
         for (const auto& [what, setting, address, closed_address] :
@@ -847,6 +875,7 @@ int main(int argc, char** argv) {
 #endif
             if (tenths % 50 == 0) keep_awake();
             if (tenths % 600 == 0) p2p_service->CleanUp();  // every minute
+            if (tenths % 6000 == 0 && !cyxwiz::servernode::core::JobProgramProblem().why.empty()) try_job_program();
             if (tenths % 36000 == 0) {                      // every hour
                 tenths = 0;
                 cyxwiz::servernode::DeleteLeftoversOfJobs(data_root, false);

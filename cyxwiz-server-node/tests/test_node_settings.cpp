@@ -174,6 +174,20 @@ TEST_CASE("A value that cannot be does not stop the node or a later save", "[set
     CHECK(Logged("training.max_concurrent_jobs: 0 is not 1 or more"));
     CHECK(Logged("logging.level: \"loud\" is not"));
 
+    Write(file, "jobs:\n  memory_mb: 512\n  disk_gb: 0\n");
+    REQUIRE(settings.Load(file));
+    CHECK(settings.GetConfig().jobs_memory_mb == 0);
+    CHECK(settings.GetConfig().jobs_disk_gb == 50);
+    CHECK(Logged("jobs.memory_mb: 512 is not 1024 or more, or 0 for half of this computer's memory"));
+    CHECK(Logged("jobs.disk_gb: 0 is not 1 or more; using 50"));
+    Write(file, "jobs:\n  closed_in: perhaps\n");
+    CHECK_FALSE(settings.Load(file));  // the node does not start: nobody knows what its owner wants
+    Write(file, "jobs:\n  closed_in: false\n  memory_mb: 1024\n  disk_gb: 1\n");
+    REQUIRE(settings.Load(file));
+    CHECK_FALSE(settings.GetConfig().jobs_closed_in);
+    CHECK(settings.GetConfig().jobs_memory_mb == 1024);
+    CHECK(settings.GetConfig().jobs_disk_gb == 1);
+
     CHECK(settings.Update([](NodeConfig& c) { c.node_name = "workshop"; }));
     CHECK(settings.GetConfig().node_name == "workshop");
     CHECK(settings.GetConfig().max_concurrent_jobs == NodeConfig{}.max_concurrent_jobs);

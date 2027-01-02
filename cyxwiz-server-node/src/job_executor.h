@@ -66,8 +66,14 @@ public:
     JobExecutor(const std::string& node_id, std::filesystem::path job_program);
     ~JobExecutor();
 
-    // Execute a job asynchronously
-    bool ExecuteJobAsync(const protocol::JobConfig& job_config);
+    // From now on the program of each job is closed in (core/closed_in.h)
+    void CloseJobsIn(const core::JobBounds& bounds) { closed_in_ = bounds; }
+    // Starts the program as for a job, and waits for its first word, a minute at most. Why it cannot
+    // train here; empty: it can.
+    std::string TryJobProgram(const std::function<bool()>& give_up = {});
+
+    // Execute a job asynchronously; `reservation`: the one it came with, if any
+    bool ExecuteJobAsync(const protocol::JobConfig& job_config, const std::string& reservation = {});
 
     // Cancel a running job
     bool CancelJob(const std::string& job_id, const StopReason& why);
@@ -146,6 +152,7 @@ private:
         std::atomic<bool> is_paused{false};  // Pause flag for P2P control
         StopReason stop_reason;              // the first one; guarded by jobs_mutex_
         protocol::JobConfig config;
+        std::string reservation;
         TrainingMetrics current_metrics;
         std::chrono::steady_clock::time_point start_time;
 
@@ -178,6 +185,8 @@ private:
     // Member variables
     std::string node_id_;
     std::filesystem::path job_program_;
+    std::optional<core::JobBounds> closed_in_;  // set before the first job
+    std::filesystem::path failed_check_log_;
     JobStopLimits stop_limits_;  // guarded by jobs_mutex_
 
     // Job management

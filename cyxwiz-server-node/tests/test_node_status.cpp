@@ -142,9 +142,9 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
     }
     SECTION("the program that trains jobs is gone") {
         facts.program_problem = "the program that trains jobs, cyxwiz-node-job, is missing";
+        facts.program_next_step = step = "Install the node again.";
         title = "Needs attention";
         text = "Nobody can reserve this machine: the program that trains jobs, cyxwiz-node-job, is missing.";
-        step = "Install the node again. If it goes missing once more, a virus scanner may have taken it away.";
         kind = NodeStep::None;
     }
     SECTION("the disk has no room for a job") {
@@ -190,6 +190,17 @@ TEST_CASE("A node without a port for its models works on, and says so", "[node_s
     status = StatusOf(facts, kNow);
     CHECK(status.state == NodeState::Training);
     CHECK(Says(status.text, "It serves no models: "));
+}
+
+TEST_CASE("A node whose jobs are not closed in works on, and says so", "[node_status]") {
+    auto facts = Working();
+    facts.jobs_are_open = true;
+    for (const int jobs : {0, 1}) {
+        facts.jobs = jobs;
+        const auto status = StatusOf(facts, kNow);
+        CHECK(status.state == (jobs ? NodeState::Training : NodeState::Online));
+        CHECK(Says(status.text, " Jobs are not closed in here (jobs.closed_in): the program that trains them has all of your rights."));
+    }
 }
 
 TEST_CASE("Offline by choice is no missing server, and says so while that is away too", "[node_status]") {

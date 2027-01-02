@@ -82,7 +82,9 @@ message SaveModel {
     bytes file = 1;
 }
 
-message Ready {}
+message Ready {
+    string problem = 1;  // why it cannot train here, though it runs
+}
 
 message RouteActive {}
 

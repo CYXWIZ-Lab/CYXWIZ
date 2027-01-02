@@ -47,6 +47,11 @@ struct NodeConfig {
     int max_concurrent_jobs = 2;
     bool offered_while_in_use = false;  // also while the owner's own programs keep the lent card busy
 
+    // What the program of a job may do here, on Windows (core/closed_in.h)
+    bool jobs_closed_in = true;
+    int jobs_memory_mb = 0;  // that it may take; 0: half of this computer's
+    int jobs_disk_gb = 50;   // that it may write
+
     // Models for the owner's own programs: off opens none of the model services
     // (deployment, inference, HTTP API)
     bool deployment_enabled = true;

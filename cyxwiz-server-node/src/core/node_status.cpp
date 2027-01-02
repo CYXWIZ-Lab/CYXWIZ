@@ -221,7 +221,7 @@ static NodeStatus StatusAtTheServer(const NodeFacts& facts, std::int64_t now) {
     }
     if (!facts.program_problem.empty()) {
         status.text = "Nobody can reserve this machine: " + Sentence(facts.program_problem);
-        status.next_step = "Install the node again. If it goes missing once more, a virus scanner may have taken it away.";
+        status.next_step = facts.program_next_step;
         status.since = 0;
         return status;
     }
@@ -302,6 +302,9 @@ static NodeStatus StatusAtTheServer(const NodeFacts& facts, std::int64_t now) {
 
 NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {
     auto status = StatusAtTheServer(facts, now);
+    if (facts.jobs_are_open) {
+        status.text += " Jobs are not closed in here (jobs.closed_in): the program that trains them has all of your rights.";
+    }
     // Its owner's own models: whatever the state is, others can use the machine as before
     if (!facts.models_problem.empty()) status.text += " It serves no models: " + facts.models_problem;
     return status;

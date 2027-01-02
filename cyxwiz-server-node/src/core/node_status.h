@@ -38,6 +38,8 @@ struct NodeFacts {
     std::string devices_problem;  // why what was lent before the start cannot be lent now
     std::string disk_problem;     // why no job's data has room here
     std::string program_problem;  // why no job can be started here
+    std::string program_next_step;  // and what its owner can do
+    bool jobs_are_open = false;     // by its owner's word their program is not closed in
     std::string models_problem;   // why it serves its owner no models, though it should
     int jobs = 0;                 // that wait, load their data or train
     std::int64_t reserved_until = 0;  // 0: nobody has it reserved

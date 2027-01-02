@@ -146,7 +146,8 @@ checkpoints and how the training ended. Each message comes after its length in f
 bytes. The daemon takes at most 64 KB at once from the program, and checks the order of
 the messages, their numbers and the model file before it uses them
 (`JobWords` and `WrongWithModelFile` in `job_program.h`). What makes no sense ends that
-job.
+job. On Windows the program runs in an AppContainer: `core/closed_in.h` opens its folders to it,
+and `ClosedIn` in the Engine's `core/child_process.h` starts it there.
 
 **CyxCloud** (`datastream.proto`, `cyxcloud_data.proto`): list, create,
 verify, share, publish, report and delete datasets, upload files, create and

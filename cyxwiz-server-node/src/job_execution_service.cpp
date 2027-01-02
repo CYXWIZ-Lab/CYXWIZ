@@ -39,6 +39,7 @@ using cyxwiz::servernode::NodeJobCheckpointDir;
 using cyxwiz::servernode::NodeJobDataDir;
 using cyxwiz::servernode::NodeJobModelDir;
 using cyxwiz::servernode::NodeJobPhases;
+using cyxwiz::servernode::DeleteOfJob;
 using cyxwiz::servernode::UseJobCheckpoints;
 
 namespace {
@@ -386,8 +387,7 @@ bool JobExecutionServiceImpl::WaitForEarlierRuns(JobSession& session, const std:
     }
     for (const auto& run : runs) {
         if (!wait_for_run(run)) return false;
-        std::error_code ec;
-        if (run != job_id) std::filesystem::remove_all(NodeJobDataDir(run), ec);
+        if (run != job_id) DeleteOfJob(NodeJobDataDir(run));
     }
     std::lock_guard<std::mutex> lock(jobs_mutex_);
     session.earlier_runs.clear();
@@ -427,7 +427,7 @@ JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwi
         if (const auto problem = cyxwiz::servernode::core::LentProblem(); !problem.empty()) {
             return refuse("This node cannot train now: " + problem);
         }
-        if (const auto problem = cyxwiz::servernode::core::JobProgramProblem(); !problem.empty()) {
+        if (const auto problem = cyxwiz::servernode::core::JobProgramProblem().why; !problem.empty()) {
             return refuse("This node cannot train now: " + problem + ".");
         }
         // What fills the disk can be this reservation's own data, which goes with its earlier job
@@ -1169,8 +1169,11 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
             const auto save_start = std::chrono::steady_clock::now();
             const auto path = SaveModel(current_job_id, problem);
             if (!problem.empty()) {
-                problem = "The training finished, but this node could not save the model: " + problem +
-                          ". It kept the job's checkpoints: sent again, the job goes on from there.";
+                problem = "The training finished, but this node could not save the model: " + problem + ".";
+                std::error_code ec;
+                if (std::filesystem::exists(NodeJobCheckpointDir(current_job_id), ec)) {
+                    problem += " It kept the job's checkpoints: sent again, the job goes on from there.";
+                }
             }
             std::lock_guard<std::mutex> lock(error_mutex);
             saved_weights_path = path;
@@ -1209,7 +1212,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 session->is_running = true;
                 session->waiting_for_new_job = false;
                 callbacks_set = job_executor_->SetJobCallbacks(current_job_id, std::move(job_callbacks));
-                job_runs = job_executor_->ExecuteJobAsync(run_config);
+                job_runs = job_executor_->ExecuteJobAsync(run_config, session->reservation_id);
             }
         }
         if (!job_ready) {
@@ -1427,8 +1430,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         }
         if (training_success && told && !session->replaced) {
             // Nothing left to resume. An Engine that did not hear of its model sends the job again.
-            std::error_code ec;
-            std::filesystem::remove_all(NodeJobCheckpointDir(current_job_id), ec);
+            DeleteOfJob(NodeJobCheckpointDir(current_job_id));
         }
     }
 
@@ -1453,8 +1455,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
 
     if (!job_data_dir.empty()) {
         if (job_executor_) job_executor_->WaitUntilEnded(current_job_id, job_executor_->LongestStop());
-        std::error_code remove_error;
-        std::filesystem::remove_all(job_data_dir, remove_error);
+        DeleteOfJob(job_data_dir);
     }
     if (session->replaced) break;
 
@@ -1613,11 +1614,21 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
     }
     session->is_running = false;
     bool replaced = false;
+    const auto kernels = cyxwiz::servernode::NodeKernelDir(session->reservation_id);
+    const auto old_kernels = std::filesystem::path(kernels) += ".old";
     {
         // From here on nothing takes this session over: its reservation ends with it
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         replaced = session->replaced;
-        if (!replaced) reservations_.erase(session->reservation_id);
+        if (!replaced) {
+            reservations_.erase(session->reservation_id);
+            std::error_code none;
+            std::filesystem::rename(kernels, old_kernels, none);
+        }
+    }
+    if (!replaced) {  // not in there: a job can have left a great many
+        DeleteOfJob(old_kernels);
+        DeleteOfJob(kernels);  // when one of them was still open
     }
     if (replaced) {
         spdlog::info("Job {} was sent again; its earlier stream has ended", job_id);
@@ -1865,9 +1876,8 @@ void JobExecutionServiceImpl::CleanupJob(const std::string& job_id, const JobSes
     if (session && !session->stream_started) {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         for (const auto& run : session->earlier_runs) {
-            std::error_code ec;
             if (!job_executor_ || job_executor_->WaitUntilEnded(run, std::chrono::milliseconds(0))) {
-                std::filesystem::remove_all(NodeJobDataDir(run), ec);
+                DeleteOfJob(NodeJobDataDir(run));
             }
         }
     }

@@ -635,9 +635,17 @@ TEST_CASE("A node without the program that trains jobs is offered to nobody", "[
     const auto status = daemon.Status().node();
     CHECK(status.state() == wire::NODE_STATE_NEEDS_ATTENTION);
     CHECK(status.text().find("cyxwiz-node-job, is missing") != std::string::npos);
+    CHECK(status.next_step().find("Install the node again.") == 0);
 
     std::ofstream(program) << "it is back";
     CHECK(Within(std::chrono::seconds(60), [&] { return central.offered.load(); }));
+
+    core::SetJobProgram(program, "there is no desktop");  // as the node found at its start
+    CHECK(Within(std::chrono::seconds(60), [&] { return !central.offered; }));
+    const auto closed_in = daemon.Status().node();
+    CHECK(closed_in.state() == wire::NODE_STATE_NEEDS_ATTENTION);
+    CHECK(closed_in.text().find("jobs cannot be closed in on this computer: there is no desktop") != std::string::npos);
+    CHECK(closed_in.next_step().find("jobs.closed_in: false") != std::string::npos);
     core::SetJobProgram({});
 }
 

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "core/child_process.h"
+#include "core/closed_in.h"
 #include "core/job_admission.h"
 #include "core/own_programs.h"
 #include "core/training_failure.h"
@@ -19,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace cyxwiz::servernode {
 
@@ -41,6 +43,16 @@ struct JobOrders {
 struct JobStopLimits {
     std::chrono::milliseconds stop = std::chrono::minutes(1);
     std::chrono::milliseconds save = std::chrono::minutes(10);
+};
+
+// One run of a job's program
+struct JobProgramStart {
+    std::filesystem::path program;
+    std::string job_id;
+    std::string reservation;   // its jobs go on with the kernels that earlier ones compiled; empty: none
+    bool hides_cuda = false;   // its libraries open no card of NVIDIA
+    std::optional<core::JobBounds> closed_in;  // empty: it has all rights of the node
+    JobStopLimits limits;
 };
 
 // Whether what the program says can be true, by what it said before. One for each run.
@@ -69,8 +81,7 @@ private:
 class JobProgram {
 public:
     // Throws JobProgramError when it does not start.
-    JobProgram(const std::filesystem::path& program, const std::string& job_id, std::function<JobOrders()> wanted,
-               const JobStopLimits& limits);
+    JobProgram(const JobProgramStart& how, std::function<JobOrders()> wanted);
     ~JobProgram();  // ends it
     JobProgram(const JobProgram&) = delete;
     JobProgram& operator=(const JobProgram&) = delete;
@@ -90,6 +101,11 @@ public:
     bool SaveModel(const std::filesystem::path& file, std::string& problem);
 
 private:
+    void CloseIn(cyxwiz::core::ChildProgramStart& start, const JobProgramStart& how);
+    void Open(const std::filesystem::path& folder);
+    void DeleteRecords();
+    void LookAtItsDisk();
+    std::uint64_t ItsFiles();
     void Tell(const nodejob::ToJob& message);
     void PassOnOrders();
     void TellOrders();
@@ -101,6 +117,14 @@ private:
 
     std::filesystem::path log_;
     std::filesystem::path records_;  // of its run
+    std::filesystem::path checkpoints_;
+    std::optional<core::JobContainer> container_;  // when it is closed in, until its program has ended
+    core::JobBounds bounds_;                       // and then only
+    std::vector<std::filesystem::path> writes_in_;
+    std::uint64_t data_ = 0;                            // the bytes that were sent for the job
+    std::chrono::steady_clock::time_point next_look_;   // at the disk
+    std::chrono::steady_clock::time_point next_count_;  // of its files, which takes longer
+    int kept_out_ = 0;                                  // so often a folder of it did not let the node in
     std::unique_ptr<cyxwiz::core::ChildProgram> program_;
     std::optional<core::OwnProgram> counts_as_ours_;
     std::function<JobOrders()> wanted_;

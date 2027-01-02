@@ -86,8 +86,13 @@ std::string LentProblem();
 
 // The program that trains jobs, by its full path. Without it (a virus scanner can take it
 // away at any time) every job would fail, so no job gets in and nobody is offered this node.
-void SetJobProgram(std::filesystem::path program);
-std::string JobProgramProblem();  // empty: it is there
+// `not_closed_in`: why it does not start closed in here, which is as bad.
+void SetJobProgram(std::filesystem::path program, std::string not_closed_in = {});
+struct JobProgramTrouble {
+    std::string why;        // empty: there is none
+    std::string next_step;  // what its owner can do
+};
+JobProgramTrouble JobProgramProblem();
 
 // The memory of this machine's devices, read once at start: reading it again
 // could switch the backend under a running job.

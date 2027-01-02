@@ -5,6 +5,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <sddl.h>
+#pragma comment(lib, "advapi32.lib")
 #else
 #include <cerrno>
 #include <csignal>
@@ -251,6 +253,44 @@ bool Finish(HANDLE pipe, OVERLAPPED& operation, BOOL done, int limit, DWORD& mov
     return GetOverlappedResult(pipe, &operation, &moved, TRUE) || GetLastError() == ERROR_OPERATION_ABORTED;
 }
 
+// The container of a program as CreateProcessW takes it
+struct Container {
+    explicit Container(const ClosedIn& closed_in) {
+        known = ConvertStringSidToSidW(Widen(closed_in.container).c_str(), &capabilities.AppContainerSid) &&
+                ConvertStringSidToSidW(Widen(closed_in.capability).c_str(), &capability.Sid);
+        capability.Attributes = SE_GROUP_ENABLED;
+        capabilities.Capabilities = &capability;
+        capabilities.CapabilityCount = 1;
+    }
+    Container(const Container&) = delete;
+    Container& operator=(const Container&) = delete;
+    ~Container() {
+        LocalFree(capabilities.AppContainerSid);
+        LocalFree(capability.Sid);
+    }
+    bool known = false;
+    SID_AND_ATTRIBUTES capability{};
+    SECURITY_CAPABILITIES capabilities{};
+};
+
+// What the job of a program allows it. False: see GetLastError.
+bool LimitJob(HANDLE job, const std::optional<ClosedIn>& closed_in) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (closed_in) {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_JOB_MEMORY;
+        limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        limits.JobMemoryLimit = static_cast<SIZE_T>(closed_in->memory);
+        // A container alone still reads the clipboard, and the titles of all windows
+        JOBOBJECT_BASIC_UI_RESTRICTIONS windows{
+            JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_READCLIPBOARD |
+            JOB_OBJECT_UILIMIT_WRITECLIPBOARD | JOB_OBJECT_UILIMIT_GLOBALATOMS | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS |
+            JOB_OBJECT_UILIMIT_DISPLAYSETTINGS | JOB_OBJECT_UILIMIT_EXITWINDOWS};
+        if (!SetInformationJobObject(job, JobObjectBasicUIRestrictions, &windows, sizeof(windows))) return false;
+    }
+    return SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) != FALSE;
+}
+
 }  // namespace
 
 struct ChildProgram::State {
@@ -263,6 +303,10 @@ struct ChildProgram::State {
 std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start, std::string& error) {
     if (!start.program.is_absolute()) {
         error = "the program's path is not a full path";
+        return nullptr;
+    }
+    if (start.closed_in && !start.ends_with_parent) {
+        error = "a program that is closed in ends with its parent";
         return nullptr;
     }
     std::vector<std::wstring> wide{start.program.wstring()};
@@ -300,11 +344,12 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
     // Only these handles are inherited, whatever else this process holds.
     HANDLE inherited[] = {input.value, output.value, answers.value};
     const SIZE_T inherited_size = sizeof(HANDLE) * (start.pipes ? 3 : 2);
+    const DWORD attributes = start.closed_in ? 3 : 1;
     SIZE_T list_size = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &list_size);
+    InitializeProcThreadAttributeList(nullptr, attributes, 0, &list_size);
     std::vector<unsigned char> list_memory(list_size);
     auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(list_memory.data());
-    if (!InitializeProcThreadAttributeList(list, 1, 0, &list_size)) {
+    if (!InitializeProcThreadAttributeList(list, attributes, 0, &list_size)) {
         error = WindowsError(GetLastError());
         return nullptr;
     }
@@ -317,13 +362,23 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
         error = WindowsError(GetLastError());
         return nullptr;
     }
+    std::optional<Container> container;
+    DWORD starts_programs = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
+    if (start.closed_in) {
+        container.emplace(*start.closed_in);
+        if (!container->known ||
+            !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &container->capabilities,
+                                       sizeof(container->capabilities), nullptr, nullptr) ||
+            !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &starts_programs,
+                                       sizeof(starts_programs), nullptr, nullptr)) {
+            error = WindowsError(GetLastError());
+            return nullptr;
+        }
+    }
 
     if (start.ends_with_parent) {
         state->job.value = CreateJobObjectW(nullptr, nullptr);
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (!state->job.value || !SetInformationJobObject(state->job.value, JobObjectExtendedLimitInformation, &limits,
-                                                          sizeof(limits))) {
+        if (!state->job.value || !LimitJob(state->job.value, start.closed_in)) {
             error = WindowsError(GetLastError());
             return nullptr;
         }
@@ -338,11 +393,13 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
     startup.lpAttributeList = list;
     const std::wstring folder = start.working_directory.wstring();
     PROCESS_INFORMATION process{};
+    // A program in a container gets no console of its own, not even one without a window
+    const DWORD console = start.closed_in ? DETACHED_PROCESS : CREATE_NO_WINDOW;
     // Suspended until it is in its job: nothing it starts escapes.
     const auto create = [&](DWORD flags) {
         return CreateProcessW(
             wide.front().c_str(), command.data(), nullptr, nullptr, TRUE,
-            flags | CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+            flags | console | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
             environment.data(), folder.empty() ? nullptr : folder.c_str(), &startup.StartupInfo, &process);
     };
     // One that stays open leaves the job this process may be in, where that is
@@ -503,6 +560,10 @@ struct ChildProgram::State {
 std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start, std::string& error) {
     if (!start.program.is_absolute()) {
         error = "the program's path is not a full path";
+        return nullptr;
+    }
+    if (start.closed_in) {
+        error = "a program can be closed in on Windows only";
         return nullptr;
     }
     std::map<std::string, std::string> values;

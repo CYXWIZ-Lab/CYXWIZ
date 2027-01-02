@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -24,6 +25,15 @@ namespace cyxwiz::core {
 // stderr is always discarded (a warning there would spoil parsed output).
 // Returns the program's exit code, or -1 when it could not start.
 int RunHidden(const std::vector<std::string>& args, std::string* output = nullptr);
+
+// What closes a program in, on Windows: an AppContainer. It gets to the files and folders that were
+// opened to the container or to the capability, and to those that Windows opens to every container.
+// It starts no program, and gets to no network, no clipboard and no window of others.
+struct ClosedIn {
+    std::string container;     // the SID of a container that is registered, as text
+    std::string capability;    // the SID of a capability that the program has, as text
+    std::uint64_t memory = 0;  // the bytes that it may take
+};
 
 struct ChildProgramStart {
     std::filesystem::path program;           // a full path: PATH is not searched
@@ -41,6 +51,8 @@ struct ChildProgramStart {
     // True: a helper that ends with this process (on Windows also when it
     // crashes). False: an application of its own that stays open.
     bool ends_with_parent = true;
+    // Only for one that ends with its parent. Where it cannot be closed in it does not start.
+    std::optional<ClosedIn> closed_in;
 };
 
 // A program started without waiting for it. It inherits its output file and

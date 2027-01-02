@@ -129,6 +129,8 @@ set(DAEMON_SOURCES
     ${SERVING_SOURCES}
     ${MODEL_SERVICE_SOURCES}
     src/daemon_main.cpp
+    src/node_data_dir.cpp
+    src/core/closed_in.cpp
     src/core/end_requests.cpp
     src/core/folder_use.cpp
     src/core/node_log.cpp
@@ -521,6 +523,7 @@ if(CYXWIZ_BUILD_TESTS)
     add_executable(test_job_execution_service
         tests/test_job_execution_service.cpp
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/network/dataset_file_server.cpp
+        src/core/closed_in.cpp
         src/core/folder_use.cpp
         src/core/lent_devices.cpp
         src/core/lent_memory.cpp
@@ -529,6 +532,7 @@ if(CYXWIZ_BUILD_TESTS)
         src/job_execution_service.cpp
         src/job_executor.cpp
         src/job_program.cpp
+        src/node_data_dir.cpp
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp
         src/remote_dataset_fetcher.cpp
     src/cloud_dataset_fetcher.cpp
