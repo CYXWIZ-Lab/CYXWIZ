@@ -759,7 +759,12 @@ int main() {
         input.parameters["file_category"] = "tabular";
         input.parameters[cyxwiz::kColumnTypesParameter] = "{\"durations\":\"number_list\"}";
         input.parameters[cyxwiz::kColumnReadingParameter] = "{\"durations\":{\"counted_in\":\"seconds\"}}";
-        const auto table = gui::properties_truth::ResolveNodeTruth(input, gui::properties_truth::NodeTruthContext{});
+        // Its declared settings, as Properties gives them.
+        std::set<std::string> declared;
+        for (const auto& param : cyxwiz::NodeMetadataRegistry::Instance().GetMetadata(gui::NodeType::DataInput)->parameters) declared.insert(param.name);
+        gui::properties_truth::NodeTruthContext context;
+        context.declared_parameters = &declared;
+        const auto table = gui::properties_truth::ResolveNodeTruth(input, context);
         Check(FindProperty(table, "label_column") && !FindProperty(table, "file_category"), "a table of recordings has the rows of any table");
         for (const char* key : {cyxwiz::kColumnTypesParameter, cyxwiz::kColumnReadingParameter}) {
             const auto raw = std::find_if(table.raw_parameters.begin(), table.raw_parameters.end(), [&](const auto& r) { return r.key == key; });
