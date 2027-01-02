@@ -1,7 +1,5 @@
 #include "paired_speech_text.h"
 
-#include "audio_manifest.h"
-
 #include <cyxwiz/audio_dsp.h>
 #include <cyxwiz/text_processing.h>
 #include <cyxwiz/tokenizer.h>
@@ -130,13 +128,6 @@ Tokenizer CharacterTokenizer(const CharacterVocabulary& vocabulary) {
 }
 
 }  // namespace
-
-FittedStep FitCharacterVocabulary(const AudioManifest& manifest, const std::vector<size_t>& train_rows, bool lowercase,
-                                  const std::string& node) {
-    CharacterCounts characters;
-    for (const size_t row : train_rows) characters.Add(manifest.rows.at(row).text);
-    return characters.Fit(lowercase, node);
-}
 
 void CharacterCounts::Add(std::string_view text) {
     ++texts_;
@@ -319,24 +310,6 @@ std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> dura
     return durations;  // excess is 0: the sum was larger than frames
 }
 
-namespace {
-
-CountedLists ListsOf(const AudioManifest& manifest, const std::vector<size_t>& rows, const std::vector<int64_t>& frames) {
-    if (frames.size() != rows.size())
-        throw std::invalid_argument(std::to_string(frames.size()) + " frame counts for the durations of " + std::to_string(rows.size()) + " rows");
-    CountedLists lists;
-    for (size_t i = 0; i < rows.size(); ++i) lists.Add(rows[i], manifest.rows.at(rows[i]).durations, frames[i]);
-    return lists;
-}
-
-}  // namespace
-
-SpeechDurationsCheck CheckSpeechDurations(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                                          const std::vector<int64_t>& frames, const AudioDurationsCount& count,
-                                          int hop, int rate) {
-    return CheckSpeechDurations(ListsOf(manifest, rows, frames), count, hop, rate);
-}
-
 SpeechDurationsCheck CheckSpeechDurations(const CountedLists& lists, const AudioDurationsCount& count, int hop, int rate) {
     SpeechDurationsCheck check;
     for (size_t i = 0; i < lists.rows.size(); ++i) {
@@ -378,13 +351,6 @@ std::string SpeechDurationsRefusal(const CountedLists& lists, const AudioDuratio
                   "they are counted in, or turn their column off and let a Monotonic Alignment node find them"
                 : ". They are counted in something else, or were made from other recordings: on the Data Input, "
                   "change what they are counted in, or turn their column off and let a Monotonic Alignment node find them");
-}
-
-std::optional<AudioDurationsCount> SuggestSpeechDurationsCount(const AudioManifest& manifest,
-                                                               const std::vector<size_t>& rows,
-                                                               const std::vector<int64_t>& frames,
-                                                               int hop, int rate) {
-    return SuggestSpeechDurationsCount(ListsOf(manifest, rows, frames), hop, rate);
 }
 
 std::optional<AudioDurationsCount> SuggestSpeechDurationsCount(const CountedLists& lists, int hop, int rate) {

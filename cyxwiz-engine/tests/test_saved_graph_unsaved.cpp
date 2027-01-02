@@ -666,7 +666,6 @@ void CheckLoadLines() {
                           Case{3, 120, 0, 3, "120 images, 3 classes"},
                           Case{4, 80, 0, 4, "80 audio files, 4 classes"},
                           Case{4, 7, 0, 1, "7 audio files, no labels", true},
-                          Case{4, 80, 0, 0, "80 recordings with text"},
                           Case{5, 500, 0, 2, "500 samples, 2 classes"}}) {
         cyxwiz::loaders::AsyncLoadState state;
         state.backend = c.backend;

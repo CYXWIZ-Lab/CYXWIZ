@@ -360,10 +360,6 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
         }
         if (sounds) {
             const DataRegistry::AudioDatasetEntry entry = WithoutExcludedFiles(std::move(*sounds), config.dataset_name, config);
-            if (std::string refusal = AudioPairedSpeechRefusal(config.dataset_name, entry); !refusal.empty()) {
-                sample.unavailable = std::move(refusal);
-                return sample;
-            }
             // The batcher training makes, one clip per batch; the model's
             // input follows its features (or the raw waveform), as it does for Train.
             std::shared_ptr<const LabelPolicy> labels;

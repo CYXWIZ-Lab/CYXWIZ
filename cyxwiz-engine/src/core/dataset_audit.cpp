@@ -526,7 +526,7 @@ void AuditAudioManifest(DatasetAuditResult& result, const AudioManifest& manifes
         if (row.label >= 0) ++listed[static_cast<size_t>(row.label)];
         if (!row.Usable()) {
             ++unusable;
-            if (unusable_examples.size() < kMaxIssueExamples) unusable_examples.push_back(row.path + " (" + row.WhyLeftOut() + ")");
+            if (unusable_examples.size() < kMaxIssueExamples) unusable_examples.push_back(row.path + " (" + row.unusable + ")");
             continue;
         }
         if (row.label >= 0) ++usable[static_cast<size_t>(row.label)];

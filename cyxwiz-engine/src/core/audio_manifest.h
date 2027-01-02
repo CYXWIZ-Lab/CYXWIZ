@@ -6,7 +6,6 @@
 // result. Kept in the project's cache/audio, so applying the same files again
 // decodes none of them.
 
-#include "data_parts.h"
 #include "data_registry.h"
 
 #include <cstddef>
@@ -33,20 +32,9 @@ struct AudioManifestRow {
     double rms = 0.0;       // of the channels' average; 0: only silence
     std::string unusable;   // why training cannot use the row; empty: it can
     int group = -1;         // index in group_names; -1: none (no group column, or a row listed without one)
-    // Paired speech (TOFIX251 251.11): the transcript as the file has it
-    // (trimmed; the case is lowered at the fit), the speaker, the durations.
-    std::string text;
-    std::string speaker;
-    std::vector<double> durations;  // the file's numbers; the Data Input says what they count
-    size_t line = 0;  // paired speech: its line in the file (messages; not in the fingerprint)
 
     bool Usable() const { return unusable.empty(); }
     double Seconds() const { return sample_rate > 0 ? static_cast<double>(frames) / sample_rate : 0.0; }
-    // `unusable` for a message: what decoding found names the file, so a
-    // paired row's line goes before it (the listing's reasons have theirs).
-    std::string WhyLeftOut() const {
-        return line > 0 && !unusable.empty() ? "line " + std::to_string(line) + ": " + unusable : unusable;
-    }
 };
 
 struct AudioManifest {
@@ -56,11 +44,8 @@ struct AudioManifest {
     // SortClassNames order: the rows of a value stay in one part of the split.
     std::string group_column;  // empty: none
     std::vector<std::string> group_names;
-    bool paired = false;       // a paired speech file: rows have text, no classes
-    RecordingColumns columns;  // paired: the file's columns that were read, by what they hold
     // SHA-256 over the classes and every row's path, label, size and write
-    // time; with a group column, also its name and every row's group; paired,
-    // every row's text, speaker and durations.
+    // time; with a group column, also its name and every row's group.
     std::string fingerprint;
     // Of a manifest with rows a graph leaves out (media_row_filter.h): the
     // recordings as they were loaded. The prepared set holds those, so what a

@@ -70,8 +70,8 @@ struct Dataset {
     size_t rows = 0, columns = 0;
     bool tabular = true;
     bool images = false;       // an image dataset: rows are images
-    // What a row is in a set that is not a table: "clips" (an audio folder),
-    // "recordings with text" (paired speech); empty: a table or images.
+    // What a row is in a set that is not a table: "clips" (an audio folder);
+    // empty: a table or images.
     std::string unit{};
 };
 

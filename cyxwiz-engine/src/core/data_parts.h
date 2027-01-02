@@ -206,11 +206,6 @@ std::vector<std::string> WiredPinProblems(const std::vector<DataPin>& pins, cons
 
 // --- Recordings with their texts -------------------------------------------
 
-// The columns of such a table; empty: it has none.
-struct RecordingColumns {
-    std::string audio, text, speaker, durations;
-    bool operator==(const RecordingColumns&) const = default;
-};
 // The names of its parts.
 inline constexpr const char* kSpeechTextField = "text";
 inline constexpr const char* kSpeechSpeakerField = "speaker";

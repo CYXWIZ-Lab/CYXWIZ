@@ -387,7 +387,7 @@ std::vector<MissingValuesBlock> FindMissingTrainingValues(cyxwiz::DataRegistry& 
         std::vector<std::string> excluded = config.excluded_feature_columns;
         if (targets.empty() && !label.empty()) cyxwiz::KeepOutColumn(label, excluded);
         // Pins with names: only what the wired ones read.
-        const auto schema = config.loader_pins.OfTable() ? cyxwiz::TabularDatasetSchema(train_table) : nullptr;
+        const auto schema = !config.loader_pins.Empty() ? cyxwiz::TabularDatasetSchema(train_table) : nullptr;
         if (schema) {
             excluded = cyxwiz::ColumnsNoPinReads(config, *schema, label);
             std::erase_if(targets, [&excluded](const std::string& name) {

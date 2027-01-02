@@ -258,20 +258,10 @@ std::string AudioGroupColumn(const DataRegistry::AudioDatasetEntry& entry) {
     return entry.manifest ? entry.manifest->group_column : std::string();
 }
 
-std::string AudioPairedSpeechRefusal(const std::string& dataset_name, const DataRegistry::AudioDatasetEntry& entry) {
-    if (!entry.paired) return {};
-    return "'" + dataset_name +
-           "' is paired speech (recordings with their text): it is read through its Data Loader's named pins, not as "
-           "labelled clips";
-}
-
 std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(const DataRegistry::AudioDatasetEntry& entry,
                                                               const TrainingConfiguration& config, int batch_size,
                                                               const SampleSplitSettings& split,
                                                               std::shared_ptr<const LabelPolicy>* run_labels) {
-    // Its rows have no labels: read as clips they would train as one class.
-    if (const std::string refusal = AudioPairedSpeechRefusal(PathText(entry.csv_path.filename()), entry); !refusal.empty())
-        throw std::runtime_error(refusal);
     auto batcher = std::make_shared<AudioDatasetBatcher>(entry, config.audio_preprocessing, batch_size, split,
                                                          config.shuffle, static_cast<uint32_t>(config.dataloader_seed));
     batcher->SetLoader(LoaderRowOrder(config, batch_size));
@@ -300,8 +290,6 @@ std::map<std::string, std::string> ReadAugmentationRecordings(AudioDatasetBatche
         const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(dataset);
         if (!entry || !entry->manifest)
             throw std::runtime_error(named + "is not a loaded audio dataset: open its Data Input and select Apply");
-        if (const std::string refusal = AudioPairedSpeechRefusal(dataset, *entry); !refusal.empty())
-            throw std::runtime_error(refusal + " (wired to the Audio Augmentation's " + pin + " pin)");
         try {
             auto recordings = std::make_shared<AugmentationRecordings>(*entry, batcher.SampleRate(), what, kUploader);
             files[dataset] = entry->manifest->fingerprint;

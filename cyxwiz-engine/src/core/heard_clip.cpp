@@ -55,7 +55,7 @@ HeardClip HearClip(const DataRegistry::AudioDatasetEntry& entry, const AudioPrep
     const bool steps = HasRecordingSteps(config);
     try {
         const AudioManifestRow& recording = entry.manifest->rows.at(row);
-        if (const std::string why = recording.WhyLeftOut(); !why.empty()) throw std::runtime_error("training leaves it out: " + why);
+        if (const std::string why = recording.unusable; !why.empty()) throw std::runtime_error("training leaves it out: " + why);
         const int rate = entry.target_sr;
         const int64_t cap = AudioSetClipSamples(entry), shown = static_cast<int64_t>(rate) * clip::kShownSeconds;
         const bool whole = entry.clip_mode == AudioClipMode::Whole;

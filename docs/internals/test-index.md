@@ -726,7 +726,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_noise_removal_example` | The noise removal example does what its README says. | yes |
 | `test_numeric_inference_input` | Checks `inference/numeric_inference_input.h` *(no description in the source yet)* | yes |
 | `test_odd_readings_example` | The example of odd readings does what its README says. | yes |
-| `test_paired_speech_source` | Recordings with their transcripts, one row of a CSV / TSV / pipe file each, read into the audio manifest (ListAudioClips, LoadAudioManifest). | yes |
+| `test_paired_speech_source` | Recordings with their texts. | yes |
 | `test_part_reader` | The rows of a batch for one pin (core/part_reader.h). | yes |
 | `test_picture_pins` | Pictures a table names, in a graph (core/pins_compile.h, run_pins.h, training_recipe.h). | yes |
 | `test_picture_reader` | A column whose cells name picture files, read by a Picture pin (core/picture_reader.h). | yes |

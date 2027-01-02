@@ -343,25 +343,23 @@ int main() {
         images.nodes[0].labels_csv.clear();
         Check(Build(images).sources[0].source_note == "image folder, class folders", "Bring in: class folders");
 
-        // Audio is never shown as a table: a folder of clips, a paired speech file.
+        // Audio is never shown as a table: a folder of clips.
         Input audio;
         GraphNode digits = Node(2, NodeType::DataInput, "Spoken digits");
         digits.folder_path = "D:/data/spoken_digits";
         digits.dataset_name = "digits";
         GraphNode speech = Node(3, NodeType::DataInput, "Speech");
-        speech.file_path = "D:/data/speech/metadata.csv";
+        speech.folder_path = "D:/data/speech";
         speech.dataset_name = "speech";
         audio.nodes = {digits, speech};
         Dataset clips{"digits", "", 400, 1, false};
         clips.unit = "clips";
-        Dataset recordings{"speech", "", 398, 1, false};
-        recordings.unit = "recordings with text";
-        audio.datasets = {clips, recordings};
+        Dataset spoken{"speech", "", 398, 1, false};
+        spoken.unit = "clips";
+        audio.datasets = {clips, spoken};
         const View heard = Build(audio);
-        Check(heard.sources.size() == 2 && heard.sources[0].size == "400 clips" &&
-                  heard.sources[0].source_note == "audio folder" && heard.sources[1].size == "398 recordings with text" &&
-                  heard.sources[1].source_note == "paired speech file" && heard.sources[1].file == speech.file_path,
-              "Bring in: an audio folder and a paired speech file, by what their rows are: " + heard.sources[1].size);
+        Check(heard.sources.size() == 2 && heard.sources[0].size == "400 clips" && heard.sources[0].source_note == "audio folder",
+              "Bring in: an audio folder, by what its rows are: " + heard.sources[0].size);
 
         // Recordings have an index table too.
         audio.image_index_progress["digits"] = "120 of 400";

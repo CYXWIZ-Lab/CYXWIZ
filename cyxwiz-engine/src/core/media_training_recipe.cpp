@@ -129,10 +129,6 @@ std::optional<DataRegistry::AudioDatasetEntry> WiredAudioEntry(const DatasetSour
         error = "'" + role.dataset_name + "' is wired as " + part + " but is not a loaded audio dataset";
         return std::nullopt;
     }
-    if (const std::string refusal = AudioPairedSpeechRefusal(role.dataset_name, *entry); !refusal.empty()) {
-        error = refusal + " (wired as " + part + ")";
-        return std::nullopt;
-    }
     if (!entry->class_names.empty() && !training.class_names.empty() && entry->class_names != training.class_names) {
         error = "'" + role.dataset_name + "' (wired as " + part +
                 ") has other classes than the training dataset; they must be the same, in the same order";

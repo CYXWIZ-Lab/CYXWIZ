@@ -152,7 +152,7 @@ std::string Differences(const TrainingConfiguration& config, BuiltExecutableMode
 
     uint64_t outputs = config.input_shape.empty() ? config.input_size : Count(config.input_shape);
     uint64_t parts = 0, caches = 0, working = 0, largest = 0;
-    if (config.loader_pins.OfTable())  // the batch's columns, beside an input that is none
+    if (!config.loader_pins.Empty())  // the batch's columns, beside an input that is none
         for (const CompiledFieldPin& field : config.fields)
             if (field.role != FieldRole::Unwired) parts += (std::max<uint64_t>)(1, Count(field.sample_shape));
     std::map<size_t, uint64_t> backward, layer_working;  // each layer's two gradients, its modules' own values

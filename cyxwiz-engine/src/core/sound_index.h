@@ -86,13 +86,13 @@ enum SoundCheck : uint32_t {
 
 struct SoundIndex {
     std::filesystem::path folder;
-    std::shared_ptr<const AudioManifest> manifest;  // a row's file, label and text
+    std::shared_ptr<const AudioManifest> manifest;  // a row's file and label
     // One per manifest row.
     std::vector<SoundFacts> facts;
     std::vector<uint32_t> checks;
     std::vector<int32_t> copy_of;  // the earlier row with the same sound; -1: none
     std::vector<samples::Category> categories;
-    std::vector<std::string> texts;  // a labels file's text column; empty: none, or in the manifest (paired)
+    std::vector<std::string> texts;  // the text column beside the recordings; empty: none
     std::vector<uint64_t> bytes;     // of each row's file
     // The middle level of the recordings that are not quiet, dB; NaN: none.
     double usual_level_db = std::numeric_limits<double>::quiet_NaN();

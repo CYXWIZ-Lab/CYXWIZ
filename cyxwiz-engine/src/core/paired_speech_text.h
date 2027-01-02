@@ -28,8 +28,6 @@
 
 namespace cyxwiz {
 
-struct AudioManifest;
-
 // The recording's pitch on the audio's frames, for a graph with a Pitch node.
 inline constexpr const char* kSpeechPitchField = "pitch";
 inline constexpr const char* kSpeechVoicedField = "voiced";
@@ -85,13 +83,10 @@ struct CharacterVocabulary {
     bool lowercase = true;            // the texts' case was lowered before the fit
 };
 
-// The characters of the Train rows' texts (normalised with `lowercase`): the
+// The characters of the Train rows' texts, given one after another: the
 // backend's Character tokenizer, every character kept, by count (most first),
-// then by the character's bytes; the four special tokens first. `node` names
-// the step in messages.
-FittedStep FitCharacterVocabulary(const AudioManifest& manifest, const std::vector<size_t>& train_rows, bool lowercase,
-                                  const std::string& node);
-// The same of the Train rows' cells themselves, given one after another.
+// then by the character's bytes; the four special tokens first. `lowercase`
+// lowers them for the count; `node` names the step in messages.
 class CharacterCounts {
 public:
     void Add(std::string_view text);
@@ -193,9 +188,6 @@ struct SpeechDurationsCheck {
     std::vector<Off> off;   // further off than kSpeechDurationsTolerance, in the lists' order
 };
 SpeechDurationsCheck CheckSpeechDurations(const CountedLists& lists, const AudioDurationsCount& count, int hop, int rate);
-SpeechDurationsCheck CheckSpeechDurations(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                                          const std::vector<int64_t>& frames, const AudioDurationsCount& count,
-                                          int hop, int rate);
 // Why they cannot be read: how many rows are further off, the first three by
 // name with both numbers, `hop` and `rate`; empty when they can.
 std::string SpeechDurationsRefusal(const CountedLists& lists, const AudioDurationsCount& count, int hop, int rate,
@@ -204,9 +196,5 @@ std::string SpeechDurationsRefusal(const CountedLists& lists, const AudioDuratio
 // to its Mel frames, the closest one in all; nullopt when there is none, or a
 // number is not whole. A guess to offer, never to use unasked.
 std::optional<AudioDurationsCount> SuggestSpeechDurationsCount(const CountedLists& lists, int hop, int rate);
-std::optional<AudioDurationsCount> SuggestSpeechDurationsCount(const AudioManifest& manifest,
-                                                               const std::vector<size_t>& rows,
-                                                               const std::vector<int64_t>& frames,
-                                                               int hop, int rate);
 
 }  // namespace cyxwiz

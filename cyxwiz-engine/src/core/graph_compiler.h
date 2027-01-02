@@ -720,7 +720,6 @@ struct LoaderPins {
     std::string set_name;  // the Data Input's data set, whatever the steps before the Data Split make of it
 
     bool Empty() const { return pins.empty(); }
-    bool OfTable() const { return !Empty(); }
     const PictureSteps* PicturesOf(const std::string& pin) const {
         const auto found = pictures.find(pin);
         return found == pictures.end() ? nullptr : &found->second;

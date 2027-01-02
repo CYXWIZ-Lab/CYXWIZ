@@ -399,7 +399,7 @@ void ReadCategories(const DataRegistry::AudioDatasetEntry& entry, SoundIndex& in
     const AudioManifest& manifest = *index.manifest;
     const size_t count = manifest.rows.size();
     auto& out = index.categories;
-    if (!manifest.paired && !entry.Unlabeled() && !manifest.class_names.empty()) {
+    if (!entry.Unlabeled() && !manifest.class_names.empty()) {
         samples::Category& classes = out.emplace_back();
         classes.name = "class";
         for (const std::string& name : manifest.class_names) classes.values.push_back(Utf8(name));
@@ -415,33 +415,29 @@ void ReadCategories(const DataRegistry::AudioDatasetEntry& entry, SoundIndex& in
 
     // The file as the listing read it: one row of cells per manifest row. One
     // that was changed since says it of other recordings.
-    const PairedSpeechHead table =
-        ReadPairedSpeechHead(entry.csv_path, entry.delimiter, entry.has_header, entry.quote, count + 1);
+    const PairedSpeechHead table = ReadPairedSpeechHead(entry.csv_path, '\0', true, '"', count + 1);
     if (!table.error.empty() || table.rows.size() != count) {
         if (!table.error.empty()) spdlog::debug("Sound index: the labels file's columns are not read: {}", table.error);
         return;
     }
-    const auto known = [&](PairedSpeechRole role, const std::string& picked) {
-        return FindPairedSpeechColumn(table.columns, role, picked);
-    };
-    const int files = known(PairedSpeechRole::Audio, entry.filename_col);
+    const auto known = [&](PairedSpeechRole role) { return FindPairedSpeechColumn(table.columns, role, {}); };
+    const int files = FindPairedSpeechColumn(table.columns, PairedSpeechRole::Audio, entry.filename_col);
     for (size_t r = 0; r < count && files >= 0; ++r) {
         if (static_cast<size_t>(files) >= table.rows[r].size() || manifest.rows[r].modified == 0) continue;
         const std::string &cell = table.rows[r][static_cast<size_t>(files)], &path = manifest.rows[r].path;
         if (!Names(cell, path) && !Names(GenericPathText(PathFromText(cell).lexically_normal()), path)) return;
     }
-    const int text = known(PairedSpeechRole::Text, entry.text_col);
-    const int durations = known(PairedSpeechRole::Durations, entry.durations_col);
+    const int text = known(PairedSpeechRole::Text), durations = known(PairedSpeechRole::Durations);
+    const int speaker = known(PairedSpeechRole::Speaker);
     // The label column is the one whose cells are the classes: named, or
     // found by the listing.
     const auto is_label = [&](const std::vector<std::string_view>& cells) {
-        if (manifest.paired) return false;
         for (size_t r = 0; r < count; ++r)
             if (const int label = manifest.rows[r].label; label >= 0 && cells[r] != manifest.class_names[static_cast<size_t>(label)])
                 return false;
         return true;
     };
-    bool label_seen = manifest.paired;
+    bool label_seen = false;
     const size_t of_manifest = out.size();
     for (size_t c = 0; c < table.columns.size(); ++c) {
         const auto column = static_cast<int>(c);
@@ -456,11 +452,9 @@ void ReadCategories(const DataRegistry::AudioDatasetEntry& entry, SoundIndex& in
         const bool taken = std::any_of(out.begin(), out.end(),
                                        [&](const samples::Category& have) { return SameName(have.name, table.columns[c]); });
         if (taken) continue;
-        if (manifest.paired && column == text) continue;
         samples::Category category = CategoryOf(table.columns[c], cells);
         const size_t values = category.values.size();
-        const bool speaker = column == known(PairedSpeechRole::Speaker, entry.speaker_col);
-        if (values >= 2 && (speaker || (values <= kMostCategoryValues && values * 2 <= count))) {
+        if (values >= 2 && (column == speaker || (values <= kMostCategoryValues && values * 2 <= count))) {
             out.push_back(std::move(category));
         } else if (column == text) {
             index.texts.reserve(count);
@@ -592,11 +586,11 @@ fs::path SoundIndex::Path(size_t row) const {
 }
 
 std::string_view SoundIndex::Text(size_t row) const {
-    return row < texts.size() ? std::string_view(texts[row]) : std::string_view(manifest->rows[row].text);
+    return row < texts.size() ? std::string_view(texts[row]) : std::string_view();
 }
 
 std::string SoundIndex::Problem(size_t row) const {
-    const std::string why = manifest->rows[row].WhyLeftOut();
+    const std::string& why = manifest->rows[row].unusable;
     return why.empty() ? facts[row].error : why;
 }
 

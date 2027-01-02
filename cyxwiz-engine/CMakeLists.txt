@@ -6672,7 +6672,7 @@ target_link_libraries(test_samples_of_a_graph PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_samples_of_a_graph PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_samples_of_a_graph)
 
-# ===== Test: paired speech sources: recordings with their text, file shapes, unusable rows, refusals (TOFIX251 251.11) =====
+# ===== Test: the texts of recordings read by character and the numbers counted for them, against Python (TOFIX251 251.11) =====
 add_executable(test_paired_speech_source
     tests/test_paired_speech_source.cpp
 )
@@ -6884,7 +6884,7 @@ target_link_libraries(test_sound_batches_recorded PRIVATE cyxwiz-image-cv ${Open
 target_compile_definitions(test_sound_batches_recorded PRIVATE CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
 configure_training_executor_harness(test_sound_batches_recorded)
 
-# ===== Test: a graph on a paired speech Data Input's named pins trains, resumes and is tested (TOFIX251 251.13) =====
+# ===== Test: a graph on a table of recordings' named pins trains, resumes and is tested (TOFIX251 251.13) =====
 add_executable(test_speech_training
     tests/test_speech_training.cpp
 )
@@ -11041,7 +11041,7 @@ add_executable(test_data_loader_pins tests/test_data_loader_pins.cpp)
 target_link_libraries(test_data_loader_pins PRIVATE cyxwiz-training-core)
 add_test(NAME data_loader_pins COMMAND test_data_loader_pins)
 
-# ===== Test: a paired speech Data Input's pins bound at Compile, each refusal by its words (TOFIX251 251.13) =====
+# ===== Test: the pins of a table of recordings bound at Compile, each refusal by its words (TOFIX251 251.13) =====
 add_executable(test_graph_compiler_paired tests/test_graph_compiler_paired.cpp)
 target_link_libraries(test_graph_compiler_paired PRIVATE cyxwiz-training-core)
 # The node registry is built inside the first Compile (two registration
