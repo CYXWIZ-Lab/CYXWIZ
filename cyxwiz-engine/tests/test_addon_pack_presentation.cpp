@@ -1857,37 +1857,50 @@ void TestDamagedAddOnThatCannotBeRepaired() {
         return record;
     };
 
-    // What it needs is not offered
-    const auto blocked =
-        damage(AddOnRecords({AddOn(kEditor, {kWorlds}), withdraw(AddOn(kWorlds))}, {AddOn(kEditor, {kWorlds})}));
+    // What it needs is not offered, whether its own pack or a newer one needs it
     const std::string need =
         "Needs the Robot Worlds add-on, which the current signed release does not offer.";
-    const auto installer = Card(InstallerCards(blocked, {}), kEditor);
-    Check(installer.status == cyxwiz::AddOnCardStatus::Damaged && !installer.can_select && !installer.can_repair &&
-              installer.explanation == damaged + "this add-on." && installer.action_hint == need &&
-              installer.can_uninstall,
-          "With a need that cannot be met: " + installer.explanation + " " + installer.action_hint);
-    const auto engine = Card(EngineCards(blocked), kEditor);
-    Check(!engine.can_repair && engine.explanation == damaged + "it." && engine.action_hint == need,
-          "The Engine's wording: " + engine.explanation + " " + engine.action_hint);
+    for (const char* version : {"1", "2"}) {
+        const auto blocked = damage(AddOnRecords(
+            {AddOn(kEditor, {kWorlds}, version), withdraw(AddOn(kWorlds))}, {AddOn(kEditor, {kWorlds})}));
+        const auto installer = Card(InstallerCards(blocked, {}), kEditor);
+        Check(installer.status == cyxwiz::AddOnCardStatus::Damaged && !installer.can_select &&
+                  !installer.can_repair && installer.explanation == damaged + "this add-on." &&
+                  installer.action_hint == need && installer.can_uninstall,
+              std::string("With a need that cannot be met, version ") + version + " offered: " +
+                  installer.explanation + " " + installer.action_hint);
+        const auto engine = Card(EngineCards(blocked), kEditor);
+        Check(!engine.can_repair && !engine.can_install && engine.explanation == damaged + "it." &&
+                  engine.action_hint == need,
+              "The Engine's wording: " + engine.explanation + " " + engine.action_hint);
+    }
 
-    // Its own pack is not offered, or is another one now
+    // Its own pack is not offered, or is another one now, or only a newer
+    // version is listed that cannot be installed
     auto other = AddOn(kEditor);
     other.manifest->archive.size = 4096;
     const std::pair<cyxwiz::runtime::VerifiedBackendPackCatalogRecord, std::string> cases[] = {
         {withdraw(AddOn(kEditor)), "Repair needs its signed pack in the catalog; it is not offered now."},
-        {other, "Repair needs the signed pack it was installed from; the catalog has another one now."}};
+        {other, "Repair needs the signed pack it was installed from; the catalog has another one now."},
+        {withdraw(AddOn(kEditor, {}, "2")),
+         "The catalog has a newer version, but it cannot be installed now, so this add-on cannot be repaired."}};
     for (const auto& [offered, reason] : cases) {
         const auto records = damage(AddOnRecords({offered}, {AddOn(kEditor)}));
         const auto card = Card(InstallerCards(records, {}), kEditor);
         Check(card.status == cyxwiz::AddOnCardStatus::Damaged && !card.can_select && !card.can_repair &&
                   card.explanation == damaged + "this add-on." && card.select_disabled_reason == reason &&
-                  card.action_hint.empty(),
+                  card.action_hint.empty() && card.can_uninstall,
               "No repair from the catalog: " + card.explanation + " " + card.select_disabled_reason);
         const auto shown = Card(EngineCards(records), kEditor);
         Check(!shown.can_repair && shown.explanation == damaged + "it." && shown.action_hint == reason,
               "The Engine's card says it too: " + shown.explanation + " " + shown.action_hint);
     }
+
+    // A newer version that can be installed is an update as ever
+    const auto update =
+        Card(InstallerCards(damage(AddOnRecords({AddOn(kEditor, {}, "2")}, {AddOn(kEditor)})), {}), kEditor);
+    Check(update.status == cyxwiz::AddOnCardStatus::UpdateAvailable && update.can_select,
+          "An update that puts it right is offered as one: " + update.status_text);
 }
 
 // Uninstalling an add-on that installed ones need takes them with it.

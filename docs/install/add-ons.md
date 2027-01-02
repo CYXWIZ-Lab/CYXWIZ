@@ -185,8 +185,9 @@ To repair it:
 When the catalog has no package to repair it from, or an add-on it needs
 cannot be installed, the card still reads **Damaged**, says why it cannot be
 repaired now (for example that the catalog offers an older version) and offers
-no repair. You can still uninstall it. When the catalog has a newer version,
-the card reads **Update available**: the update replaces the damaged files.
+no repair. You can still uninstall it. When the catalog has a newer version
+that can be installed, the card reads **Update available**: the update replaces
+the damaged files.
 
 A verified add-on's Plugin Manager card shows *Signed add-on, verified at
 start* and its package version; **Details** lists the pack, how many files

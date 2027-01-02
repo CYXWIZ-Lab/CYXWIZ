@@ -407,6 +407,10 @@ std::string DamagedExplanation(const BackendPackManagerRecord& record,
 // Why the catalog's pack cannot repair a damaged add-on. The record is active
 // when that pack has the installed one's id.
 std::string NoRepairReason(const BackendPackManagerRecord& record) {
+    if (record.update_available) {
+        return "The catalog has a newer version, but it cannot be installed "
+               "now, so this add-on cannot be repaired.";
+    }
     if (!IsUpdateRefused(record)) {
         return "Repair needs its signed pack in the catalog; it is not offered "
                "now.";
@@ -668,10 +672,12 @@ AddOnCardView BuildCard(const std::string& plugin_id,
     const bool selectable = CanPlanInstallPack(*record);
     const bool picked = selected != nullptr;
 
-    // Damaged, and no newer version in the catalog to replace it: repaired
-    // from its own pack, or not now when the catalog has only a pack that the
-    // update policy refuses.
-    if (!record->update_available && IsDamagedAddOn(*record)) {
+    // Damaged, and no update that can be installed now to replace it: repaired
+    // from its own pack, or not now when the catalog has only a pack that
+    // cannot take its place.
+    if (IsDamagedAddOn(*record) &&
+        !(record->update_available && selectable &&
+          ResolveAddOnNeeds(records, *record).blocked.empty())) {
         BuildDamagedCard(card, *record, picked, selectable, context);
         if (selectable) ApplyNeeds(card, *record, selected, records, context);
         return card;
