@@ -1332,23 +1332,33 @@ PowerShell, Command Prompt and shell forms, and the CyxWiz 1.0.7 commands,
 which has no `cyxwiz-cli`). In a source build run
 `bin/Release/cyxwiz-plugin-check` directly, with ArrayFire on `PATH`.
 
+A plugin with `dependencies` is checked with those plugins running: give
+their folders on the same command line, in any order. Each folder is still
+checked in its own turn.
+
 For each folder it:
 
 1. reads `plugin.json` (*FAIL plugin.json: ...*);
-2. loads the library the way the Engine does, API version and
+2. starts the plugins that `dependencies` names, and those they need in turn,
+   from the folders given (*needs &lt;id&gt;: started from &lt;folder&gt; for
+   this check*);
+3. loads the library the way the Engine does, API version and
    fingerprint included (*FAIL the plugin did not load: &lt;reason&gt;*);
-3. grants `FileSystem`, `Network`, `SystemCommands` and `Python`, when
+4. grants `FileSystem`, `Network`, `SystemCommands` and `Python`, when
    `plugin.json` declares them, for this run only, saving nothing
    (*permission X: granted for this check only (the Engine asks the user)*);
-4. initialises the plugin (*FAIL the plugin did not initialise: ...*);
-5. for each trainable node: calls `InferOutputShape` with the default
+   a plugin started in step 2 gets the same (*permission X of &lt;id&gt;:
+   ...*);
+5. initialises the plugin (*FAIL the plugin did not initialise: ...*). When a
+   needed plugin is not among the folders, the line says which folder to add;
+6. for each trainable node: calls `InferOutputShape` with the default
    settings for each sample shape the gradient check uses (`[3]` and
    `[4, 5]`), prints *node ...: refuses a [4, 5] input ...* for one it
    refuses, then runs the gradient check on the accepted shapes
    ([developer guide](guides/trainable-nodes.md#8-the-gradient-check));
    prints *ok node ...* or *FAIL node ...* (*refuses every input shape the
    check uses* when it accepts neither);
-6. lists the plugin's dataset formats and analytics (*ok dataset format
+7. lists the plugin's dataset formats and analytics (*ok dataset format
    ...*, *ok analytic ...*); steps each environment and holds it against its
    contract ([below](#what-the-check-asks-of-an-environment); *ok environment
    ...*, *FAIL environment ...*, or *note environment ...* for a part it could
@@ -1359,7 +1369,7 @@ For each folder it:
    &lt;reason&gt;* for each node, format or analytic the Engine refused, and
    *FAIL the plugin registered no nodes, dataset formats, analytics,
    environments or panels, and brings no programs* when there is none;
-7. for each `--open <file>`, when the plugin adds a dataset format: picks
+8. for each `--open <file>`, when the plugin adds a dataset format: picks
    the format as Data Input does (extension, then `CanLoad`), reads every
    batch, validates the table, prints *ok open &lt;file&gt; as &lt;format&gt;:
    &lt;rows&gt; rows, &lt;columns&gt; columns in &lt;n&gt; batches* and the column
@@ -1367,7 +1377,7 @@ For each folder it:
    answer (*ok analytic &lt;name&gt; on &lt;file&gt; (&lt;columns&gt;): ...*), or a
    *FAIL open ...* / *FAIL analytic ...* line with the reason
    ([data plugin guide](guides/data-plugins.md#7-test-and-debug));
-8. unloads the plugin.
+9. unloads the plugin, then those started for it, the last one first.
 
 The last line is *cyxwiz-plugin-check: all plugins pass* or
 *cyxwiz-plugin-check: FAILED*. Exit code 0 when every folder and file
