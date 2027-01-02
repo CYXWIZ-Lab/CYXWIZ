@@ -80,8 +80,8 @@ The Engine opens, or select **Launch CyxWiz**. Continue with
 | Engine, installer, runtimes and packs | The install folder you chose |
 | Start Menu | **CyxWiz** and **CyxWiz Installer** |
 | Uninstall entry | **Settings > Apps** (CyxWiz) |
-| Engine settings | `%APPDATA%\CyxWiz` |
-| Engine data (device verification results, run records, plugins) | `%LOCALAPPDATA%\CyxWiz` |
+| Engine settings, and plugins you add yourself (the `plugins` folder) | `%APPDATA%\CyxWiz` |
+| Engine data (device verification results, run records, working copies of plugin libraries) | `%LOCALAPPDATA%\CyxWiz` |
 | Setup download cache | `%LOCALAPPDATA%\CyxWiz-Setup` |
 | Your projects | Where you create them (default `Documents\CyxWiz Projects`) |
 
