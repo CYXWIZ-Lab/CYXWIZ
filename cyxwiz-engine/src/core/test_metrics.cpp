@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace cyxwiz {
 
@@ -108,7 +109,8 @@ void FinishClassifierMetrics(TestingMetrics& m) {
     if (m.metric_learning_mode || !m.curves_note.empty()) return;
     const size_t classes = static_cast<size_t>(std::max(m.probability_classes, 0));
     const size_t samples = m.ground_truth.size();
-    if (classes < 2 || samples == 0 || m.class_probabilities.size() != samples * classes) {
+    if (classes < 2 || samples == 0 || m.class_probabilities.size() % classes != 0 ||
+        m.class_probabilities.size() / classes != samples) {
         m.curves_note = "ROC / PR need class scores for every test sample";
         return;
     }
@@ -148,13 +150,28 @@ bool CurvesForClass(const TestingMetrics& m, int positive, ClassCurves& out, std
         error = "no class " + std::to_string(positive);
         return false;
     }
-    for (const int truth : m.ground_truth) (truth == positive ? out.positives : out.negatives)++;
+    const auto max_points = static_cast<size_t>((std::numeric_limits<int>::max)());
+    if (m.ground_truth.size() > max_points) {
+        error = "Too many samples for the class curve counters";
+        return false;
+    }
+    for (const int truth : m.ground_truth) {
+        if (truth < 0 || truth >= classes) {
+            error = "Test label is outside the score columns";
+            return false;
+        }
+        (truth == positive ? out.positives : out.negatives)++;
+    }
     if (classes == 2) {
         if (positive == 1) {
             out.roc = *m.roc;
             out.pr = *m.pr;
         } else {
             const size_t samples = m.ground_truth.size();
+            if (m.class_probabilities.size() % 2 != 0 || m.class_probabilities.size() / 2 != samples) {
+                error = "The opposite class needs both scores for each test sample";
+                return false;
+            }
             std::vector<int> truth(samples);
             std::vector<double> score(samples);
             for (size_t i = 0; i < samples; ++i) {
@@ -169,6 +186,12 @@ bool CurvesForClass(const TestingMetrics& m, int positive, ClassCurves& out, std
         if (c >= m.roc->class_fpr.size() || m.roc->class_fpr[c].empty() || c >= m.pr->class_recall.size() ||
             m.pr->class_recall[c].empty()) {
             error = "the test has no sample of this class, so it has no curve";
+            return false;
+        }
+        if (c >= m.roc->class_tpr.size() || c >= m.roc->class_thresholds.size() ||
+            c >= m.roc->class_auc.size() || c >= m.pr->class_precision.size() ||
+            c >= m.pr->class_thresholds.size() || c >= m.pr->class_ap.size()) {
+            error = "The test kept incomplete per-class curves";
             return false;
         }
         out.roc.fpr = m.roc->class_fpr[c];
@@ -186,13 +209,21 @@ bool CurvesForClass(const TestingMetrics& m, int positive, ClassCurves& out, std
         error = !out.roc.success ? out.roc.error_message : out.pr.error_message;
         return false;
     }
+    // The plot reads each coordinate pair with a single signed count.
+    const size_t roc_points = out.roc.fpr.size(), pr_points = out.pr.recall.size();
+    if (roc_points < 2 || roc_points > max_points || out.roc.tpr.size() != roc_points ||
+        out.roc.thresholds.size() != roc_points || pr_points < 2 || pr_points > max_points ||
+        out.pr.precision.size() != pr_points || out.pr.thresholds.size() != pr_points - 1) {
+        error = "Test curve coordinates have inconsistent or unsupported lengths";
+        return false;
+    }
     return true;
 }
 
 double RegressionRSquared(const TestingMetrics& m) {
     const size_t width = static_cast<size_t>(std::max(m.regression_width, 0));
     if (!m.regression_mode || width == 0 || m.regression_truth.empty() ||
-        m.regression_truth.size() != m.regression_predictions.size())
+        m.regression_truth.size() != m.regression_predictions.size() || m.regression_truth.size() % width != 0)
         return NAN;
     const size_t rows = m.regression_truth.size() / width;
     double total = 0.0;

@@ -5,7 +5,7 @@
 #include "node_editor.h"
 #include "panels/training_plot_panel.h"
 #include "ui_tokens.h"
-#include "../core/execution_device_preferences.h"
+#include "compute_device_inventory.h"
 #include "../core/training_trace_collector.h"
 
 #include <algorithm>
@@ -128,7 +128,9 @@ void Viewport::Render() {
                 if (!devices_initialized_ &&
                     !cyxwiz::HasActiveExecutionDeviceContext()) {
                     cached_devices_.clear();
-                    const auto raw_devices = cyxwiz::Device::GetAvailableDevices();
+                    const auto raw_devices = cyxwiz::DeviceInventoryForDisplay(refresh_devices_requested_);
+                    refresh_devices_requested_ = false;
+                    const auto snapshot = cyxwiz::GetRouteQualificationSnapshot();
                     cached_devices_.reserve(raw_devices.size());
                     for (const auto& device : raw_devices) {
                         CachedDeviceInfo cached;
@@ -159,7 +161,7 @@ void Viewport::Render() {
                         cached.name_is_fallback = device.name_is_fallback;
                         cached.memory_total_known = device.memory_total_known;
                         const auto qualification =
-                            cyxwiz::EvaluateRouteQualification(device);
+                            cyxwiz::EvaluateRouteQualification(device, snapshot);
                         if (cached.name_is_fallback &&
                             qualification.display_name_available) {
                             cached.name = qualification.display_name;
@@ -758,6 +760,7 @@ void Viewport::Render() {
 }
 
 void Viewport::RefreshDevices() {
+    refresh_devices_requested_ = true;
     devices_initialized_ = false;
 }
 

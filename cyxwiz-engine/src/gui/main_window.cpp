@@ -2036,6 +2036,7 @@ MainWindow::MainWindow()
     // Verification can concern a different device. Only retire a device-only
     // refusal once the route that Train would actually request is authorized.
     const auto recheck_training_device = [this] {
+        if (viewport_) viewport_->InvalidateDeviceEvidence();
         if (!training_plot_panel_) return;
         const auto route = cyxwiz::PreviewRequestedRouteTrainingReadiness();
         if (route.route_available && !route.route_unresolved && route.authorized &&
