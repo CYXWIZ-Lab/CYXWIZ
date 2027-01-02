@@ -327,6 +327,11 @@ public:
     // Takes the names it holds; throws std::invalid_argument for another shape.
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients();
+    // Lets go of the last Backward's gradients (GetGradients then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients() {
+        attention_weight_grad_ = attention_bias_grad_ = score_weight_grad_ = score_bias_grad_ = Tensor();
+    }
     std::string GetName() const override;
 
     size_t Channels() const { return channels_; }

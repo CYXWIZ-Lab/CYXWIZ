@@ -66,6 +66,8 @@ std::map<std::string, Tensor> GroupNormModule::GetGradients() {
         layer_->GetParameters(), AffineStateKind::Gradients);
 }
 
+void GroupNormModule::ReleaseGradients() { layer_->ReleaseGradients(); }
+
 std::string GroupNormModule::GetName() const {
     return "GroupNorm(groups=" + std::to_string(num_groups_) +
         ", channels=" + std::to_string(num_channels_) +
@@ -103,6 +105,8 @@ std::map<std::string, Tensor> InstanceNorm2DModule::GetGradients() {
     return SelectAffineState(
         layer_->GetParameters(), AffineStateKind::Gradients);
 }
+
+void InstanceNorm2DModule::ReleaseGradients() { layer_->ReleaseGradients(); }
 
 std::string InstanceNorm2DModule::GetName() const {
     return "InstanceNorm2D(features=" + std::to_string(num_features_) +
@@ -143,6 +147,8 @@ std::map<std::string, Tensor> BatchNorm2DModule::GetGradients() {
     return SelectAffineState(layer_->GetParameters(), AffineStateKind::Gradients);
 }
 
+void BatchNorm2DModule::ReleaseGradients() { layer_->ReleaseGradients(); }
+
 std::string BatchNorm2DModule::GetName() const {
     return "BatchNorm2D(features=" + std::to_string(num_features_) + ", eps=" + std::to_string(eps_) +
         ", momentum=" + std::to_string(momentum_) + ")";
@@ -180,6 +186,8 @@ void SequenceBatchNormModule::SetParameters(const std::map<std::string, Tensor>&
 std::map<std::string, Tensor> SequenceBatchNormModule::GetGradients() {
     return SelectAffineState(layer_->GetParameters(), AffineStateKind::Gradients);
 }
+
+void SequenceBatchNormModule::ReleaseGradients() { layer_->ReleaseGradients(); }
 
 std::string SequenceBatchNormModule::GetName() const {
     return "SequenceBatchNorm(" + std::to_string(num_features_) +

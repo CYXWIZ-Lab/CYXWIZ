@@ -23,6 +23,9 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "BatchNorm2D"; }
+    // Lets go of the last Backward's gradients (GetParameters then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients() { grad_gamma_ = grad_beta_ = Tensor(); }
 
 private:
     int num_features_;
@@ -114,6 +117,9 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "InstanceNorm2D"; }
+    // Lets go of the last Backward's gradients (GetParameters then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients() { grad_gamma_ = grad_beta_ = Tensor(); }
 
 private:
     int num_features_;
@@ -138,6 +144,9 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "GroupNorm"; }
+    // Lets go of the last Backward's gradients (GetParameters then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients() { grad_gamma_ = grad_beta_ = Tensor(); }
 
 private:
     int num_groups_;
@@ -187,6 +196,9 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "SequenceBatchNorm"; }
+    // Lets go of the last Backward's gradients (GetParameters then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients() { grad_gamma_ = grad_beta_ = Tensor(); }
     SequenceTimeAxis Axis() const { return axis_; }
 
 private:

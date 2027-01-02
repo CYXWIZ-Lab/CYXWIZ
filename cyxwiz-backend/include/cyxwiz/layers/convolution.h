@@ -47,6 +47,9 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "Conv1D"; }
+    // Lets go of the last Backward's gradients (GetParameters then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients() { grad_weights_ = grad_bias_ = Tensor(); }
 
     int GetInChannels() const { return in_channels_; }
     int GetOutChannels() const { return out_channels_; }
@@ -103,6 +106,9 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "Conv2D"; }
+    // Lets go of the last Backward's gradients (GetParameters then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients() { grad_weights_ = grad_bias_ = Tensor(); }
 
     int GetInChannels() const { return in_channels_; }
     int GetOutChannels() const { return out_channels_; }
@@ -154,6 +160,9 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "DepthwiseConv2D"; }
+    // Lets go of the last Backward's gradients (GetParameters then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients() { grad_weights_ = grad_bias_ = Tensor(); }
 
     int GetChannels() const { return channels_; }
     int GetDepthMultiplier() const { return multiplier_; }
@@ -188,6 +197,9 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "ConvTranspose2D"; }
+    // Lets go of the last Backward's gradients (GetParameters then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients() { grad_weights_ = grad_bias_ = Tensor(); }
 
     int GetInChannels() const { return in_channels_; }
     int GetOutChannels() const { return out_channels_; }

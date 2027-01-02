@@ -412,6 +412,13 @@ std::map<std::string, Tensor> RNNLayer::GetParameters() {
     return params;
 }
 
+void RNNLayer::ReleaseGradients() {
+    for (auto* gradients : {&grad_W_ih_, &grad_W_hh_, &grad_b_ih_, &grad_b_hh_})
+        for (Tensor& gradient : *gradients) gradient = Tensor();
+    for (auto* levels : {&forward_levels_, &reverse_levels_})
+        for (auto& level : *levels) level->ReleaseGradients();
+}
+
 void RNNLayer::SetParameters(const std::map<std::string, Tensor>& params) {
     if (bidirectional_) {
         for (size_t level = 0; level < forward_levels_.size(); ++level) {

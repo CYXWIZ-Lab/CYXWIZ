@@ -198,6 +198,8 @@ std::map<std::string, Tensor> BatchNormModule::GetGradients() {
     };
 }
 
+void BatchNormModule::ReleaseGradients() { grad_gamma_ = grad_beta_ = Tensor(); }
+
 std::string BatchNormModule::GetName() const {
     return "BatchNorm(" + std::to_string(num_features_) + ")";
 }
@@ -255,6 +257,8 @@ std::map<std::string, Tensor> LayerNormModule::GetGradients() {
     }
     return grads;
 }
+
+void LayerNormModule::ReleaseGradients() { layer_->ReleaseGradients(); }
 
 std::string LayerNormModule::GetName() const {
     std::string shape = "[";

@@ -103,6 +103,10 @@ public:
      */
     void SetGradients(Tensor weight_grad, Tensor bias_grad);
 
+    // Lets go of the last Backward's gradients once their owner has used them
+    // (GetGradients then gives zeros); the next Backward makes new ones.
+    void ReleaseGradients() { weight_grad_ = bias_grad_ = Tensor(); }
+
     /**
      * @brief Initialize weights using Xavier/Glorot initialization
      */
@@ -174,6 +178,9 @@ public:
     // Throws std::invalid_argument for a weight of another shape.
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() { return {{"weight", weight_grad_}}; }
+    // Lets go of the last Backward's gradients (GetGradients then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients() { weight_grad_ = Tensor(); }
     std::string GetName() const override;
 
     size_t InFeatures() const { return in_features_; }

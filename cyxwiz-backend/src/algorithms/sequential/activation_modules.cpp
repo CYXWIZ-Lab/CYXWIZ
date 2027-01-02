@@ -81,6 +81,8 @@ std::map<std::string, Tensor> PReLUModule::GetGradients() {
     return {{"alpha", activation_->GetAlphaGradient()}};
 }
 
+void PReLUModule::ReleaseGradients() { activation_->ReleaseGradients(); }
+
 std::string PReLUModule::GetName() const {
     return "PReLU(num_parameters=" + std::to_string(num_parameters_) + ")";
 }

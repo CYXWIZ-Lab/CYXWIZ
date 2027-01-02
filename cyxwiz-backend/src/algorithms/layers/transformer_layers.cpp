@@ -142,6 +142,11 @@ Tensor AddSameShape(const Tensor& lhs, const Tensor& rhs) {
     return lhs + rhs;
 }
 
+void ReleaseNorm(Layer* norm) {
+    if (auto* layer_norm = dynamic_cast<LayerNormLayer*>(norm)) layer_norm->ReleaseGradients();
+    if (auto* rms_norm = dynamic_cast<RMSNormLayer*>(norm)) rms_norm->ReleaseGradients();
+}
+
 } // namespace
 
 TransformerEncoderLayer::TransformerEncoderLayer(int d_model, int nhead,
@@ -299,6 +304,14 @@ std::map<std::string, Tensor> TransformerEncoderLayer::GetParameters() {
     append("linear1.", *linear1_);
     append("linear2.", *linear2_);
     return params;
+}
+
+void TransformerEncoderLayer::ReleaseGradients() {
+    self_attn_->ReleaseGradients();
+    norm1_->ReleaseGradients();
+    norm2_->ReleaseGradients();
+    linear1_->ReleaseGradients();
+    linear2_->ReleaseGradients();
 }
 
 void TransformerEncoderLayer::SetParameters(const std::map<std::string, Tensor>& params) {
@@ -854,10 +867,17 @@ void TransformerDecoderLayer::ReleaseBlockGradients() {
     linear1_->ReleaseGradients();
     linear2_->ReleaseGradients();
     if (ffn_gate_) ffn_gate_->ReleaseGradients();
-    for (Layer* norm : {norm1_.get(), norm2_.get(), post_attn_norm_.get(), post_ffn_norm_.get()}) {
-        if (auto* layer_norm = dynamic_cast<LayerNormLayer*>(norm)) layer_norm->ReleaseGradients();
-        if (auto* rms_norm = dynamic_cast<RMSNormLayer*>(norm)) rms_norm->ReleaseGradients();
+    for (Layer* norm : {norm1_.get(), norm2_.get(), post_attn_norm_.get(), post_ffn_norm_.get()}) ReleaseNorm(norm);
+}
+
+void TransformerDecoderLayer::ReleaseGradients() {
+    ReleaseBlockGradients();
+    if (cached_has_cross_attention_) {
+        cross_attn_->ReleaseGradients();
+        ReleaseNorm(norm3_.get());
     }
+    loop_gradients_.clear();
+    grad_step_embedding_ = Tensor();
 }
 
 Tensor TransformerDecoderLayer::BackwardBlock(const Tensor& grad_output) {
