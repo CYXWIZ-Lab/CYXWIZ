@@ -478,9 +478,17 @@ void TestTable(const fs::path& work) {
     // The same columns by two pins, one in and one to compare with, are the same run.
     const Run apart = Train(Compiled(Squeezed(std::string("in: numbers(") + kSix + "); out: numbers(" + kSix + ")", "in", "out")), 12);
     const Run one_pin = Train(Compiled(Squeezed(std::string("in: numbers(") + kSix + "); said: text(words)", "in", "in")), 12);
-    bool alike = apart.error.empty() && one_pin.error.empty() && apart.losses == one_pin.losses && apart.weights == one_pin.weights && apart.losses.size() == run.losses.size();
-    for (size_t i = 0; alike && i < run.losses.size(); ++i) alike = Near(apart.losses[i], run.losses[i]);
-    Check(alike, "two pins on the same columns, one pin and the Data are one run:" + Shown(apart.losses) + apart.error + one_pin.error);
+    // Near: with NVIDIA's library beside the Engine the first two part in the last digits.
+    const auto near_all = [](const std::vector<float>& one, const std::vector<float>& other) {
+        return one.size() == other.size() && std::equal(one.begin(), one.end(), other.begin(), [](float a, float b) { return Near(a, b); });
+    };
+    const auto near_weights = [&](const Run& one, const Run& other) {
+        return one.weights.size() == other.weights.size() &&
+               std::all_of(one.weights.begin(), one.weights.end(), [&](const auto& weight) { return other.weights.count(weight.first) > 0 && near_all(weight.second, other.weights.at(weight.first)); });
+    };
+    Check(apart.error.empty() && one_pin.error.empty() && near_all(apart.losses, one_pin.losses) && near_weights(apart, one_pin),
+          "two pins on the same columns and one pin are one run:" + Shown(apart.losses) + apart.error + "," + Shown(one_pin.losses) + one_pin.error);
+    Check(near_all(apart.losses, run.losses), "and so is the Data:" + Shown(run.losses));
 
     // Goes on inside an epoch to the same weights.
     auto identity = cyxwiz::GraphRunIdentity("{}", m.g.nodes, m.g.links, "");
