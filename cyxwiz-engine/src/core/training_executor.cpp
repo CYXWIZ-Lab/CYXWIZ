@@ -1727,7 +1727,7 @@ void TrainingExecutor::Train(
         run_folder_.clear();
     } else {
         run_folder_ = (config_.checkpoint_dir.empty() ? RequireNoProjectRunDir("checkpoints")
-                                                      : std::filesystem::path(config_.checkpoint_dir)) /
+                                                      : PathFromText(config_.checkpoint_dir)) /
                       checkpoint_run_id;
     }
     resume_identity_.run_id = checkpoint_run_id;

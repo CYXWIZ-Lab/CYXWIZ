@@ -4,6 +4,7 @@
 #include "execution_device_preferences.h"
 #include "gcc_diagnostics.h"
 #include "graph_training_job.h"
+#include "path_text.h"
 #include "training_trace_collector.h"
 #include "training_scratch_directory.h"
 
@@ -115,16 +116,16 @@ bool WriteSyntheticTokenWindows(const fs::path& path, int rows, std::string& err
     metadata->Append("cyxwiz.token_windows.lowercase", "false");
     const auto table = arrow::Table::Make(arrow::schema(fields, metadata), arrays, rows);
 
-    auto out = arrow::io::FileOutputStream::Open(path.string());
+    auto out = arrow::io::FileOutputStream::Open(PathText(path));
     if (!out.ok()) {
-        error = "cannot write " + path.string() + ": " + out.status().ToString();
+        error = "cannot write " + PathText(path) + ": " + out.status().ToString();
         return false;
     }
     const auto properties = parquet::ArrowWriterProperties::Builder().store_schema()->build();
     const auto status = parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *out, 1024,
                                                    parquet::default_writer_properties(), properties);
     if (!status.ok()) {
-        error = "cannot write " + path.string() + ": " + status.ToString();
+        error = "cannot write " + PathText(path) + ": " + status.ToString();
         return false;
     }
     return (*out)->Close().ok();
@@ -207,9 +208,9 @@ TrainingBenchmarkResult RunTrainingBenchmark(const TrainingBenchmarkOptions& opt
 
     GraphTrainingJobRequest request;
     request.graph_json = kTrainingBenchmarkGraphJson;
-    request.dataset_files["cyxwiz_training_benchmark"] = data.string();
+    request.dataset_files["cyxwiz_training_benchmark"] = PathText(data);
     request.epochs_override = 1;
-    request.checkpoint_dir_override = (work / "checkpoints").string();
+    request.checkpoint_dir_override = PathText(work / "checkpoints");
 
     std::vector<double> step_ms;
     std::vector<float> losses;
@@ -276,17 +277,18 @@ bool SaveTrainingBenchmarkResults(const fs::path& path, const std::vector<Traini
     const json document{{"schema", 1}, {"benchmark_id", kTrainingBenchmarkId}, {"routes", routes}};
     std::error_code ec;
     fs::create_directories(path.parent_path(), ec);
-    const fs::path temp = path.string() + ".tmp";
+    fs::path temp = path;
+    temp += ".tmp";
     {
         std::ofstream out(temp, std::ios::binary | std::ios::trunc);
         if (!out || !(out << document.dump(2))) {
-            error = "cannot write " + temp.string();
+            error = "cannot write " + PathText(temp);
             return false;
         }
     }
     fs::rename(temp, path, ec);
     if (ec) {
-        error = "cannot replace " + path.string() + ": " + ec.message();
+        error = "cannot replace " + PathText(path) + ": " + ec.message();
         return false;
     }
     return true;
@@ -297,13 +299,13 @@ bool LoadTrainingBenchmarkResults(const fs::path& path, std::vector<TrainingBenc
     results.clear();
     std::ifstream in(path, std::ios::binary);
     if (!in) {
-        error = "no training benchmark at " + path.string();
+        error = "no training benchmark at " + PathText(path);
         return false;
     }
     const json document = json::parse(in, nullptr, false);
     if (document.is_discarded() || document.value("schema", 0) != 1 || !document.contains("routes") ||
         !document["routes"].is_array()) {
-        error = "unreadable training benchmark " + path.string();
+        error = "unreadable training benchmark " + PathText(path);
         return false;
     }
     for (const auto& route : document["routes"]) {
