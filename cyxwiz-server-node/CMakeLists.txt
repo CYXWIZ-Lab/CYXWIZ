@@ -142,6 +142,7 @@ set(DAEMON_SOURCES
     src/remote_dataset_fetcher.cpp
     src/cloud_dataset_fetcher.cpp
     src/group_worker.cpp
+    src/stage_link.cpp
     src/node_doctor.cpp
     src/device_verification.cpp
     ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/route_qualification_service.cpp
@@ -562,6 +563,7 @@ if(CYXWIZ_BUILD_TESTS)
         src/core/lent_devices.cpp
         src/core/node_jobs.cpp
         src/group_worker.cpp
+        src/stage_link.cpp
         src/cloud_dataset_fetcher.cpp
     )
     target_include_directories(test_group_worker PRIVATE
@@ -594,6 +596,7 @@ if(CYXWIZ_BUILD_TESTS)
         src/core/lent_devices.cpp
         src/core/node_jobs.cpp
         src/group_worker.cpp
+        src/stage_link.cpp
         src/cloud_dataset_fetcher.cpp
         src/core/secret_file.cpp
     )

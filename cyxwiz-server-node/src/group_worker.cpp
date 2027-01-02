@@ -17,6 +17,7 @@
 #include "node_data_dir.h"
 #include "node_group_state.h"
 #include "node_job_route.h"
+#include "stage_link.h"
 
 #include <spdlog/spdlog.h>
 
@@ -43,8 +44,6 @@ using Clock = std::chrono::steady_clock;
 constexpr uint32_t kProtocolVersion = 3;
 constexpr int kCallSeconds = 30;          // a short call (join, describe, report, leave)
 constexpr int kTransferSeconds = 15 * 60; // a state or an update on a slow link
-// The most one step of a pipeline job carries in one tensor message.
-constexpr uint64_t kMaxStepBytes = 256ull << 20;
 
 std::string Sha256Of(const void* data, size_t bytes) {
     Sha256Hasher hasher;
@@ -86,37 +85,6 @@ pb::LeaveRequest::Reason ReasonOf(TrainingFailureKind kind) {
         case TrainingFailureKind::Cancelled: return pb::LeaveRequest::REASON_OWNER_STOP;
         default: return pb::LeaveRequest::REASON_TRAINING_ERROR;
     }
-}
-
-// The Engine's tensor types on the wire: float32 and int32 only.
-bool DataTypeOf(int wire, DataType& type) {
-    switch (wire) {
-        case pb::DATA_TYPE_FLOAT32: type = DataType::Float32; return true;
-        case pb::DATA_TYPE_INT32: type = DataType::Int32; return true;
-        default: return false;
-    }
-}
-
-void PutTensor(const StageTensorBytes& tensor, pb::StageTensor& wire) {
-    wire.set_type(tensor.type == DataType::Int32 ? pb::DATA_TYPE_INT32 : pb::DATA_TYPE_FLOAT32);
-    for (const size_t dimension : tensor.shape) wire.add_shape(dimension);
-}
-
-// A tensor header from the network: its type, and its shape when every
-// dimension is above 0 and the whole fits in `max_bytes`; else why not.
-std::string TensorFrom(const pb::StageTensor& wire, uint64_t max_bytes, DataType& type, std::vector<size_t>& shape,
-                       uint64_t& bytes) {
-    if (!DataTypeOf(wire.type(), type)) return "a tensor that is neither float32 nor int32";
-    if (wire.shape_size() == 0 || wire.shape_size() > 8) return "a tensor with no shape, or more than 8 dimensions";
-    uint64_t count = 1;
-    shape.clear();
-    for (const uint64_t dimension : wire.shape()) {
-        if (dimension == 0 || count > max_bytes / 4 / dimension) return "a tensor larger than a step carries";
-        count *= dimension;
-        shape.push_back(static_cast<size_t>(dimension));
-    }
-    bytes = count * 4;
-    return {};
 }
 
 // The graph's one Data Input: the name the job's data parts stand for.
