@@ -71,7 +71,9 @@ without them passes nothing, and the installer uses its own catalog.
 
 The card shows the version, the download size, and the third-party licences
 the package includes (for MuJoCo: MuJoCo by Google DeepMind, Apache-2.0, and
-the Gymnasium task models, MIT). The licence files are in the package's
+the Gymnasium task models, MIT). Third parties the installer has no wording
+for are counted, the first three by the name the signed package gives them.
+The licence files are in the package's
 `THIRD_PARTY_LICENSES` folder; the package's `LICENSE` file is the add-on's
 own licence (for Simulation (MuJoCo): Apache-2.0). In the Engine, **Details** lists the pack id,
 the plugin id, the CPU Engine it is built for and the licence files.

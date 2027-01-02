@@ -1,4 +1,5 @@
 #include "addon_pack_presentation.h"
+#include "join_words.h"
 
 #include <algorithm>
 #include <string_view>
@@ -6,17 +7,24 @@
 namespace cyxwiz {
 namespace {
 
-// Third-party components named in a pack's signed licence list, in words.
-// The pack's own licence and notice files stay in Details.
+// Third-party components named in a pack's signed licence list, in words and
+// in this order. "<component>-third-party" is the notice file of what the
+// component itself carries, so it belongs to the same words.
 struct LicencePhrase {
     std::string_view component;
     std::string_view phrase;
 };
 
 constexpr LicencePhrase kLicencePhrases[] = {
+    {"godot", "Godot Engine (MIT licence)"},
     {"mujoco", "MuJoCo by Google DeepMind (Apache-2.0 licence)"},
     {"gymnasium", "Gymnasium task models (MIT licence)"},
 };
+constexpr std::string_view kThirdPartyNotice = "-third-party";
+
+// The pack's own licence and notice files (package_release.py): no third
+// party, so they stay in Details.
+constexpr std::string_view kOwnLicences[] = {"cyxwiz-package", "plugin-license"};
 
 std::string Join(const std::vector<std::string>& values,
                  std::string_view separator) {
@@ -28,17 +36,55 @@ std::string Join(const std::vector<std::string>& values,
     return result;
 }
 
+bool IsNamedLicence(const std::string& licence) {
+    if (std::find(std::begin(kOwnLicences), std::end(kOwnLicences), licence) !=
+        std::end(kOwnLicences)) {
+        return true;
+    }
+    std::string_view component = licence;
+    if (component.ends_with(kThirdPartyNotice)) {
+        component.remove_suffix(kThirdPartyNotice.size());
+    }
+    return std::any_of(
+        std::begin(kLicencePhrases), std::end(kLicencePhrases),
+        [&](const auto& phrase) { return phrase.component == component; });
+}
+
+// The third parties in a pack: the known ones in words, the others counted,
+// up to three of them by the name the signed list gives them.
 std::string LicenceLine(const std::vector<std::string>& licences) {
-    std::vector<std::string> phrases;
+    if (licences.empty()) return {};
+    std::vector<std::string> parts;
     for (const auto& phrase : kLicencePhrases) {
         if (std::find(licences.begin(), licences.end(), phrase.component) !=
             licences.end()) {
-            phrases.emplace_back(phrase.phrase);
+            parts.emplace_back(phrase.phrase);
         }
     }
-    if (!phrases.empty()) return "Includes " + Join(phrases, " and ") + ".";
-    return licences.empty() ? std::string{}
-                            : "Its licence files come with the add-on.";
+    std::vector<std::string> others;
+    for (const auto& licence : licences) {
+        if (!IsNamedLicence(licence) &&
+            std::find(others.begin(), others.end(), licence) == others.end()) {
+            others.push_back(licence);
+        }
+    }
+    if (others.empty()) {
+        return parts.empty() ? "Its licence files come with the add-on."
+                             : "Includes " + JoinWords(parts) + ".";
+    }
+    constexpr std::size_t kNamed = 3;
+    const std::size_t count = others.size();
+    if (count > kNamed) {
+        others.resize(kNamed);
+        others.emplace_back("...");
+    }
+    parts.push_back(std::to_string(count) +
+                    (!parts.empty() ? " more"
+                     : count == 1   ? " third-party component"
+                                    : " third-party components") +
+                    " (" + Join(others, ", ") + ")");
+    return "Includes " + JoinWords(parts) +
+           ". All licence files come with the add-on.";
 }
 
 bool IsAddOn(const BackendPackManagerRecord& record) {

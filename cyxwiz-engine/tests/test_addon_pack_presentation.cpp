@@ -1105,6 +1105,38 @@ void TestDamagedCard() {
           "The summary says it is repaired");
 }
 
+// The third parties in a pack: known ones in words, the rest counted by name.
+void TestLicenceLine() {
+    const auto line = [](std::vector<std::string> licences) {
+        auto catalog = Catalog();
+        catalog.records[1].manifest->licenses = std::move(licences);
+        return MuJoCoCard(InstallerCards(cyxwiz::BuildBackendPackCatalogRecords(catalog, {}), {})).licence;
+    };
+    const auto expect = [&](std::vector<std::string> licences, const std::string& expected) {
+        const auto actual = line(std::move(licences));
+        Check(actual == expected, "Licence line: " + actual + " / expected: " + expected);
+    };
+    expect({}, "");
+    expect({"plugin-license"}, "Its licence files come with the add-on.");
+    expect({"plugin-license", "mujoco", "godot"},
+           "Includes Godot Engine (MIT licence) and MuJoCo by Google DeepMind (Apache-2.0 licence).");
+    expect({"gymnasium", "mujoco", "godot"},
+           "Includes Godot Engine (MIT licence), MuJoCo by Google DeepMind (Apache-2.0 licence) and "
+           "Gymnasium task models (MIT licence).");
+    expect({"plugin-license", "godot", "godot-third-party", "zlib"},
+           "Includes Godot Engine (MIT licence) and 1 more (zlib). All licence files come with the add-on.");
+    expect({"zlib", "mujoco", "openssl", "godot", "assimp"},
+           "Includes Godot Engine (MIT licence), MuJoCo by Google DeepMind (Apache-2.0 licence) and 3 more "
+           "(zlib, openssl, assimp). All licence files come with the add-on.");
+    expect({"godot", "a", "b", "c", "d", "a"},
+           "Includes Godot Engine (MIT licence) and 4 more (a, b, c, ...). All licence files come with the "
+           "add-on.");
+    expect({"plugin-license", "zlib"},
+           "Includes 1 third-party component (zlib). All licence files come with the add-on.");
+    expect({"a", "b", "c", "d"},
+           "Includes 4 third-party components (a, b, c, ...). All licence files come with the add-on.");
+}
+
 }  // namespace
 
 int main() {
@@ -1127,6 +1159,7 @@ int main() {
     TestNoBaseUpdateStatesWithoutBaseUpdate();
     TestPlannedAddOnLines();
     TestDamagedCard();
+    TestLicenceLine();
     std::cout << "test_addon_pack_presentation: all checks passed\n";
     return 0;
 }
