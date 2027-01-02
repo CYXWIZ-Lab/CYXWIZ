@@ -34,7 +34,8 @@ IDENTITY_CONFIDENCE = (
 _ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,63}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_UTC = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+# ASCII digits only, as the verifier's IsUtc: \d takes those of every alphabet.
+_UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _ARCHITECTURES = ("x86_64", "arm64")
 _PLATFORMS = ("win64", "linux64", "macos")
 

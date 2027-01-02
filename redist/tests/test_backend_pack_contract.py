@@ -273,6 +273,21 @@ class BackendPackContractTests(unittest.TestCase):
         with self.assertRaisesRegex(contract.ContractError, "later than"):
             contract.validate_catalog(document)
 
+    def test_times_take_ascii_digits_only(self) -> None:
+        # The verifier (IsUtc) refuses any other digit, which \d would take
+        for why, digit in (("full-width", "\uff12"), ("Arabic-Indic", "\u0662")):
+            time = digit + "026-08-13T20:00:00Z"
+            for document, validate, field in (
+                (pack_manifest(), contract.validate_pack_manifest, "generated_utc"),
+                (plugin_manifest(), contract.validate_pack_manifest, "generated_utc"),
+                (catalog(), contract.validate_catalog, "generated_utc"),
+                (catalog(), contract.validate_catalog, "expires_utc"),
+            ):
+                document["signed"][field] = time
+                with self.subTest(why, kind=document["kind"], field=field):
+                    with self.assertRaisesRegex(contract.ContractError, f"{field} must use UTC"):
+                        validate(document)
+
     def test_trust_root_passes(self) -> None:
         contract.validate_trust_root(trust_root())
 
