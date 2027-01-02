@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -72,6 +73,25 @@ int main() {
 
     // Scores of the wrong size are refused.
     Check(!ComputeOneVsRestCurves(full, {0.5f}, 3).roc.success, "short scores refused");
+
+    // Restoring the original columns moves overlapping ranges when a
+    // leading class is empty. Scores and thresholds must stay paired.
+    const auto shifted = ComputeOneVsRestCurves({1, 2, 1, 2},
+        {0, 0.8f, 0.1f, 0, 0, 0.4f, 0.7f, 0, 0, 0.5f, 0.2f, 0, 0, 0.3f, 0.9f, 0}, 4);
+    Check(shifted.roc.success && shifted.pr.success && shifted.skipped == std::vector<size_t>{0, 3} &&
+              shifted.roc.class_thresholds[0].empty() && shifted.pr.class_thresholds[3].empty() &&
+              shifted.roc.class_auc[0] == 0 && shifted.pr.class_ap[0] == 0 &&
+              shifted.roc.class_thresholds[1].size() > 1 && shifted.roc.class_thresholds[1][1] == 0.8f &&
+              shifted.roc.class_thresholds[2].size() > 1 && shifted.roc.class_thresholds[2][1] == 0.9f &&
+              Near(shifted.roc.class_auc[1], 1.0) && Near(shifted.pr.class_ap[2], 1.0),
+          "leading and trailing gaps preserve curve coordinates and leave zero scores in skipped slots");
+    const size_t wrapped = (std::numeric_limits<size_t>::max)() / 2 + 2;
+    Check(!ComputeOneVsRestCurves({0, 1}, {1, 1}, wrapped).roc.success, "wrapped class width refused before allocation");
+    Check(!ComputeOneVsRestCurves({0, 1, -1}, std::vector<float>(6), 2).roc.success &&
+              !ComputeOneVsRestCurves({0, 1, 2}, std::vector<float>(6), 2).pr.success,
+          "out-of-range labels rejected before renumbering");
+    Check(!ComputeOneVsRestCurves({0, 1}, {1, NAN, 0, 1}, 2).roc.success,
+          "nonfinite scores rejected before sorting");
 
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

@@ -192,7 +192,7 @@ std::string ToolbarPanel::VerificationProgressText(const RouteQualificationProgr
 void ToolbarPanel::RenderComputeDeviceCards(
     const ComputeDeviceCardsContext& context) {
     const ui::Tokens& t = ui::CurrentTokens();
-    const auto snapshot = GetRouteQualificationSnapshot();
+    const auto& snapshot = device_evidence_;
     std::string verifying_backend;
     int verifying_device = -1;
     std::optional<ComputeVerifyProgress> verify_progress;
@@ -246,7 +246,7 @@ void ToolbarPanel::RenderComputeDeviceCards(
         device.execution_validated = cached.execution_validated;
         input.device = device;
 
-        if (cached.qualification_evidence_available && snapshot.has_value()) {
+        if (cached.qualification_evidence_available && snapshot) {
             for (const auto& record : snapshot->routes) {
                 if (record.type == input.type &&
                     record.device_id == input.device_id) {
@@ -304,7 +304,7 @@ void ToolbarPanel::RenderComputeDeviceCards(
     }
 
     std::optional<ComputeFastestRoute> fastest;
-    if (const auto recommended = RecommendFastestVerifiedRoute(snapshot)) {
+    if (const auto& recommended = fastest_route_) {
         fastest = ComputeFastestRoute{recommended->type, recommended->device_id,
                                       recommended->median_iteration_ms};
     }

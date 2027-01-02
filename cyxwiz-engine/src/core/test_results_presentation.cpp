@@ -1,11 +1,14 @@
 #include "test_results_presentation.h"
 
 #include "compiled_node_presentation.h"
+#include "roc_threshold_points.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <functional>
+#include <limits>
 #include <map>
 #include <numeric>
 
@@ -326,20 +329,25 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
         }
 
         const size_t samples = std::min(m.predictions.size(), m.ground_truth.size());
+        const bool indexable = samples <= static_cast<size_t>((std::numeric_limits<int>::max)());
         for (size_t i = 0; i < samples; ++i) {
             if (m.predictions[i] == m.ground_truth[i]) ++v.correct;
-            else v.mistakes.push_back(static_cast<int>(i));
+            else if (indexable) v.mistakes.push_back(static_cast<int>(i));
         }
         // The most confident mistakes first: the rows worth a look.
         if (m.confidences.size() >= samples)
             std::stable_sort(v.mistakes.begin(), v.mistakes.end(), [&m](int a, int b) {
-                return m.confidences[static_cast<size_t>(a)] > m.confidences[static_cast<size_t>(b)];
+                const float left = m.confidences[static_cast<size_t>(a)];
+                const float right = m.confidences[static_cast<size_t>(b)];
+                // Keep missing or invalid confidence last, in input order.
+                return left >= 0 && left <= 1 && (!(right >= 0 && right <= 1) || left > right);
             });
     }
 
     // A regression's kept rows: the bias (mean of predicted - true over every
     // target value) and the rows by their mean |error|, largest first.
-    if (const size_t rows = m.regression_mode ? RowsWithValues(m) : 0; rows > 0) {
+    if (const size_t rows = m.regression_mode ? RowsWithValues(m) : 0;
+        rows > 0 && rows <= static_cast<size_t>((std::numeric_limits<int>::max)())) {
         const size_t width = static_cast<size_t>(m.regression_width);
         // Keep rows with no measured targets last. NaN in the sort
         // comparison would also break the ordering of measured rows.
@@ -389,44 +397,50 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
     return v;
 }
 
-ThresholdFigures AtThreshold(const ROCCurveData& roc, int positives, int negatives, double threshold) {
+ThresholdFigures threshold_detail::AtPoint(const ROCCurveData& roc, int positives, int negatives, size_t at) {
     ThresholdFigures f;
-    f.threshold = threshold;
-    const size_t points = std::min({roc.fpr.size(), roc.tpr.size(), roc.thresholds.size()});
-    if (!roc.success || points == 0 || positives <= 0 || negatives <= 0) return f;
-    // Thresholds fall along the curve; the last point at or above `threshold`
-    // counts every score >= threshold as positive (point 0, +inf: none).
-    size_t at = 0;
-    for (size_t i = 1; i < points; ++i)
-        if (roc.thresholds[i] >= threshold) at = i;
-    f.tp = static_cast<int>(std::lround(roc.tpr[at] * positives));
-    f.fp = static_cast<int>(std::lround(roc.fpr[at] * negatives));
+    f.threshold = roc.thresholds[at];
+    f.tp = threshold_detail::Count(roc.tpr[at], positives);
+    f.fp = threshold_detail::Count(roc.fpr[at], negatives);
     f.fn = positives - f.tp;
     f.tn = negatives - f.fp;
     const double tp = f.tp, fp = f.fp, tn = f.tn, fn = f.fn;
     f.precision = tp + fp > 0 ? tp / (tp + fp) : 0.0;
     f.recall = tp / positives;
     f.specificity = tn / negatives;
-    f.f1 = f.precision + f.recall > 0.0 ? 2.0 * f.precision * f.recall / (f.precision + f.recall) : 0.0;
+    f.f1 = (2.0 * tp) / (2.0 * tp + fp + fn);
     f.balanced_accuracy = (f.recall + f.specificity) / 2.0;
     const double d = std::sqrt((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn));
     f.mcc = d > 0.0 ? (tp * tn - fp * fn) / d : 0.0;
-    f.accuracy = (tp + tn) / static_cast<double>(positives + negatives);
+    f.accuracy = (tp + tn) / (static_cast<double>(positives) + negatives);
     f.ok = true;
     return f;
 }
 
+ThresholdFigures AtThreshold(const ROCCurveData& roc, int positives, int negatives, double threshold) {
+    ThresholdFigures f;
+    if (!std::isnan(threshold) && threshold_detail::PointCount(roc, positives, negatives)) {
+        // The last point >= threshold includes every tied score. Point 0
+        // represents no positive predictions above the highest score.
+        const auto first = roc.thresholds.begin() + 1;
+        const auto below = std::upper_bound(first, roc.thresholds.end(), threshold, std::greater<double>());
+        f = threshold_detail::AtPoint(roc, positives, negatives, static_cast<size_t>(below - first));
+    }
+    f.threshold = threshold;
+    return f;
+}
+
 double BestF1Threshold(const ROCCurveData& roc, int positives, int negatives) {
-    const size_t points = std::min({roc.fpr.size(), roc.tpr.size(), roc.thresholds.size()});
+    const size_t points = threshold_detail::PointCount(roc, positives, negatives);
     double best = NAN, best_f1 = -1.0;
     // From the lowest score up, so a tie keeps the lowest.
-    for (size_t i = points; i-- > 1;) {
-        const ThresholdFigures f = AtThreshold(roc, positives, negatives, roc.thresholds[i]);
-        if (f.ok && f.f1 > best_f1) {
+    threshold_detail::ForEachScore(roc, points, [&](size_t i) {
+        const ThresholdFigures f = threshold_detail::AtPoint(roc, positives, negatives, i);
+        if (f.f1 > best_f1) {
             best_f1 = f.f1;
             best = roc.thresholds[i];
         }
-    }
+    });
     return best;
 }
 
@@ -470,6 +484,8 @@ std::vector<MistakePair> MistakePairs(const TestingMetrics& m) {
 std::string ErrorsHeadline(const TestingMetrics& m, const View& v) {
     const size_t samples = std::min(m.predictions.size(), m.ground_truth.size());
     if (samples == 0) return "No predictions were kept for this run.";
+    if (samples > static_cast<size_t>((std::numeric_limits<int>::max)()))
+        return "Too many test rows for the interactive error list.";
     const size_t wrong = v.mistakes.size();
     if (wrong == 0) return "None of the " + Count(static_cast<long long>(samples)) + " test rows is wrong.";
     char right[32];

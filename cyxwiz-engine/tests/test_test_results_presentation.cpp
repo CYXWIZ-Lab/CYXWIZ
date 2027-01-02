@@ -126,6 +126,10 @@ void CheckOverview() {
     TestingMetrics swapped = SentimentRun(true);
     swapped.confidences = {0.40f, 0.95f, 0.34f, 0.9f};
     Check(BuildView(swapped, nullptr).mistakes == std::vector<int>({1, 0}), "mistakes: most confident first");
+    swapped.confidences[0] = std::numeric_limits<float>::quiet_NaN();
+    Check(BuildView(swapped, nullptr).mistakes == std::vector<int>({1, 0}), "finite confidence precedes missing scores");
+    swapped.confidences[1] = -1.0f;
+    Check(BuildView(swapped, nullptr).mistakes == std::vector<int>({0, 1}), "invalid confidences keep test order");
 }
 
 // The Test Evaluation node's tables (TOFIX157): the panel's figures and order.
@@ -217,6 +221,10 @@ void CheckRegressionRows() {
     const View empty = BuildView(m, nullptr);
     Check(empty.largest_errors == std::vector<int>({0, 1, 2}) &&
               (empty.facts.empty() || empty.facts.back().first != "Bias"), "no bias without measurements");
+    m.regression_truth.pop_back();
+    m.regression_predictions.assign(m.regression_truth.size(), 0.0f);
+    Check(BuildView(m, nullptr).largest_errors.empty() && std::isnan(RegressionRSquared(m)),
+          "incomplete regression samples cannot report partial figures");
     m.regression_truth.clear();
     m.regression_predictions.clear();
     Check(BuildView(m, nullptr).largest_errors.empty(), "no kept rows: no largest errors");
@@ -356,6 +364,11 @@ void CheckThresholds() {
     Check(Near(female.roc.auc, j["auc_female"].get<double>(), Curve(1e-6)), "AUC (FEMALE) " + Num(female.roc.auc));
     Check(female.positives == male.negatives && female.negatives == male.positives, "FEMALE counts");
     Check(!AtThreshold(male.roc, 0, 10, 0.5).ok, "no positives: no figures");
+    auto partial_curves = m;
+    partial_curves.class_probabilities.pop_back();
+    Check(!CurvesForClass(partial_curves, 0, female, error), "opposite class needs complete score rows");
+    partial_curves.roc->tpr.pop_back();
+    Check(!CurvesForClass(partial_curves, 1, male, error), "misaligned binary plot coordinates refused");
 }
 
 // The classification fixtures' binary and threshold cases (scikit-learn,
@@ -455,6 +468,10 @@ void CheckTableAsTest() {
                   Near(curves.roc.auc, j["auc"][classes[static_cast<size_t>(c)]].get<double>(), Curve(1e-6)),
               "AUC " + classes[static_cast<size_t>(c)] + " " + Num(curves.roc.auc));
     }
+    auto incomplete = m;
+    incomplete.pr->class_ap.clear();
+    ClassCurves missing_curve;
+    Check(!CurvesForClass(incomplete, 1, missing_curve, error), "missing per-class AP refused");
     // The prefix is case-insensitive, the class name following it is not.
     // The table is still in reverse class order.
     auto mixed_fields = fields;

@@ -669,6 +669,13 @@ std::atomic<uint64_t> g_device_enumerations{0};
 
 uint64_t detail::DeviceEnumerationCount() { return g_device_enumerations.load(); }
 
+bool detail::HasSelectableArrayFireDevice(DeviceType type) {
+    if (!IsArrayFireBackendBuilt(type)) return false;
+    ScopedArrayFireDeviceState restore_state;
+    ProductionArrayFireProbeAdapter adapter;
+    return ProbeSelectableArrayFireDevice(adapter, type);
+}
+
 std::vector<DeviceInfo> Device::GetAvailableDevices() {
     ++g_device_enumerations;
     std::vector<DeviceInfo> devices;

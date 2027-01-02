@@ -67,6 +67,9 @@ public:
 
     // Refresh device list (call when user requests refresh)
     void RefreshDevices();
+    // Rebuild the display from the published inventory, retaining any
+    // outstanding explicit request to probe hardware.
+    void InvalidateDeviceEvidence() { devices_initialized_ = false; }
 
 private:
     bool show_window_;
@@ -75,6 +78,7 @@ private:
     // Cached device list to avoid querying on every frame
     std::vector<CachedDeviceInfo> cached_devices_;
     bool devices_initialized_ = false;
+    bool refresh_devices_requested_ = false;
     NodeEditor* editor_ = nullptr;
 };
 

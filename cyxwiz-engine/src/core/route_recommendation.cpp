@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <optional>
 #include <string>
 #include <vector>
@@ -129,7 +130,8 @@ RouteRecommendationResult RecommendExecutionRoutes(
 
 std::optional<RoutePerformanceRecommendation>
 RecommendFastestVerifiedRoute(
-    const std::optional<RouteQualificationSnapshot>& qualification) {
+    const std::optional<RouteQualificationSnapshot>& qualification,
+    const std::function<bool(DeviceType, int)>& eligible) {
     if (!qualification.has_value()) return std::nullopt;
 
     const RouteQualificationRecord* fastest = nullptr;
@@ -139,7 +141,9 @@ RecommendFastestVerifiedRoute(
             route.benchmark_id != kRoutePerformanceBenchmarkId ||
             route.benchmark_sample_count <= 0 ||
             route.benchmark_iterations_per_sample <= 0 ||
-            !(route.benchmark_median_iteration_ms > 0.0)) {
+            !std::isfinite(route.benchmark_median_iteration_ms) ||
+            !(route.benchmark_median_iteration_ms > 0.0) ||
+            (eligible && !eligible(route.type, route.device_id))) {
             continue;
         }
         if (!SuggestedForTraining(route.type)) {

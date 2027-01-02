@@ -50,6 +50,22 @@ public:
                                                    int device_id) = 0;
 };
 
+// The SDK availability checks ask whether this backend would contribute
+// any device to the inventory. A count alone is insufficient: selecting an
+// index can fail. Metadata, including unsupported properties, never excludes
+// a selectable device. Leave its collection to the full inventory below.
+inline bool ProbeSelectableArrayFireDevice(ArrayFireProbeAdapter& adapter, DeviceType type) {
+    if (!adapter.SelectBackend(type).success) return false;
+    const auto enumeration = adapter.GetDeviceCount(type);
+    if (!enumeration.status.success) return false;
+    for (int id = 0; id < enumeration.count; ++id) {
+        if (adapter.SelectDevice(type, id).success) return true;
+    }
+    return false;
+}
+
+CYXWIZ_API bool HasSelectableArrayFireDevice(DeviceType type);
+
 inline void RecordProbeFailure(DeviceInventoryProbeResult& result,
                                DeviceType type,
                                int device_id,

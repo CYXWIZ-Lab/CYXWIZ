@@ -13,6 +13,8 @@
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/execution_placement_plan.h"
 #include "../src/core/provider_placement.h"
+#include "../src/core/route_recommendation.h"
+#include "../src/gui/compute_device_inventory.h"
 #include "../src/core/rl_graph_compile.h"
 #include "../src/core/rl_placement_plan.h"
 #include "../src/core/rl/learner_networks.h"
@@ -20,6 +22,7 @@
 #include "../src/core/training_trace_collector.h"
 #include "../src/gui/loaders/data_loader.h"
 #include "oracle/oracle_test.h"
+#include "route_qualification_test_fixture.h"
 
 #include <cyxwiz/layers/recurrent.h>
 #include <cyxwiz/neural_provider.h>
@@ -447,6 +450,78 @@ cyxwiz::DeviceInfo InventoryDevice(cyxwiz::DeviceType type, int device_id, const
     return device;
 }
 
+void TestDeviceInventoryForDisplay() {
+    using namespace cyxwiz;
+    const auto first = InventoryDevice(DeviceType::CUDA, 0, "gpu0");
+    const auto second = InventoryDevice(DeviceType::CUDA, 1, "gpu1");
+    const std::vector<DeviceInfo> previous{first, second};
+    const auto before = detail::DeviceEnumerationCount();
+    RefreshExecutionRouteResolution(previous);
+    const auto display = DeviceInventoryForDisplay(false);
+    Check(display.size() == 2 && display[0].physical_fingerprint == "gpu0" &&
+              detail::DeviceEnumerationCount() == before,
+          "first display uses the existing inventory without probing again");
+    Check(RefreshedDeviceCandidate(previous, 1, {second, first}) == 0,
+          "the same candidate follows its new list position");
+    auto replacement = InventoryDevice(DeviceType::CUDA, 1, "other");
+    Check(RefreshedDeviceCandidate(previous, 1, {first, replacement}) == -1 &&
+              RefreshedDeviceCandidate(previous, 1, {first}) == -1 &&
+              RefreshedDeviceCandidate(previous, -1, previous) == -1 &&
+              RefreshedDeviceCandidate(previous, 2, previous) == -1,
+          "missing, replaced and invalid candidate selections are cleared");
+    replacement = second;
+    replacement.physical_fingerprint_known = false;
+    Check(RefreshedDeviceCandidate(previous, 1, {replacement}) == -1,
+          "an unconfirmed identity never inherits a pending selection");
+    auto snapshot = test::MakeQualifiedRouteSnapshot(previous);
+    for (auto& record : snapshot.routes) {
+        record.benchmark_id = kRoutePerformanceBenchmarkId;
+        record.benchmark_sample_count = 1;
+        record.benchmark_iterations_per_sample = 1;
+        record.benchmark_median_iteration_ms = 1.0 + record.device_id;
+    }
+    const auto fastest = RecommendFastestVerifiedRoute(snapshot);
+    const auto eligible = RecommendFastestVerifiedRoute(snapshot, [&](DeviceType type, int id) {
+        return type == second.type && id == second.device_id;
+    });
+    Check(fastest && fastest->device_id == 0 && eligible && eligible->device_id == 1 &&
+              !RecommendFastestVerifiedRoute(snapshot, [](DeviceType, int) { return false; }),
+          "exclude unavailable or unverified routes before ranking remaining benchmarks");
+    const auto fresh = DeviceInventoryForDisplay(true);
+    const auto again = DeviceInventoryForDisplay(false);
+    Check(detail::DeviceEnumerationCount() == before + 1 && fresh.size() == again.size(),
+          "manual refresh enumerates once and republishes the current inventory");
+}
+
+void TestCpuRecoveryNeedsItsOwnQualification() {
+    using namespace cyxwiz;
+    const auto before = detail::DeviceEnumerationCount();
+    const auto gpu = InventoryDevice(DeviceType::CUDA, 0, "test-gpu");
+    const auto cpu = InventoryDevice(DeviceType::CPU, 0, "test-cpu");
+    const std::optional<RouteQualificationSnapshot> snapshot =
+        test::MakeQualifiedRouteSnapshot({gpu, cpu});
+
+    // A qualified GPU can still fail to activate. Even an earlier CPU pass
+    // cannot make a CPU missing from today's inventory a recovery target.
+    auto decision = EvaluateRouteQualification(gpu, snapshot);
+    Check(decision.qualified, "the requested GPU had passed verification before activation failed");
+    auto recovery = ResolveQualifiedCpuRecovery({gpu}, snapshot, decision);
+    Check(!recovery && !decision.qualified && !decision.evidence_available &&
+              decision.message.find("CPU recovery route is not present") != std::string::npos,
+          "missing CPU cannot inherit the GPU verdict or use an absent device");
+
+    recovery = ResolveQualifiedCpuRecovery({gpu, cpu}, snapshot, decision);
+    Check(recovery && *recovery == 0 && decision.qualified && decision.matrix_id == snapshot->matrix_id,
+          "CPU device zero recovers with its own evidence in the same matrix");
+    const auto replacement = InventoryDevice(DeviceType::CPU, 0, "replacement-cpu");
+    recovery = ResolveQualifiedCpuRecovery({gpu, replacement}, snapshot, decision);
+    Check(!recovery && !decision.qualified, "another CPU at the same index needs its own verification");
+    recovery = ResolveQualifiedCpuRecovery({gpu, cpu}, std::nullopt, decision);
+    Check(!recovery && !decision.qualified && !decision.evidence_available,
+          "an unverified CPU is never a recovery target");
+    Check(before == detail::DeviceEnumerationCount(), "recovery uses the preflight inventory without probing again");
+}
+
 void TestStartupDeviceReorder() {
     using namespace cyxwiz;
     const auto original = Device::GetProcessDevice();
@@ -751,6 +826,8 @@ void TestRunTarget() {
           "Compile's provider target is the route chosen in Preferences > Devices");
     TestCompileTargetNeverEnumerates();
     TestStartupDeviceReorder();
+    TestDeviceInventoryForDisplay();
+    TestCpuRecoveryNeedsItsOwnQualification();
 }
 
 // The Adam part of an RL run's compute path once the joint step failed on
