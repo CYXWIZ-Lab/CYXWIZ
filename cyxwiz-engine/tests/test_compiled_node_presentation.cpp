@@ -158,7 +158,7 @@ void CheckUnknownShape() {
               card.output_memory);
 }
 
-// A loss on a named part of a paired speech set (TOFIX251 251.14): what it
+// A loss on a pin of the Data Loader (TOFIX251 251.14): what it
 // averages over and what it compares with; a table run's loss shows neither.
 void CheckPaddedTargetLossCard() {
     gui::MLNode speech;
@@ -190,8 +190,8 @@ void CheckPaddedTargetLossCard() {
         return std::string("(none)");
     };
     const auto card = cyxwiz::BuildCompiledNodeCard({speech, loss}, {}, 4, inputs);
-    Check(detail(card, "Reduction") == "mean over real tokens (the text lengths)",
-          "the durations loss averages over real tokens: " + detail(card, "Reduction"));
+    Check(detail(card, "Reduction") == "mean over the real steps of each row",
+          "the durations loss averages over real steps: " + detail(card, "Reduction"));
     Check(detail(card, "Target") == "'durations' of 'Speech', as log(1 + target)",
           "it compares with log(1 + durations): " + detail(card, "Target"));
 
@@ -199,9 +199,9 @@ void CheckPaddedTargetLossCard() {
     config.fields.front().type = cyxwiz::kSoundType;
     loss.parameters = {{"reduction", "sum"}};
     const auto audio = cyxwiz::BuildCompiledNodeCard({speech, loss}, {}, 4, inputs);
-    Check(detail(audio, "Reduction") == "sum over real frames (the audio lengths)" &&
+    Check(detail(audio, "Reduction") == "sum over the real steps of each row" &&
               detail(audio, "Target") == "'audio' of 'Speech'",
-          "the audio loss sums over real frames: " + detail(audio, "Reduction") + ", " + detail(audio, "Target"));
+          "the audio loss sums over real steps: " + detail(audio, "Reduction") + ", " + detail(audio, "Target"));
 
     config.fields.front().name = "speaker";
     config.fields.front().type = cyxwiz::kCategoryType;

@@ -2784,7 +2784,7 @@ int main() {
           "multi-input graph with two dataset sources feeding one loss should be invalid");
     Check(HasIssueText(config, "Rows of two files are not joined"),
           "multi-input graph should report single dataset-source training contract");
-    Check(HasIssueText(config, "give several inputs from one Data Input (a paired speech set has one pin per part)"),
+    Check(HasIssueText(config, "give several inputs from one Data Input (a table whose Data Loader has a pin for each)"),
           "multi-input graph should point to one Data Input's several pins");
 
     // A second Data Input into a Linear Projection's Matrix pin is that
