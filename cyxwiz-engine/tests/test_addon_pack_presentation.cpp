@@ -1512,7 +1512,8 @@ void TestNeededAddOnAlreadyInstalled() {
 
 // A needed add-on that is damaged while the catalog's pack of it cannot
 // replace it: the needing add-on says so, and the plan never refuses a tick
-// with words about a pack the user did not choose.
+// with words about a pack the user did not choose. Its own card says that it
+// is damaged and why it cannot be repaired now.
 void TestDamagedNeedTheCatalogCannotRepair() {
     const auto damage = [](std::vector<cyxwiz::BackendPackManagerRecord> records) {
         for (auto& record : records) {
@@ -1527,17 +1528,37 @@ void TestDamagedNeedTheCatalogCannotRepair() {
     same_version.catalog_entry.pack_id = same_version.manifest->pack_id = "robot-worlds-rebuilt";
     auto same_pack = AddOn(kWorlds, {}, "2");
     same_pack.manifest->archive.size = 4096;
+    const std::string older = "The catalog offers an older version, so the installed version stays.";
+    const std::string not_comparable =
+        "The catalog's version cannot be compared safely with the installed one, so the installed version stays.";
+    const std::string other_engine =
+        "The catalog's version is built for a different CyxWiz Engine release, so the installed version stays "
+        "until the CPU Engine is updated.";
+    const std::string installed_from = "Repair needs the signed pack it was installed from";
     const struct {
         const char* why;
         cyxwiz::runtime::VerifiedBackendPackCatalogRecord offered;
-    } cases[] = {{"an older version", AddOn(kWorlds)},
-                 {"the same version in another pack", same_version},
-                 {"the same pack with other content", same_pack},
-                 {"a version that cannot be compared", AddOn(kWorlds, {}, "2-beta")}};
-    for (const auto& [why, offered] : cases) {
+        std::string update_words;  // the card of the undamaged add-on
+        std::string no_repair;     // the card of the damaged one
+    } cases[] = {{"an older version", AddOn(kWorlds), older, installed_from + ". " + older},
+                 {"the same version in another pack", same_version, not_comparable,
+                  installed_from + ". " + not_comparable},
+                 {"the same pack with other content", same_pack, not_comparable,
+                  installed_from + "; the catalog has another one now."},
+                 {"a version that cannot be compared", AddOn(kWorlds, {}, "2-beta"), not_comparable,
+                  installed_from + ". " + not_comparable},
+                 {"a version for another Engine", AddOn(kWorlds, {}, "3", "cyxwiz-base-0.1.0-1-win64-x86_64"),
+                  other_engine, installed_from + ". " + other_engine}};
+    const std::string damage_words = std::filesystem::path("bin/worlds.dll").make_preferred().string() +
+                                     " does not match its signed package, so the Engine does not load ";
+    for (const auto& [why, offered, update_words, no_repair] : cases) {
         const auto healthy = AddOnRecords({AddOn(kEditor, {kWorlds}), offered}, {AddOn(kWorlds, {}, "2")});
         Check(PlanFor(healthy, {PackOf(kEditor)}).plugin_pack_ids == Lines{PackOf(kEditor)},
               std::string("Undamaged, the installed one is enough: ") + why);
+        const auto intact = Card(InstallerCards(healthy, {}), kWorlds);
+        Check(intact.status == cyxwiz::AddOnCardStatus::UpdateBlocked && intact.explanation == update_words &&
+                  intact.can_uninstall,
+              std::string("and its own card says the update is blocked, for ") + why + ": " + intact.explanation);
         const auto damaged = damage(healthy);
         const auto card = Card(InstallerCards(damaged, {}), kEditor);
         Check(card.status == cyxwiz::AddOnCardStatus::Unavailable && !card.can_select &&
@@ -1550,8 +1571,22 @@ void TestDamagedNeedTheCatalogCannotRepair() {
                       "World Editor needs the Robot Worlds add-on, which is damaged and cannot be repaired now.",
               std::string("and so does the plan, for ") + why + ": " + plan.message);
         const auto own = Card(InstallerCards(damaged, {}), kWorlds);
-        Check(!own.can_select && !own.can_repair && own.can_uninstall,
-              std::string("Its own card offers no repair the plan would refuse, for ") + why);
+        Check(own.status == cyxwiz::AddOnCardStatus::Damaged && own.status_text == "Damaged" &&
+                  own.tone == cyxwiz::InstallerPackPresentationTone::Danger &&
+                  own.explanation == damage_words + "this add-on.",
+              std::string("Its own card says it is damaged, for ") + why + ": " + own.status_text + ", " +
+                  own.explanation);
+        Check(own.select_disabled_reason == no_repair && own.box_tooltip == no_repair && own.action_hint.empty(),
+              std::string("and why it cannot be repaired now, for ") + why + ": " + own.select_disabled_reason);
+        Check(!own.can_select && !own.checked && !own.can_repair && own.can_uninstall &&
+                  own.installed_pack_id == PackOf(kWorlds, "2"),
+              std::string("It offers no repair the plan would refuse, only the uninstall, for ") + why);
+        const auto engine = Card(EngineCards(damaged), kWorlds);
+        Check(engine.status == cyxwiz::AddOnCardStatus::Damaged && engine.explanation == damage_words + "it." &&
+                  engine.action_hint == no_repair && !engine.can_repair && !engine.can_install &&
+                  engine.can_uninstall,
+              std::string("The Engine's card says the same, for ") + why + ": " + engine.explanation + " " +
+                  engine.action_hint);
     }
     // A newer version repairs it
     const auto newer = damage(AddOnRecords({AddOn(kEditor, {kWorlds}), AddOn(kWorlds, {}, "3")},
@@ -1580,32 +1615,46 @@ void TestTicksAfterTheCatalogChanged() {
     const struct {
         const char* why;
         AddOns offered;
+        // Kept, the tick would leave a box that nobody can change: the needed
+        // add-on's, held, or its own. A pack with no card leaves none.
+        bool stuck;
     } gone[] = {
         {"built for another Engine",
-         {AddOn(kEditor, {kWorlds}, "1", "cyxwiz-base-0.1.0-1-win64-x86_64"), AddOn(kWorlds)}},
-        {"blocked", {with_status(cyxwiz::runtime::BackendPackSupportStatus::Blocked), AddOn(kWorlds)}},
+         {AddOn(kEditor, {kWorlds}, "1", "cyxwiz-base-0.1.0-1-win64-x86_64"), AddOn(kWorlds)},
+         true},
+        {"blocked", {with_status(cyxwiz::runtime::BackendPackSupportStatus::Blocked), AddOn(kWorlds)}, true},
         {"for testing only",
-         {with_status(cyxwiz::runtime::BackendPackSupportStatus::Diagnostic), AddOn(kWorlds)}},
-        {"its signed details cannot be verified", {unverified, AddOn(kWorlds)}},
-        {"no longer listed", {AddOn(kWorlds)}},
-        {"replaced by another version", {AddOn(kEditor, {kWorlds}, "2"), AddOn(kWorlds)}},
-        {"its need is no longer offered", {AddOn(kEditor, {kWorlds})}},
+         {with_status(cyxwiz::runtime::BackendPackSupportStatus::Diagnostic), AddOn(kWorlds)},
+         true},
+        {"its signed details cannot be verified", {unverified, AddOn(kWorlds)}, false},
+        {"no longer listed", {AddOn(kWorlds)}, false},
+        {"replaced by another version", {AddOn(kEditor, {kWorlds}, "2"), AddOn(kWorlds)}, false},
+        {"its need is no longer offered", {AddOn(kEditor, {kWorlds})}, true},
     };
-    for (const auto& [why, catalog] : gone) {
+    const auto any_stuck = [](const std::vector<cyxwiz::AddOnCardView>& cards) {
+        return std::any_of(cards.begin(), cards.end(), [](const auto& card) {
+            return card.held || (card.checked && !card.can_select);
+        });
+    };
+    for (const auto& [why, catalog, stuck] : gone) {
         const auto records = AddOnRecords(catalog);
-        const auto standing = Standing(records, ticked);
-        Check(standing.empty(), std::string("The tick goes: ") + why);
-        for (const auto& card : InstallerCards(records, standing)) {
-            Check(!card.held && !(card.checked && !card.can_select),
-                  std::string("No box is left ticked or held for good: ") + why + " / " + card.title);
+        Check(any_stuck(InstallerCards(records, both)) == stuck,
+              std::string("What the tick does to the boxes when it is kept: ") + why);
+        Check(!PlanFor(records, both).valid, std::string("Kept, it has the plan refused: ") + why);
+        Check(Standing(records, ticked).empty(), std::string("The tick goes: ") + why);
+        // The user's own tick of the needed add-on stays while it is offered
+        const bool worlds_offered = catalog.back().manifest->plugin_id == kWorlds;
+        const auto standing = Standing(records, both);
+        Check(standing == (worlds_offered ? std::set<std::string>{PackOf(kWorlds)} : std::set<std::string>{}),
+              std::string("It goes alone: ") + why);
+        Check(!any_stuck(InstallerCards(records, standing)),
+              std::string("No box is left ticked or held for good: ") + why);
+        if (worlds_offered) {
+            const auto plan = PlanFor(records, standing);
+            Check(plan.valid && plan.plugin_pack_ids == Lines{PackOf(kWorlds)},
+                  std::string("The other add-on can be installed: ") + why + ": " + plan.message);
         }
-        Check(PlanFor(records, {PackOf(kWorlds)}).valid || catalog.size() == 1,
-              std::string("Another add-on can be installed: ") + why);
     }
-    const auto with_worlds = AddOnRecords(gone[0].offered);
-    Check(Standing(with_worlds, both) == std::set<std::string>{PackOf(kWorlds)} &&
-              Card(InstallerCards(with_worlds, Standing(with_worlds, both)), kWorlds).can_select,
-          "The user's tick of the needed add-on stays, and is free");
 
     // An update the installed version no longer takes
     const auto refused = AddOnRecords({AddOn(kEditor)}, {AddOn(kEditor, {}, "2")});

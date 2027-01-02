@@ -404,6 +404,19 @@ std::string DamagedExplanation(const BackendPackManagerRecord& record,
                        : "");
 }
 
+// Why the catalog's pack cannot repair a damaged add-on. The record is active
+// when that pack has the installed one's id.
+std::string NoRepairReason(const BackendPackManagerRecord& record) {
+    if (!IsUpdateRefused(record)) {
+        return "Repair needs its signed pack in the catalog; it is not offered "
+               "now.";
+    }
+    const std::string needed =
+        "Repair needs the signed pack it was installed from";
+    return record.active ? needed + "; the catalog has another one now."
+                         : needed + ". " + AddOnUpdateWords(record);
+}
+
 // An installed add-on whose files differ from its signed package: the
 // Engine does not load it. Ticked (the Installer) it is repaired from its
 // signed pack; the Engine's card opens the Installer with it ticked.
@@ -422,11 +435,7 @@ void BuildDamagedCard(AddOnCardView& card, const BackendPackManagerRecord& recor
         // Under the Installer's box; the Engine's card has none
         (context == AddOnCardContext::Installer ? card.select_disabled_reason
                                                 : card.action_hint) =
-            IsUpdateRefused(record)
-                ? "Repair needs the signed pack it was installed from; the "
-                  "catalog has another one now."
-                : "Repair needs its signed pack in the catalog; it is not "
-                  "offered now.";
+            NoRepairReason(record);
     }
 }
 
@@ -659,9 +668,10 @@ AddOnCardView BuildCard(const std::string& plugin_id,
     const bool selectable = CanPlanInstallPack(*record);
     const bool picked = selected != nullptr;
 
-    // Damaged: the installed pack itself (not an update to another pack).
-    if (record->installed && record->active && !record->update_available &&
-        IsDamagedAddOn(*record)) {
+    // Damaged, and no newer version in the catalog to replace it: repaired
+    // from its own pack, or not now when the catalog has only a pack that the
+    // update policy refuses.
+    if (!record->update_available && IsDamagedAddOn(*record)) {
         BuildDamagedCard(card, *record, picked, selectable, context);
         if (selectable) ApplyNeeds(card, *record, selected, records, context);
         return card;

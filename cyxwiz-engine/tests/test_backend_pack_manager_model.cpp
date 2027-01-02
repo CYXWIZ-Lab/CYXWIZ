@@ -1400,6 +1400,14 @@ void TestPlanInstallsByNeed() {
                repair.message.ends_with("com.example.z-worlds add-on, which is "
                                         "damaged and cannot be repaired now.")),
           "The plan names the need, not the update policy: " + repair.message);
+    // Ticked itself, it is refused in the policy's words
+    cyxwiz::BackendPackInstallerSelection itself;
+    itself.valid = true;
+    itself.pack_ids = {"z-worlds-v1"};
+    const auto update = cyxwiz::BuildBackendPackInstallerPlan(itself, damaged);
+    Check(update.valid != refused &&
+              (update.message == "The update policy's words") == refused,
+          "A ticked pack that the update policy refuses: " + update.message);
   }
 
   RecordingInstallerPlatform failing;

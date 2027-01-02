@@ -66,7 +66,7 @@ without them passes nothing, and the installer uses its own catalog.
 | --- | --- |
 | Optional / Selected | Offered by the signed catalog; ticked or not |
 | Installed | The Engine loads it at start, after checking every file against its signed package. To turn it off for a while, use [Apps > Plugin Manager](../main-window/plugin-manager.md) |
-| Damaged | A file of the installed add-on differs from its signed package (changed, missing, or one more), so the Engine does not load it. Tick it in the installer (it reads **Repair selected**) to put the signed files back |
+| Damaged | A file of the installed add-on differs from its signed package (changed, missing, or one more), so the Engine does not load it. Tick it in the installer (it reads **Repair selected**) to put the signed files back. When it cannot be repaired now, the card says why |
 | Update available | A newer signed package exists; tick the add-on to install it |
 | Update blocked | The catalog offers an older or conflicting package, or one built for another CyxWiz Engine release; the installed one stays |
 | Comes with the Engine update | The CPU Engine update in this installation reinstalls it for the new release; nothing to tick |
@@ -147,7 +147,8 @@ When the new version of an installed add-on needs one you do not have, the
 update installs that one too. When an add-on it needs has no version for the
 new release yet, or the new versions need each other in a circle, the update
 does not reinstall it either: the warning counts it and says why, and its card
-names the add-on that is missing.
+names the add-on that is missing. In a circle nothing is missing: the card says
+that the add-ons need each other, and names them.
 
 An add-on that is not installed cannot be added in the same run as a CPU
 Engine update: its card reads **After the Engine update** and cannot be
@@ -182,8 +183,10 @@ To repair it:
    verified at start*.
 
 When the catalog has no package to repair it from, or an add-on it needs
-cannot be installed, the card says which and offers no repair. You can still
-uninstall it.
+cannot be installed, the card still reads **Damaged**, says why it cannot be
+repaired now (for example that the catalog offers an older version) and offers
+no repair. You can still uninstall it. When the catalog has a newer version,
+the card reads **Update available**: the update replaces the damaged files.
 
 A verified add-on's Plugin Manager card shows *Signed add-on, verified at
 start* and its package version; **Details** lists the pack, how many files
