@@ -26,13 +26,20 @@ namespace cyxwiz::core {
 // Returns the program's exit code, or -1 when it could not start.
 int RunHidden(const std::vector<std::string>& args, std::string* output = nullptr);
 
-// What closes a program in, on Windows: an AppContainer. It gets to the files and folders that were
-// opened to the container or to the capability, and to those that Windows opens to every container.
-// It starts no program, and gets to no network, no clipboard and no window of others.
+// What closes a program in. It starts no program, and gets to no network, no window of others and
+// no other program of its user.
+// On Windows an AppContainer: it gets to the files and folders that were opened to the container or
+// to the capability, and to those that Windows opens to every container.
+// On Linux Landlock and a filter of system calls: it gets to what is named here, and to nothing else.
 struct ClosedIn {
     std::string container;     // the SID of a container that is registered, as text
     std::string capability;    // the SID of a capability that the program has, as text
-    std::uint64_t memory = 0;  // the bytes that it may take
+    // The bytes that it may take; 0: no limit (Linux only). Linux counts what it may write, the whole stack of
+    // each thread too; memory that it made read only since counts no more there.
+    std::uint64_t memory = 0;
+    std::vector<std::filesystem::path> reads{};    // folders with all in them, and files; the program is one of them
+    std::vector<std::filesystem::path> writes{};   // folders that it may read, write and change, with all in them
+    std::vector<std::filesystem::path> devices{};  // files that it may read and write, and never make or delete
 };
 
 struct ChildProgramStart {

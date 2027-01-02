@@ -93,6 +93,49 @@ std::uint64_t BytesOf(const fs::path& path, [[maybe_unused]] bool& all) {
 #endif
 }
 
+#ifndef _WIN32
+// A folder with all in it, whoever it lets in and however deep it is: each folder in it is moved up
+// to the top before it is emptied, so no path becomes too long. `remove` deletes one thing.
+template <class Remove>
+void DeleteFolder(const fs::path& top, Remove remove) {
+    const auto open = [](const fs::path& folder) {
+        std::error_code stays_closed;
+        fs::permissions(folder, fs::perms::owner_all, fs::perm_options::add | fs::perm_options::nofollow, stays_closed);
+    };
+    std::size_t moved = 0;
+    std::vector<fs::path> folders{top};
+    open(top);
+    while (!folders.empty()) {
+        const auto folder = std::move(folders.back());
+        folders.pop_back();
+        std::vector<fs::path> files;
+        std::error_code ec;
+        for (fs::directory_iterator at(folder, ec), end; !ec && at != end; at.increment(ec)) files.push_back(at->path());
+        for (const auto& path : files) {
+            std::error_code gone;
+            if (fs::symlink_status(path, gone).type() != fs::file_type::directory) {
+                remove(path);
+                continue;
+            }
+            open(path);
+            if (folder == top) {
+                folders.push_back(path);
+                continue;
+            }
+            std::error_code taken;
+            fs::path up;
+            do {
+                up = top / std::to_string(moved++);
+                fs::rename(path, up, taken);
+            } while (taken == std::errc::directory_not_empty || taken == std::errc::file_exists || taken == std::errc::not_a_directory);
+            if (!taken) folders.push_back(up);
+        }
+        if (folder != top) remove(folder);
+    }
+    remove(top);
+}
+#endif
+
 std::mutex g_used_mutex;
 std::multiset<fs::path> g_used;
 
@@ -148,7 +191,11 @@ void DeleteOfJob(const fs::path& path) {
     const auto whole = WholePath(path);
     std::error_code has_more;
     if (fs::remove(whole, has_more) || !has_more) return;  // a file, a link, an empty folder, or nothing
+#ifdef _WIN32
     GoThrough(whole, remove);
+#else
+    DeleteFolder(whole, remove);
+#endif
     if (!stays.empty()) {
         spdlog::warn("What a job left cannot be deleted now: {} ({}). If it stays, an administrator of this computer can "
                      "delete it", PathText(stays), core::Utf8(why.message()));

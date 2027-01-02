@@ -118,7 +118,7 @@ bool AllocationPanel::CheckOf(pb::NodeDevice& device, int index) {
     const auto& t = ui::CurrentTokens();
     auto& choice = *device.mutable_choice();
     if (choice.not_closed_in()) {
-        if (SentenceWithLink(t.warning, "Jobs on it are not closed in: they have all the rights of your Windows account.",
+        if (SentenceWithLink(t.warning, "Jobs on it are not closed in: they have all the rights of your account on this computer.",
                              "Close them in", !applying_)) {
             choice.set_not_closed_in(false);
             if (OnlyOpen(device)) choice.set_is_enabled(false);

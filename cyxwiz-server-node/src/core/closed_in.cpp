@@ -31,6 +31,9 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "userenv.lib")
+#elif defined(__linux__)
+#include <link.h>
+#include <unistd.h>
 #endif
 
 namespace cyxwiz::servernode::core {
@@ -240,7 +243,7 @@ JobContainer::~JobContainer() {
     if (SUCCEEDED(DeleteAppContainerProfile(fs::path(name_).c_str()))) fs::remove(noted_, ec);
 }
 
-void JobContainer::Open(const fs::path& folder) const {
+void JobContainer::Open(const fs::path& folder) {
     fs::create_directories(folder);
     const auto sid = SidOf(sid_);
     const DWORD error = Give(folder, sid.get(), kWrites, SUB_CONTAINERS_AND_OBJECTS_INHERIT);
@@ -260,7 +263,7 @@ std::vector<std::pair<std::string, std::string>> JobContainer::KeepsItsFilesIn(c
     return variables;
 }
 
-cyxwiz::core::ClosedIn JobContainer::With(std::uint64_t memory) const { return {sid_, JobCapability(), memory}; }
+cyxwiz::core::ClosedIn JobContainer::With(std::uint64_t memory, std::vector<fs::path>, bool) const { return {sid_, JobCapability(), memory}; }
 
 std::vector<fs::path> OpenProgramToJobs(const fs::path& program) {
     const auto jobs = SidOf(JobCapability());
@@ -311,12 +314,99 @@ void DeleteLeftContainers(const fs::path& data_root) {
 
 #else
 
-JobContainer::JobContainer(const fs::path&) { throw std::runtime_error("jobs can be closed in on Windows only"); }
-JobContainer::~JobContainer() = default;
-void JobContainer::Open(const fs::path&) const {}
+#ifdef __linux__
+
+namespace {
+
+// Whether a library: name.so, or name.so.3
+bool IsLibrary(const fs::path& file) {
+    const auto name = file.filename().string();
+    const auto at = name.rfind(".so");
+    return at != std::string::npos && name.find_first_not_of(".0123456789", at + 3) == std::string::npos;
+}
+
+// The libraries that the system has for every program, and what it says of the computer. Not its programs,
+// and of /opt and /usr/local only what drives cards: a node can be installed there, with its settings.
+constexpr const char* kSystem[] = {"/usr/lib", "/usr/lib64", "/usr/libx32", "/usr/lib32", "/usr/share", "/usr/local/lib", "/usr/local/lib64",
+                                   "/usr/local/cuda", "/lib", "/lib64", "/opt/intel", "/opt/rocm", "/opt/amdgpu", "/opt/cuda", "/nix/store",
+                                   "/etc/ld.so.cache", "/etc/alternatives", "/etc/OpenCL", "/etc/localtime", "/sys", "/proc/cpuinfo",
+                                   "/proc/meminfo", "/proc/stat", "/proc/version", "/proc/devices", "/proc/modules", "/proc/driver",
+                                   "/dev/dri/by-path"};
+
+}  // namespace
+
+JobContainer::JobContainer(const fs::path&) {}
+
+void JobContainer::Open(const fs::path& folder) {
+    fs::create_directories(folder);
+    writes_.push_back(fs::absolute(folder));
+}
+
+std::vector<std::pair<std::string, std::string>> JobContainer::KeepsItsFilesIn(const fs::path& folder) const {
+    const auto there = fs::absolute(folder);
+    fs::create_directories(there / "tmp");
+    fs::create_directories(there / "cache");
+    return {{"HOME", PathText(there)}, {"TMPDIR", PathText(there / "tmp")}, {"XDG_CACHE_HOME", PathText(there / "cache")}};
+}
+
+cyxwiz::core::ClosedIn JobContainer::With(std::uint64_t memory, std::vector<fs::path> program, bool cards) const {
+    cyxwiz::core::ClosedIn closed_in;
+    closed_in.memory = memory;
+    closed_in.writes = writes_;
+    closed_in.reads = std::move(program);
+    closed_in.reads.insert(closed_in.reads.end(), std::begin(kSystem), std::end(kSystem));
+    closed_in.devices = {"/dev/null", "/dev/random", "/dev/urandom"};  // not /dev/zero: its memory counts for nobody
+    if (!cards) return closed_in;
+    // How they compute, not what they show (/dev/dri/card0)
+    closed_in.devices.emplace_back("/dev/kfd");
+    const auto each = [&](const char* folder, std::string_view begins) {
+        std::error_code ec;
+        for (fs::directory_iterator device(folder, ec), end; !ec && device != end; device.increment(ec)) {
+            if (device->path().filename().string().starts_with(begins)) closed_in.devices.push_back(device->path());
+        }
+    };
+    each("/dev/dri", "renderD");
+    each("/dev", "nvidia");
+    return closed_in;
+}
+
+std::vector<fs::path> OpenProgramToJobs(const fs::path& program) {
+    if (access(program.c_str(), R_OK | X_OK) != 0 && fs::exists(program)) {
+        throw std::runtime_error("the account of this node may not start the node's own program of jobs");
+    }
+    std::vector<fs::path> opened{fs::absolute(program)};
+    std::set<fs::path> folders{opened[0].parent_path()};
+    dl_iterate_phdr([](dl_phdr_info* library, std::size_t, void* data) {
+        if (library->dlpi_name && library->dlpi_name[0] == '/') {
+            std::error_code ec;
+            static_cast<std::set<fs::path>*>(data)->insert(fs::weakly_canonical(library->dlpi_name, ec).parent_path());
+        }
+        return 0;
+    }, &folders);
+    for (const auto& folder : folders) {  // libraries load others when they need them
+        const auto open = [&](const char* there) { return folder.string().starts_with(std::string(there) + "/"); };
+        if (std::any_of(std::begin(kSystem), std::end(kSystem), open)) continue;  // too many files to name each
+        std::error_code ec;
+        for (fs::directory_iterator file(folder, ec), end; !ec && file != end; file.increment(ec)) {
+            if (IsLibrary(file->path())) opened.push_back(file->path());
+        }
+    }
+    const char* runtime = std::getenv("CYXWIZ_ACTIVE_RUNTIME_ROOT");  // of an installed Engine
+    if (runtime && *runtime) opened.emplace_back(runtime);
+    return opened;
+}
+
+#else
+
+JobContainer::JobContainer(const fs::path&) { throw std::runtime_error("jobs cannot be closed in on macOS yet"); }
+void JobContainer::Open(const fs::path&) {}
 std::vector<std::pair<std::string, std::string>> JobContainer::KeepsItsFilesIn(const fs::path&) const { return {}; }
-cyxwiz::core::ClosedIn JobContainer::With(std::uint64_t) const { return {}; }
+cyxwiz::core::ClosedIn JobContainer::With(std::uint64_t, std::vector<fs::path>, bool) const { return {}; }
 std::vector<fs::path> OpenProgramToJobs(const fs::path&) { return {}; }
+
+#endif
+
+JobContainer::~JobContainer() = default;
 void DeleteLeftContainers(const fs::path&) {}
 
 #endif

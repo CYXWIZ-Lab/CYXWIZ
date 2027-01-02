@@ -45,7 +45,7 @@ click **Apply**:
   from the moment the node takes them, also while their data still arrives, and
   [models that you serve](serve-models.md#the-memory-of-models-and-jobs) have their
   part of it. It is a check before the start: a job that turns out to need more than it said
-  is not stopped for that. On Windows [what its program may take](#what-a-job-may-take) of the
+  is not stopped for that. On Windows and Linux [what its program may take](#what-a-job-may-take) of the
   computer's own memory has a limit besides.
 - **Threads.** The node and the jobs it trains keep to the number of the
   processor's threads that you lend, on Windows and Linux; see
@@ -164,7 +164,7 @@ training:
   enabled: true
   max_concurrent_jobs: 2
   offered_while_in_use: false
-jobs:                                         # Windows only
+jobs:                                         # Windows and Linux
   closed_in: true
   memory_mb: 0                                # 0: half of this computer's
   disk_gb: 50
@@ -188,7 +188,7 @@ logging:
 | `training.enabled` | `true` | `false`: the node refuses every new training job and says so |
 | `training.max_concurrent_jobs` | `2` | How many training jobs the node takes at once; at least 1 |
 | `training.offered_while_in_use` | `false` | `true`: others can reserve the machine also while [your own programs](run-a-server-node.md#when-you-use-the-machine-yourself) keep the graphics card busy |
-| `jobs.closed_in` | `true` | `false`: on Windows the program that trains a job has all of your rights, as on Linux and macOS; the log and the node's state then say so. For one device only, see [devices that do not work closed in](run-a-server-node.md#devices-that-do-not-work-closed-in). See also [what a job may take](#what-a-job-may-take) |
+| `jobs.closed_in` | `true` | `false`: the program that trains a job has all of your rights, as it always has on macOS; the log and the node's state then say so. For one device only, see [devices that do not work closed in](run-a-server-node.md#devices-that-do-not-work-closed-in). See also [what a job may take](#what-a-job-may-take) |
 | `jobs.memory_mb` | `0` | The memory that the program of one job may take, in MB, at least 1024. `0`: half of this computer's |
 | `jobs.disk_gb` | `50` | What one job may write to the disk, in GB, at least 1 |
 | `deployment.enabled` | `true` | `false`: the node serves no models, and model deployment, inference and the HTTP API are not opened (ports 50056, 50057 and 8082) |
@@ -210,13 +210,14 @@ section, which never had an effect.
 
 ### What a job may take
 
-On Windows a job's program is closed in: it gets to its own folders and to little else, as
+On Windows and Linux a job's program is closed in: it gets to its own folders and to little else, as
 [the security notes](../security.md#what-is-protected) say. What it takes has a limit too:
 
 - **Memory.** When the program wants more than `jobs.memory_mb`, its job ends with "Out of memory"
   and the node goes on. This is the memory of the computer, not a card's own. The processor, and a
   graphics chip without memory of its own, work in it too: a job there may take what you lend of
-  that device and 1 GB, when that is more. The processor is lent with all its memory today, so
+  that device and 1 GB, when that is more. What the driver of such a chip keeps for a job does not
+  count on Linux. The processor is lent with all its memory today, so
   `jobs.memory_mb` holds only for jobs on a graphics card. The node remembers which card does not work
   closed in, so check the devices again after you change this limit.
 - **Disk.** While a job trains, the node looks every 2 seconds at its checkpoints, its model, its
@@ -227,7 +228,7 @@ On Windows a job's program is closed in: it gets to its own folders and to littl
   several unfinished ones, whose checkpoints stay for seven days, can fill the disk down to what
   the node keeps free. It takes no job until there is room again.
 
-These settings count after a restart of the node. On Linux and macOS they do nothing yet: a
+These settings count after a restart of the node. On macOS they do nothing yet: a
 job's program there has the rights of the node and none of these limits.
 
 ## Where else the node keeps things
@@ -241,7 +242,7 @@ job's program there has the rights of the node and none of these limits.
 | What the last device check printed, and the speed test after it | `logs/device-check.log` and `logs/device-speed.log` in the same folder |
 | Log, when `logging.file` is empty | `%APPDATA%\CyxWiz\server-node\logs\server-node.log` on Windows, `~/Library/Application Support/CyxWiz/server-node/logs` on macOS, `~/.config/cyxwiz/server-node/logs` on Linux |
 | Dataset files of remote jobs (deleted when the job ends), their models (until five minutes after the reservation) and the checkpoints of unfinished ones (seven days) | `cyxwiz-node` in `CYXWIZ_NODE_DATA_DIR`; when that is not set, in `%TEMP%` on Windows, `~/Library/Caches` on macOS, `~/.cache` (or `XDG_CACHE_HOME`) on Linux |
-| What the jobs of a reservation compiled for the device, on Windows (deleted when the reservation ends) | `kernels` in that same `cyxwiz-node` folder |
+| What the jobs of a reservation compiled for the device, on Windows and Linux (deleted when the reservation ends) | `kernels` in that same `cyxwiz-node` folder |
 | The names of the containers that jobs are closed in, on Windows (one while its job runs) | `containers` in that same `cyxwiz-node` folder |
 | The log of each run of a job (seven days): what its training said | `logs` in that same `cyxwiz-node` folder, one file for each run, named after the job and the time it started |
 | Device verification results | Shared with the Engine on the same machine |

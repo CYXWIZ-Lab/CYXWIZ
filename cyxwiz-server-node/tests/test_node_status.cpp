@@ -223,7 +223,7 @@ TEST_CASE("A node says on which device jobs are not closed in, and which it left
     facts.left_out = {"Processor"};
     const auto status = StatusOf(facts, kNow);
     CHECK(status.state == NodeState::Online);
-    CHECK(Says(status.text, " Jobs on Card are not closed in: they have all the rights of your Windows account."));
+    CHECK(Says(status.text, " Jobs on Card are not closed in: they have all the rights of your account on this computer."));
     CHECK(Says(status.text, " Processor is not lent: it passed its check, but does not work closed in."));
 }
 

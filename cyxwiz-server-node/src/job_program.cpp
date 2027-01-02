@@ -3,6 +3,7 @@
 #include "job_pipe.h"
 #include "node_data_dir.h"
 #include "core/path_text.h"
+#include "core/utf8_text.h"
 
 #include <nlohmann/json.hpp>
 #include <spdlog/fmt/fmt.h>
@@ -12,6 +13,9 @@
 #include <cctype>
 #include <cmath>
 #include <csignal>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
 #include <limits>
 #include <mutex>
 #include <thread>
@@ -23,6 +27,8 @@ namespace {
 
 using std::chrono::steady_clock;
 using namespace std::chrono_literals;
+
+constexpr const char* kNoMemoryLeft = "this node had no memory left for the program that trained this job";
 
 // Its text goes into messages and lists, which take UTF-8 only, and to people
 std::string Readable(const std::string& text) {
@@ -219,7 +225,7 @@ void JobProgram::DeleteRecords() {
 // Its folders, and nothing else of this computer
 void JobProgram::CloseIn(cyxwiz::core::ChildProgramStart& start, const JobProgramStart& how) {
     bounds_ = *how.closed_in;
-    core::OpenProgramToJobs(how.program);  // each time: what was put there since came with rights of its own
+    auto program = core::OpenProgramToJobs(how.program);  // each time: what was put there since came with rights of its own
     container_.emplace(NodeDataRoot());
     Open(records_.parent_path());
     bool all = true;
@@ -232,7 +238,7 @@ void JobProgram::CloseIn(cyxwiz::core::ChildProgramStart& start, const JobProgra
     auto& variables = start.environment;
     for (auto& variable : container_->KeepsItsFilesIn(records_)) variables.push_back(std::move(variable));
     variables.emplace_back("AF_JIT_KERNEL_CACHE_DIRECTORY", PathText(std::filesystem::absolute(kernels)));
-    start.closed_in = container_->With(bounds_.memory);
+    start.closed_in = container_->With(bounds_.memory, std::move(program), !how.on_processor);
 }
 
 void JobProgram::Open(const std::filesystem::path& folder) {
@@ -250,11 +256,32 @@ std::uint64_t JobProgram::ItsFiles() {
     return bytes - std::min(bytes, data_);
 }
 
-// What Windows does not limit for a program that is closed in: its files
-void JobProgram::LookAtItsDisk() {
+#ifdef __linux__
+// The memory that a program has, used or swapped out, but for files
+static std::uint64_t MemoryOf(std::uint32_t program) {
+    std::ifstream status("/proc/" + std::to_string(program) + "/status");
+    std::uint64_t kilobytes = 0;
+    for (std::string line; std::getline(status, line);) {
+        for (const char* name : {"RssAnon:", "RssShmem:", "VmSwap:"}) {
+            if (line.starts_with(name)) kilobytes += std::strtoull(line.c_str() + std::strlen(name), nullptr, 10);
+        }
+    }
+    return kilobytes << 10;
+}
+#endif
+
+// What the system does not limit for a program that is closed in: its files. And on Linux the memory
+// that it made read only after it had filled it.
+void JobProgram::LookAtWhatItTakes() {
     const auto now = steady_clock::now();
     if (!container_ || !has_job_ || now < next_look_) return;
     next_look_ = now + 2s;
+#ifdef __linux__
+    if (MemoryOf(Id()) > bounds_.memory + (64ull << 20)) {  // a stack and its like counts for no limit before
+        program_->End();
+        throw JobProgramError(BlameForMemory(), kNoMemoryLeft);
+    }
+#endif
     const auto its_fault = [this](const std::string& why) {
         program_->End();
         for (const auto& folder : writes_in_) DeleteOfJob(folder);  // else they would stay for days
@@ -311,7 +338,7 @@ void JobProgram::BrokeOff() {
     no_memory = no_memory || signal == SIGKILL;  // nobody else does that: the system had no memory left
 #endif
     if (no_memory) {
-        throw JobProgramError(BlameForMemory(), "this node had no memory left for the program that trained this job");
+        throw JobProgramError(BlameForMemory(), kNoMemoryLeft);
     }
     const auto how = signal != 0 ? fmt::format("signal {}", signal)
                      : code > 255 ? fmt::format("code 0x{:08X}", code)
@@ -397,7 +424,7 @@ std::optional<nodejob::FromJob> JobProgram::Hear() {
     nodejob::FromJob said;
     while (true) {
         PassOnOrders();
-        LookAtItsDisk();
+        LookAtWhatItTakes();
         if (ends_at_ && steady_clock::now() >= *ends_at_) {
             spdlog::warn("The program of a job (process {}) did not stop in its time: the node ends it. Its log: {}", Id(),
                          PathText(log_));
@@ -428,18 +455,24 @@ bool JobProgram::SaveModel(const std::filesystem::path& file, std::string& probl
         problem = "the job has no model any more";
         return false;
     }
-    if (container_) Open(file.parent_path());
+    // Beside its other files: to where the model belongs it does not get
+    const auto written = records_ / file.filename();
+    std::error_code ec;
+    std::filesystem::create_directories(records_, ec);
     saving_ = true;
     if (ends_at_) ends_at_ = steady_clock::now() + limits_.save;
     nodejob::ToJob message;
-    message.mutable_save_model()->set_file(PathText(std::filesystem::absolute(file)));
+    message.mutable_save_model()->set_file(PathText(std::filesystem::absolute(written)));
     Tell(message);
     const auto said = Hear();
     // Before the node looks at the file: nobody changes it from here on
     program_->End();
     problem = said ? said->model_written().problem() : "it took too long";
-    if (problem.empty()) problem = WrongWithModelFile(file);
-    return problem.empty();
+    if (problem.empty()) problem = WrongWithModelFile(written);
+    if (!problem.empty()) return false;
+    std::filesystem::rename(written, file, ec);
+    if (ec) problem = "it cannot be moved to its place (" + core::Utf8(ec.message()) + ")";
+    return !ec;
 }
 
 }  // namespace cyxwiz::servernode

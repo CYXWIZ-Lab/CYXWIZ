@@ -407,7 +407,7 @@ TEST_CASE("A device that does not work closed in is lent by its owner's word onl
         const auto refused = Ran(&node, {"lend", "gpu"});
         CHECK(refused.code == cli::kRefused);
         Has(refused.err, "Intel(R) Iris(R) Xe Graphics passed its check, but does not work closed in: no card\n");
-        Has(refused.err, "runs with all the rights of your Windows account.");
+        Has(refused.err, "runs with all the rights of your account on this computer.");
         Has(refused.err, "If so: cyxwiz-node lend DEVICE --not-closed-in\n");
         CHECK(node.lent.allocations().empty());
 
@@ -417,7 +417,7 @@ TEST_CASE("A device that does not work closed in is lent by its owner's word onl
         CHECK(node.lent.allocations(0).is_enabled());
         CHECK(node.lent.allocations(0).not_closed_in());
         CHECK_FALSE(node.lent.allocations(1).not_closed_in());
-        Has(done.out, "Jobs on Intel(R) Iris(R) Xe Graphics are not closed in: they have all the rights of your Windows account.\n");
+        Has(done.out, "Jobs on Intel(R) Iris(R) Xe Graphics are not closed in: they have all the rights of your account on this computer.\n");
         card.set_path("CUDA");
         const auto now = Ran(&node, {"devices"});
         Has(now.out, "Checked (CUDA), not closed in");

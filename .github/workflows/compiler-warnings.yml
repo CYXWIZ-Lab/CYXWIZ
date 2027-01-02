@@ -312,6 +312,21 @@ jobs:
           done
           exit $status
 
+      # What keeps a renter's job from the files and the network of who lends the
+      # machine is made of the kernel's own rules on Linux, and only a kernel can
+      # say whether they hold. After the report: these tests are no part of it.
+      - name: Run the tests of closing jobs in (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          af_lib=$(dirname "$(find /opt/arrayfire -name 'libafcpu.so*' | head -1)")
+          export LD_LIBRARY_PATH="${af_lib}:${LD_LIBRARY_PATH}"
+          uname -r
+          cat /sys/kernel/security/lsm; echo
+          build/bin/test_child_process
+          cmake -B build -DCYXWIZ_BUILD_TESTS=ON > /dev/null
+          cmake --build build --parallel 4 --target test_job_execution_service
+          build/bin/test_job_execution_service "[closed_in],[job_program],[data]"
+
       - name: Upload compiler warning evidence
         if: always()
         uses: actions/upload-artifact@v4

@@ -22,8 +22,8 @@ of these limits.
 ## Safety
 
 - **Not for strangers yet.** The traffic to a server node is not encrypted,
-  and a node on Linux or macOS runs every job with its own rights and no
-  sandbox; on Windows jobs are closed in. Use remote training only between
+  and a node on macOS runs every job with its own rights and no
+  sandbox; on Windows and Linux jobs are closed in. Use remote training only between
   machines and people you trust, on a network you control. The operator's
   view is in [Security notes](../server-and-cloud/security.md).
 - What *is* checked: the Engine's connection to a node carries a token the
