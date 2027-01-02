@@ -36,6 +36,7 @@ public:
 
 private:
     bool Initialize();
+    void ReleaseGraphics();
     void ProcessCommandLine(int argc, char** argv);
     void OpenStartupProjectIfRequested();
     void OpenStartupGraphIfRequested();

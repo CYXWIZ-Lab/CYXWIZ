@@ -668,6 +668,22 @@ int main() {
         TaskSnapshotOwnsItsStatus();
         LateInterruptAndStatusCopies();
         SkippedTasksReleasePayloads();
+
+        // Last by design. Process teardown must never revive the pool.
+        auto& manager = AsyncTaskManager::Instance();
+        manager.Initialize(1);
+        int deliveries = 0;
+        manager.PostToMainThread([&] { ++deliveries; });
+        const auto exit = manager.ShutdownForExit(2s);
+        Check(exit.drained && exit.callbacks_discarded == 1, "final stop discards queued UI callbacks");
+        manager.Initialize(1);
+        auto late = std::make_shared<LambdaTask>("late panel task", [](LambdaTask&) {});
+        manager.Submit(late);
+        Check(late->GetState() == TaskState::Cancelled, "a destructor cannot restart the worker pool");
+        manager.PostToMainThread([&] { ++deliveries; });
+        manager.ProcessCompletedCallbacks();
+        Check(!deliveries && manager.IsShuttingDown(), "final stop rejects late UI callbacks");
+        Check(manager.Shutdown(2s).drained && manager.IsShuttingDown(), "repeat shutdown stays closed");
         std::cout << "PASS: " << checks << " task lifecycle checks\n";
         return 0;
     } catch (const std::exception& e) {

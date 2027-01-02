@@ -1,10 +1,11 @@
-// RunHidden (core/child_process): the Python checks and venv creation start
+// RunHidden (core/child_process): the Python checks start
 // their programs with it, without a shell or a console window. The test runs
 // itself as the child (--echo-args prints its arguments, one per line), so
 // the quoting is checked on every platform without Python.
 // ChildProgram: the programs the Engine starts and does not wait for.
 
 #include "../src/core/child_process.h"
+#include "../src/core/project_python_command.h"
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -400,6 +401,28 @@ int main(int argc, char** argv) {
     SetEnvironmentVariableA("CYXWIZ_TEST_REPLACED", "old");
 #else
     setenv("CYXWIZ_TEST_REPLACED", "old", 1);
+#endif
+    const auto program = std::filesystem::absolute(self).string();
+    using cyxwiz::core::RunProjectPythonCommand;
+    Check(RunProjectPythonCommand({program, "--exit", "3"}, [] { return false; }) == 3,
+          "project setup preserves the exit code for a real failure");
+    Check(!RunProjectPythonCommand({program, "--exit", "0"}, [] { return true; }),
+          "cancelled setup skips the launch");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+#ifdef _WIN32
+    unsigned long setup_id = 0;
+    const auto stopped = RunProjectPythonCommand({program, "--write-id-and-wait", folder.string()}, [&] {
+        std::ifstream(folder / "child_id") >> setup_id;
+        return setup_id || std::chrono::steady_clock::now() >= deadline;
+    });
+    Check(!stopped && setup_id && !ProcessRuns(setup_id), "cancelling Python setup ends the child");
+    std::filesystem::remove(folder / "child_id");
+#else
+    unsigned int polls = 0;
+    const auto stopped = RunProjectPythonCommand(
+        {program, "--wait-for", (folder / "go").string(), (folder / "went").string()},
+        [&] { return ++polls >= 3 || std::chrono::steady_clock::now() >= deadline; });
+    Check(!stopped && polls >= 3, "cancellation interrupts a waiting project command");
 #endif
     TestChildProgram(std::filesystem::absolute(self), folder);
     TestPipes(std::filesystem::absolute(self), folder);

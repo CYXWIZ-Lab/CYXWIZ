@@ -224,16 +224,15 @@ static bool OrderRegressionErrors(std::vector<double>& errors, std::vector<int>&
     return true;
 }
 
-double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t limit, std::vector<int>& order) {
-    return RankRegressionRows(m, rows, limit, order, {});
-}
-
-double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t limit, std::vector<int>& order,
-                          const std::function<bool()>& cancelled) {
+// Select once per request. The synchronous evaluation table scans every
+// target for its top-k rows and bias, but has no cancellation work to poll.
+template <bool Cancellable>
+static double RankRegressionRowsImpl(const TestingMetrics& m, RegressionRows rows, size_t limit,
+                                     std::vector<int>& order, const std::function<bool()>& cancelled) {
     order.clear();
     const auto kept = KeptRegressionRows(m);
     if (!rows.count || rows.problem || !rows.FitsView() || rows.count != kept.count || rows.width != kept.width ||
-        (cancelled && cancelled())) return NAN;
+        (Cancellable && cancelled())) return NAN;
     limit = std::min(limit, rows.count);
     double bias = 0.0;
     size_t measured = 0;
@@ -241,13 +240,13 @@ double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t l
         // The overview needs only the signed bias. Avoid both the ranking
         // storage and the per-row absolute error reduction.
         for (size_t i = 0; i < m.regression_truth.size(); ++i) {
-            if (i && i % 4096 == 0 && cancelled && cancelled()) return NAN;
+            if (Cancellable && i && i % 4096 == 0 && cancelled()) return NAN;
             const double e = static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
             if (!std::isfinite(e)) continue;
             bias += e;
             ++measured;
         }
-        if (cancelled && cancelled()) return NAN;
+        if (Cancellable && cancelled()) return NAN;
         return measured ? bias / static_cast<double>(measured) : NAN;
     }
     // The panel needs every row. The evaluation node usually needs only
@@ -265,7 +264,7 @@ double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t l
         size_t count = 0;
         for (size_t target = 0; target < rows.width; ++target) {
             const size_t i = row * rows.width + target;
-            if (i && i % 4096 == 0 && cancelled && cancelled()) return NAN;
+            if (Cancellable && i && i % 4096 == 0 && cancelled()) return NAN;
             const double e = static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
             if (!std::isfinite(e)) continue;
             bias += e;
@@ -285,7 +284,7 @@ double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t l
             std::push_heap(heap.begin(), heap.end(), worse);
         }
     }
-    if (cancelled && cancelled()) return NAN;
+    if (Cancellable && cancelled()) return NAN;
     if (limit == rows.count) {
         if (!OrderRegressionErrors(errors, order, cancelled)) {
             order.clear();
@@ -296,11 +295,21 @@ double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t l
         order.reserve(limit);
         for (const auto& item : heap) order.push_back(item.index);
     }
-    if (cancelled && cancelled()) {
+    if (Cancellable && cancelled()) {
         order.clear();
         return NAN;
     }
     return measured ? bias / static_cast<double>(measured) : NAN;
+}
+
+double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t limit, std::vector<int>& order) {
+    return RankRegressionRowsImpl<false>(m, rows, limit, order, {});
+}
+
+double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t limit, std::vector<int>& order,
+                          const std::function<bool()>& cancelled) {
+    if (!cancelled) return RankRegressionRows(m, rows, limit, order);
+    return RankRegressionRowsImpl<true>(m, rows, limit, order, cancelled);
 }
 
 std::string ClassName(const TestingMetrics& m, int index) {
