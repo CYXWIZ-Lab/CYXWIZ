@@ -27,7 +27,8 @@ namespace keys = cyxwiz::loader_keys;
 namespace ui = cyxwiz::ui;
 using data_loader_ui::Field;
 
-DataLoaderDialog::DataLoaderDialog(MLNode* node) : NodeConfigDialog("Data Loader", node) { Load(); }
+// ##pins: a size remembered from before the Pins tab would cut its columns.
+DataLoaderDialog::DataLoaderDialog(MLNode* node) : NodeConfigDialog("Data Loader##pins", node) { Load(); }
 
 DataLoaderDialog::~DataLoaderDialog() { StopSizeSearch(); }
 
