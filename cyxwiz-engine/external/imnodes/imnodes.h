@@ -301,7 +301,10 @@ void BeginNode(int id);
 // CyxWiz: displace the visual bounds only, keeping saved and dragged origins stable.
 void BeginNode(int id, const ImVec2& offset_grid);
 ImVec2 GetNodeDisplayOffset(int id); // grid units
-void EndNode();
+void EndNode(bool view_only = false);
+// Draw the original link on the canvas without making a folded socket editable.
+// Null endpoints resolve the normal submitted pin. Call before EndNodeEditor.
+void DrawProjectedLink(int id, int from, int to, const ImVec2* start, const ImVec2* end, ImU32 color, float bend);
 
 ImVec2 GetNodeDimensions(int id);
 

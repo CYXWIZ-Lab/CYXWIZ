@@ -357,6 +357,7 @@ nlohmann::json NodeEditor::GraphDocumentJson() {
         ann_json["height"] = annotation.size.y;
         ann_json["color"] = annotation.color;
         ann_json["minimized"] = annotation.is_minimized;
+        if (annotation.follow_group >= 0) ann_json["follow_group"] = annotation.follow_group;
         annotations_array.push_back(ann_json);
     }
     j["annotations"] = std::move(annotations_array);
@@ -490,6 +491,7 @@ bool NodeEditor::LoadGraphJson(const nlohmann::json& graph_json,
                 annotation.color = annotation_json.value(
                     "color", DefaultAnnotationColour());
                 annotation.is_minimized = annotation_json.value("minimized", false);
+                annotation.follow_group = annotation_json.value("follow_group", -1);
                 loaded_annotations.push_back(std::move(annotation));
                 loaded_next_annotation_id = std::max(
                     loaded_next_annotation_id,

@@ -72,6 +72,13 @@ void CheckCanvasCatalog() {
                                    zoom, level, IM_COL32(70, 150, 210, 255), icons, glyph, false, true, 0, {}, footer);
                 Check(draw->VtxBuffer.Size > before, "Card produced draw geometry");
                 ++draws;
+                if (i == 0 && level == canvas::Detail::Overview) {
+                    const int start = draw->VtxBuffer.Size;
+                    studio_cards::Draw(*draw, node, {50, 50}, {85, 75}, .2f, level,
+                                       IM_COL32(70, 150, 210, 255), icons, glyph, true, true, 0, {}, 16, false);
+                    for (int v = start; v < draw->VtxBuffer.Size; ++v)
+                        Check(draw->VtxBuffer[v].pos.y >= 45.f, "Grouped selection covers the row above");
+                }
             }
             ImGui::Render();
         }
@@ -86,6 +93,25 @@ int main() {
     CheckCanvasCatalog();
     {
         using namespace gui::studio;
+        for (const float width : {320.f, 365.f, 1280.f, 1920.f}) {
+            const Rect dock{0, 0, width, 410};
+            const float mw = MinimapWidth(width);
+            for (float x : {10.f, width - mw - 10}) for (float y : {10.f, 318.f}) {
+                const Rect map{x, y, x + mw, y + 82};
+                const auto search = SearchBox(dock, map, 28);
+                const auto area = GraphArea(dock, map, search, 2200, 3400);
+                const float w = area.right - area.left, h = area.bottom - area.top;
+                const float z = std::min(w / 2200.f, h / 3400.f);
+                const float cx = area.left + w * .5f, cy = area.top + h * .5f;
+                Check(z > 0 && area.top >= search.bottom, "Fit clears Search");
+                Check(cx + 1100*z <= map.left || cx - 1100*z >= map.right ||
+                      cy + 1700*z <= map.top || cy - 1700*z >= map.bottom,
+                      "Fitted six-group graph avoids every minimap corner");
+            }
+            const auto no_map = GraphArea(dock, {}, SearchBox(dock, {}, 28), 2200, 3400);
+            Check(no_map.left == 0 && no_map.right == width && no_map.bottom == dock.bottom,
+                  "Hidden minimap releases the fitted space");
+        }
         const Rect short_canvas{231, 174, 950, 353};
         for (const float x : {241.f, 760.f}) {
             for (const float y : {184.f, 287.f}) {

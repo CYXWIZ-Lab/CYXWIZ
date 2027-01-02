@@ -122,6 +122,35 @@ inline Rect SearchBox(Rect canvas, Rect map, float height) {
     return {left, top, right, top + height};
 }
 
+// The minimap can occupy a corner of the fitted graph even if it has
+// faded. Keep the fitted bounds on the side with the most room. Fit may
+// leave a margin wider than the entire minimap on a wide canvas.
+inline float MinimapWidth(float width) {
+    return std::clamp(width * .34f, 112.f, 180.f);
+}
+
+inline Rect GraphArea(Rect canvas, Rect map, Rect search, float graph_width, float graph_height) {
+    Rect full = canvas;
+    if (search.right > search.left)
+        full.top = std::min(search.bottom, canvas.top + (canvas.bottom - canvas.top) * .4f);
+    if (map.right <= map.left || map.bottom <= full.top || map.top >= full.bottom) return full;
+    const float w = std::max(1.f, graph_width), h = std::max(1.f, graph_height);
+    const auto scale = [&](Rect r) { return std::min((r.right - r.left) / w, (r.bottom - r.top) / h); };
+    const float z = scale(full);
+    const float x = (full.left + full.right) * .5f, y = (full.top + full.bottom) * .5f;
+    constexpr float gap = 4.f;
+    if (x + w*z*.5f <= map.left-gap || x - w*z*.5f >= map.right+gap ||
+        y + h*z*.5f <= map.top-gap || y - h*z*.5f >= map.bottom+gap)
+        return full;
+    Rect side = full, band = full;
+    if (map.left - full.left > full.right - map.right) side.right = map.left - gap;
+    else side.left = map.right + gap;
+    if (map.top - full.top > full.bottom - map.bottom) band.bottom = map.top - gap;
+    else band.top = map.bottom + gap;
+    const auto best = scale(side) >= scale(band) ? side : band;
+    return best.right > best.left && best.bottom > best.top ? best : full;
+}
+
 // Place the empty graph actions and their heading together. The search
 // box and minimap use the same screen coordinates as the canvas footer.
 inline Rect StartOverlay(Rect canvas, Rect map, Rect search, float width, float height) {

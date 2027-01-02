@@ -6,6 +6,7 @@
 #include "../core/pipeline_type_names.h"
 #include "node_editor.h"
 #include "graph_edit_state.h"
+#include "studio_groups.h"
 #include "node_editor_task_nodes.h"
 #include "studio_canvas_cards.h"
 #include "studio_geometry.h"
@@ -222,6 +223,7 @@ NodeEditor::NodeEditor()
       script_editor_(nullptr),
       properties_panel_(nullptr) {
 
+    group_view_ = std::make_unique<StudioGroups>();
     // Create ImNodes editor context
     editor_context_ = ImNodes::EditorContextCreate();
     ImNodes::EditorContextSet(editor_context_);
@@ -423,6 +425,7 @@ void NodeEditor::Render() {
         spdlog::info("Resetting ImNodes editor context");
         const ImVec2 panning = ImNodes::EditorContextGetPanning();
         ImNodes::EditorContextFree(editor_context_);
+        placed_this_frame_.clear();
         editor_context_ = ImNodes::EditorContextCreate();
         ImNodes::EditorContextSet(editor_context_);
         if (pending_context_keep_view_) {
@@ -456,6 +459,7 @@ void NodeEditor::Render() {
         constexpr float inset = 10.0f;
         // Keep all four corner choices. A compact navigator leaves the graph
         // center available even when the footer wraps in a short dock.
+        minimap_size_.x = studio::MinimapWidth(room.x);
         minimap_size_.y = std::clamp((room.y - footer.height) * .20f, 56.f, 90.f);
         const bool map_visible = show_minimap_ && room.x >= minimap_size_.x + 2 * inset &&
                                  room.y >= minimap_size_.y + footer.height + 2 * inset;
@@ -482,6 +486,7 @@ void NodeEditor::Render() {
             ImGui::GetIO().WantCaptureMouse = true;
         }
 
+        const bool fit_arranged = group_view_->TakeFit();
         const bool first_view = canvas_size_.x == 0 && canvas_size_.y == 0 && !pending_positions_.empty();
         // Docking settles over several frames. Follow the opening Fit while
         // the user has left its transform alone, including when maximizing.
@@ -490,6 +495,11 @@ void NodeEditor::Render() {
         const auto fit_x = ImGui::GetID("##OpeningFitX");
         const auto fit_y = ImGui::GetID("##OpeningFitY");
         const float graph_height = room.y - footer.height;
+        const sg::Rect map_bounds = map_visible
+            ? sg::Rect{minimap_screen_min_.x - origin.x, minimap_screen_min_.y - origin.y,
+                       minimap_size_.x, minimap_size_.y} : sg::Rect{};
+        const bool viewport_changed = group_view_->UpdateViewport(
+            room.x, graph_height, map_bounds, std::max(28.f, ImGui::GetTextLineHeight() + 12.f));
         const bool resized_history = navigation_.BeginCanvas(*this, room.x, graph_height);
         const ImVec2 previous_pan = ImNodes::EditorContextGetPanning();
         const bool resized = room.x != canvas_size_.x || room.y != canvas_size_.y;
@@ -536,6 +546,7 @@ void NodeEditor::Render() {
         if (canvas_drawn_frame_ >= 0 && frame - canvas_drawn_frame_ > 1) EndPressCanvasMissed();
         canvas_drawn_frame_ = frame;
         ImNodes::BeginNodeEditor(room.x);
+        group_view_->Begin(*this, mouse_in_minimap_bounds || minimap_navigating_);
 
         // Moving the view while the left button is down (the second press of
         // a double-click that opens the node's dialog) would drag the node
@@ -545,7 +556,10 @@ void NodeEditor::Render() {
         // another tab) cannot be selected: SelectNode would store an invalid
         // index and the selection would read a garbage id every frame. It
         // waits until the node has been drawn once.
-        const bool focus_drawn = pending_focus_node_id_ >= 0 && cached_node_positions_.count(pending_focus_node_id_);
+        // Reveal expands a folded group during this draw. Centre only after
+        // ImNodes has replaced the previous proxy with the real card bounds.
+        const bool focus_drawn = pending_focus_node_id_ >= 0 && placed_this_frame_.count(pending_focus_node_id_) &&
+                                 !group_view_->Hidden(pending_focus_node_id_);
         if (pending_focus_node_id_ >= 0 && !press_in_progress && (focus_drawn || !FindNodeById(pending_focus_node_id_))) {
             auto it = std::find_if(nodes_.begin(), nodes_.end(),
                                    [this](const MLNode& node) {
@@ -571,7 +585,9 @@ void NodeEditor::Render() {
             }
             pending_focus_node_id_ = -1;
         }
-        if (!pending_show_nodes_.empty() && !press_in_progress) {
+        if (!pending_show_nodes_.empty() && !press_in_progress &&
+            std::none_of(pending_show_nodes_.begin(), pending_show_nodes_.end(),
+                         [&](int id) { return group_view_->Hidden(id); })) {
             ImNodes::ClearNodeSelection();
             std::vector<int> present;
             for (int id : pending_show_nodes_) {
@@ -593,12 +609,6 @@ void NodeEditor::Render() {
             // ImNodes will auto-clear selection when nodes aren't rendered
             pending_clear_imnodes_ = false;
         }
-
-        // Render annotations first (appear behind everything)
-        RenderAnnotations();
-
-        // Render group backgrounds before nodes so they appear behind
-        RenderGroups();
 
         // Render frames (visual organization boxes) before nodes
         RenderFrames();
@@ -640,6 +650,7 @@ void NodeEditor::Render() {
         }
 
         training_flow_->BeforeEndNodeEditor(zoom_, level, canvas_origin_, graph_max);
+        group_view_->DrawLinks();
         ImNodes::EndNodeEditor();
         // What follows is menus, dialogs and tooltips: they read at the
         // normal size at any zoom (a popup takes this window's font scale).
@@ -685,7 +696,7 @@ void NodeEditor::Render() {
                                    ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&  // a node's drag button
             ImGui::IsMouseHoveringRect(canvas_origin_, ImVec2(canvas_origin_.x + canvas_size_.x,
                                                               canvas_origin_.y + canvas_size_.y));
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && press_on_canvas && !on_action) {
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && press_on_canvas && !on_action && hovered_note_id_ < 0 && !group_view_->Captured()) {
             auto& press = press_snapshot_.emplace();
             press.positions = cached_node_positions_;
             for (const auto& [id, pos] : pending_positions_) press.positions[id] = pos;
@@ -731,7 +742,7 @@ void NodeEditor::Render() {
         // === Handle right-click context menu AFTER EndNodeEditor ===
         // IsNodeHovered() only works after EndNodeEditor() is called
         // Skip if right-click was on a frame (frame menu already shown)
-        if (right_click_detected && !frame_right_clicked_ && !group_right_clicked_) {
+        if (right_click_detected && !frame_right_clicked_ && !group_view_->Captured()) {
             if (is_node_hovered && hovered_node_id >= 0) {
                 // Right-click on node - show node-specific menu
                 right_clicked_node_id_ = hovered_node_id;
@@ -760,6 +771,9 @@ void NodeEditor::Render() {
         }
 
         // Node description edit popup
+        group_view_->Dialogs(*this);
+        RenderNoteMenu();
+        RenderAnnotationEditPopup();
         ShowNodeDescriptionEditPopup();
         RenderFreezePopups();
         ShowRenamePopup();
@@ -851,16 +865,24 @@ void NodeEditor::Render() {
             }
             return true;
         };
-        if ((navigation_.TakeFit() || first_view || (resized && storage.GetFloat(fit_zoom) == zoom_) || lost_graph()) &&
-            !placed_this_frame_.empty() && !pending_context_reset_ && room.y > footer.height) {
-            canvas_size_.y -= footer.height;
+        // Header and action heights have a pixel minimum. Refit the measured result at
+        // the new scale, stopping immediately if the user moves the view.
+        const auto settle_key = ImGui::GetID("##GroupFitPasses");
+        const bool requested_fit = navigation_.TakeFit() || fit_arranged || first_view ||
+            (viewport_changed && storage.GetFloat(fit_zoom) == zoom_) || lost_graph();
+        const int passes = storage.GetFloat(fit_zoom) == zoom_ ? storage.GetInt(settle_key) : 0;
+        if ((requested_fit || passes > 0) && !placed_this_frame_.empty() &&
+            !pending_context_reset_ && room.y > footer.height) {
+            const bool remeasure = fit_arranged || !groups_.empty() || !annotations_.empty();
+            storage.SetInt(settle_key, requested_fit ? (remeasure ? 3 : 0) : passes - 1);
             FrameAll();
-            canvas_size_ = room;
             const auto pan = ImNodes::EditorContextGetPanning();
             storage.SetFloat(fit_zoom, zoom_);
             storage.SetFloat(fit_x, pan.x);
             storage.SetFloat(fit_y, pan.y);
         }
+
+        group_view_->Focus(*this);
 
         // Process any pending node additions (deferred to avoid modifying nodes_ during ImNodes rendering)
         if (!pending_nodes_.empty()) {
@@ -1073,7 +1095,8 @@ void NodeEditor::Render() {
 void NodeEditor::FinishCanvasPress() {
     if (!press_snapshot_) return;
     if (press_snapshot_generation_ == graph_generation_ &&
-        detail::CanvasLayoutMoved(*press_snapshot_, cached_node_positions_, frames_)) {
+        detail::CanvasLayoutMoved(*press_snapshot_, cached_node_positions_, frames_) &&
+        !group_view_->RejectMove(*this,press_snapshot_->positions)) {
         CaptureGraphContents(*press_snapshot_);
         PushUndoSnapshot(std::move(*press_snapshot_));
     }
@@ -1086,9 +1109,12 @@ void NodeEditor::FinishNotePress() {
     for (size_t i = 0; i < annotations_.size(); ++i) {
         const auto& note = annotations_[i];
         if (note.id != id) continue;
-        if (note.position.x != note_press_position_.x || note.position.y != note_press_position_.y) {
+        const ImVec2 original_size = group_view_->note_resize.original_size;
+        if (note.position.x != note_press_position_.x || note.position.y != note_press_position_.y ||
+            note.size.x != original_size.x || note.size.y != original_size.y) {
             auto snapshot = CaptureSnapshot();
             snapshot.annotations[i].position = note_press_position_;
+            snapshot.annotations[i].size = original_size;
             PushUndoSnapshot(std::move(snapshot));
         }
         break;
@@ -1097,12 +1123,13 @@ void NodeEditor::FinishNotePress() {
 
 void NodeEditor::EndPressCanvasMissed() {
     // The drags that follow the pointer while the button is down: ImNodes'
-    // own, a node's icon, a frame's header or corner, a note's title.
+    // own, a node's icon, a frame's header or corner, or a note.
     editor_context_->ClickInteraction.Type = ImNodesClickInteractionType_None;
     dragging_knime_node_id_ = -1;
     dragging_frame_id_ = -1;
     resizing_frame_id_ = -1;
     FinishNotePress();
+    group_view_->EndDrag(*this);
     // Where the nodes were when the canvas was last drawn is where the
     // press left them: a move before it hid is one undo step.
     FinishCanvasPress();
@@ -1521,7 +1548,7 @@ void NodeEditor::RenderMinimap() {
     // Draw links first (underneath nodes)
     for (const auto& saved_link : links_) {
         const auto display = detail::DisplaySubgraphLink(saved_link, nodes_, subgraphs_);
-        if (!display) continue;
+        if (!display || group_view_->Internal(display->from_node, display->to_node)) continue;
         const auto& link = *display;
         // Find source and destination nodes
         const MLNode* from_node = nullptr;
@@ -1626,7 +1653,7 @@ void NodeEditor::RenderMinimap() {
     // Draw viewport rectangle: the canvas in grid space (screen = grid * zoom + panning)
     ImVec2 panning = ImNodes::EditorContextGetPanning();
     ImVec2 viewport_min_grid = ImVec2(-panning.x / zoom_, -panning.y / zoom_);
-    ImVec2 viewport_max_grid = ImVec2((-panning.x + canvas_size_.x) / zoom_, (-panning.y + canvas_size_.y) / zoom_);
+    ImVec2 viewport_max_grid = ImVec2((-panning.x + canvas_size_.x) / zoom_, (-panning.y + group_view_->GraphHeight()) / zoom_);
 
     ImVec2 viewport_mm_min = gridToMinimap(viewport_min_grid);
     ImVec2 viewport_mm_max = gridToMinimap(viewport_max_grid);
@@ -1879,6 +1906,7 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
         bounds.push_back({x + size.x*.5f, y + size.y*.5f, size.x, size.y, true});
     }
     layout::FitCards(bounds, zoom_);
+    group_view_->Draw(*this, bounds, level);
     const bool compact_actions = layout::CompactActions(bounds, level);
     const auto samples = level == layout::Detail::Overview ?
         studio_cards::Samples{} : studio_cards::CollectSamples(nodes_, links_);
@@ -1891,7 +1919,8 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
         const ImVec2 box(rect.width, rect.height);
         const float footer = layout::FooterHeight(rect, level);
         const float body_height = box.y - footer;
-        const ImVec2 offset = rect.fixed ? ImVec2() : ImVec2(32 - box.x / (2 * zoom_), 32 - box.y / (2 * zoom_));
+        ImVec2 offset = rect.fixed ? ImVec2() : ImVec2(32 - box.x / (2 * zoom_), 32 - box.y / (2 * zoom_));
+        offset.y += group_view_->RowOffset(node.id);
         // Unified Canvas Phase 6: Check execution state for highlighting
         auto exec_state_it = node_execution_states_.find(node.id);
         bool has_exec_state = (exec_state_it != node_execution_states_.end());
@@ -1951,6 +1980,18 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
             if (pos != pending_positions_.end()) {
                 ImNodes::SetNodeGridSpacePos(node.id, pos->second);
                 if (pending_positions_frames_ <= 0) pending_positions_.erase(pos);
+            }
+            ImVec2 proxy_offset, proxy_size;
+            if (group_view_->Proxy(node.id, proxy_offset, proxy_size)) {
+                ImNodes::BeginNode(node.id, proxy_offset);
+                ImNodes::SetNodeDraggable(node.id, false);
+                const auto corner = ImGui::GetCursorScreenPos();
+                training_flow_->NoteNodeBox(node.id, corner, {corner.x+proxy_size.x, corner.y+proxy_size.y});
+                ImGui::Dummy(proxy_size);
+                ImNodes::EndNode(true);
+                ImNodes::PopStyleVar();
+                for (int style = 0; style < 7; ++style) ImNodes::PopColorStyle();
+                continue;
             }
             ImNodes::BeginNode(node.id, offset);
             ImNodes::SetNodeDraggable(node.id, false);
@@ -2114,6 +2155,9 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
             ImDrawList* draw_list = ImGui::GetWindowDrawList();
             ImVec2 icon_max(icon_pos.x + box.x, icon_pos.y + box.y);
 
+            // A compact selection label above a grouped card would cover the
+            // header or the action row of the preceding branch.
+            const bool floating_name = !group_view_->HasGroup(node.id);
             ImU32 bg_color = title_color;
             const char* icon = GetNodeIcon(node.type);
             ImFont* font = NodeIconFont(static_cast<IconPack>(NodeIconPack()));
@@ -2124,7 +2168,8 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
             } else if (!rect.fixed) {
                 if (ImGui::IsRectVisible(icon_pos, icon_max))
                     studio_cards::Draw(*draw_list, node, icon_pos, ImVec2(icon_max.x, icon_max.y - footer), zoom_,
-                                       level, title_color, font, icon, ImNodes::IsNodeSelected(node.id), show_name, body.ordinal, samples, footer);
+                                       level, title_color, font, icon, ImNodes::IsNodeSelected(node.id), show_name,
+                                       body.ordinal, samples, footer, floating_name);
             } else {
                 // Background with subtle border
                 draw_list->AddRectFilled(icon_pos, icon_max, bg_color, CORNER_RADIUS);
@@ -2176,7 +2221,7 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
 
             // Named speech outputs retain the icon and individually measured pin rows.
             const bool speech_overview = !pin_labels.empty() && level == layout::Detail::Overview;
-            if (show_name && !pin_labels.empty() && (!speech_overview || ImNodes::IsNodeSelected(node.id))) {
+            if (show_name && !pin_labels.empty() && (!speech_overview || (floating_name && ImNodes::IsNodeSelected(node.id)))) {
                 const auto name = level == layout::Detail::Full
                                       ? node.name + "  #" + std::to_string(node.id) : node.name;
                 ImVec2 name_size = ImGui::CalcTextSize(name.c_str());
@@ -2301,72 +2346,8 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
         // Plot nodes show their data status below the node (TOFIX134 P2).
         if (node.type == NodeType::Plot || node.type == NodeType::Dashboard) {
             DrawPlotNodeStatus(node);
-        } else if (!node.description.empty() && level != layout::Detail::Overview) {
-            // Keep notes below the body at readable scales.
-            ImVec2 node_pos = visual_min;
-            ImVec2 node_dims = ImNodes::GetNodeDimensions(node.id);
-            ImDrawList* draw_list = ImGui::GetWindowDrawList();
-
-            // Calculate description position (below node with spacing)
-            float desc_y = node_pos.y + node_dims.y + 8.0f * zoom_;
-            // Wider max width for better readability
-            float max_width = std::max(node_dims.x * 1.5f, 220.0f * zoom_);
-
-            // Use larger, more readable font size
-            ImFont* font = ImGui::GetFont();
-            float font_size = std::clamp(14.f * zoom_, 12.f, 20.f);
-            const char* text_start = node.description.c_str();
-            const char* text_end = text_start + node.description.size();
-
-            // Word wrapping
-            std::string wrapped;
-            float line_width = 0.0f;
-            const char* word_start = text_start;
-            float space_width = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, " ").x;
-
-            for (const char* p = text_start; p <= text_end; ++p) {
-                if (*p == ' ' || *p == '\n' || p == text_end) {
-                    std::string word(word_start, p);
-                    if (!word.empty()) {
-                        ImVec2 word_size = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, word.c_str());
-                        if (line_width + word_size.x > max_width && line_width > 0) {
-                            if (!wrapped.empty() && wrapped.back() == ' ') wrapped.pop_back();
-                            wrapped += "\n";
-                            line_width = 0.0f;
-                        }
-                        wrapped += word;
-                        line_width += word_size.x;
-                        if (*p == ' ') { wrapped += " "; line_width += space_width; }
-                    }
-                    if (*p == '\n') { wrapped += "\n"; line_width = 0.0f; }
-                    word_start = p + 1;
-                }
-            }
-
-            // Calculate text dimensions
-            ImVec2 text_size = font->CalcTextSizeA(font_size, FLT_MAX, max_width, wrapped.c_str());
-            float text_x = node_pos.x;
-            float padding_x = 10.0f * zoom_;
-            float padding_y = 8.0f * zoom_;
-
-            // Draw background box
-            ImVec2 box_min(text_x - padding_x, desc_y - padding_y);
-            ImVec2 box_max(text_x + text_size.x + padding_x, desc_y + text_size.y + padding_y);
-
-            draw_list->AddRectFilled(box_min, box_max, ui::ToU32(ui::WithAlpha(t.bg_panel, 245.0f / 255.0f)), 5.0f * zoom_);
-            draw_list->AddRect(box_min, box_max, ui::ToU32(ui::WithAlpha(t.border, 220.0f / 255.0f)), 5.0f * zoom_, 0, 1.2f * zoom_);
-
-            // Left accent line
-            draw_list->AddRectFilled(
-                ImVec2(box_min.x + 2.0f * zoom_, box_min.y + 3.0f * zoom_),
-                ImVec2(box_min.x + 5.0f * zoom_, box_max.y - 3.0f * zoom_),
-                ui::ToU32(t.accent)
-            );
-
-            // Draw text
-            draw_list->AddText(font, font_size, ImVec2(text_x + 4.0f * zoom_, desc_y),
-                ui::ToU32(t.text), wrapped.c_str());
         }
+        group_view_->DrawCaption(node.id);
 
         // Render warning icon if node has warnings
         for (const auto& warning : validation_warnings_) {
@@ -2590,6 +2571,9 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
         }
     }
 
+    group_view_->Titles(*this,active ? active->node_id : -1);
+    RenderAnnotations();
+
     // Render all links with color based on link type; a training run's path
     // takes the canvas's training colours (training_flow_canvas).
     for (const auto& link : links_) {
@@ -2670,7 +2654,9 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
             // of the control-point drop at that edge. Keep picking and flow on it.
             const float bend = training_flow_->IsLabelLink(display->id)
                 ? 165.f * zoom_ + 3.f * cyxwiz::studio_canvas::ActionHeight(level) : 0.f;
-            ImNodes::Link(display->id, display->from_pin, display->to_pin, bend);
+            if (!group_view_->Project(display->id, display->from_node, display->to_node, display->from_pin,
+                                      display->to_pin, link_color, bend))
+                ImNodes::Link(display->id, display->from_pin, display->to_pin, bend);
         }
 
         ImNodes::PopColorStyle();
@@ -3141,6 +3127,7 @@ void NodeEditor::DeleteGroup(int group_id) {
     if (it != groups_.end()) {
         SaveUndoState();
         spdlog::info("Deleted group '{}'", it->name);
+        for (auto& note : annotations_) if (note.follow_group == group_id) note.follow_group = -1;
         groups_.erase(it);
     }
 }
@@ -3161,6 +3148,10 @@ void NodeEditor::UngroupSelection() {
         );
     }
 
+    for (auto& note : annotations_) {
+        if (std::none_of(groups_.begin(), groups_.end(), [&](const auto& g) { return g.id == note.follow_group; }))
+            note.follow_group = -1;
+    }
     spdlog::info("Ungrouped selected nodes");
 }
 
@@ -3171,6 +3162,17 @@ NodeGroup* NodeEditor::FindGroupContainingNode(int node_id) {
         }
     }
     return nullptr;
+}
+
+void NodeEditor::BeginCanvasNote(ImVec2 position, int follow_group) {
+    auto& draft = new_note_.emplace();
+    draft.id = next_annotation_id_;
+    draft.position = position;
+    draft.size = {240,128};
+    draft.color = DefaultAnnotationColour();
+    draft.follow_group = follow_group;
+    editing_annotation_id_ = draft.id;
+    editing_annotation_ = true;
 }
 
 void NodeEditor::RenderAnnotations() {
@@ -3185,19 +3187,21 @@ void NodeEditor::RenderAnnotations() {
     for (auto& annotation : annotations_) {
         // The note's grid point on screen, as a node's (canvas origin, panning, zoom)
         ImVec2 screen_pos(canvas_origin_.x + annotation.position.x * zoom_ + panning.x,
-                          canvas_origin_.y + annotation.position.y * zoom_ + panning.y);
+                          canvas_origin_.y + (annotation.position.y + group_view_->NoteOffset(annotation.follow_group)) * zoom_ + panning.y);
 
-        float title_height = 24.0f * zoom_;
-        float btn_size = 18.0f * zoom_;
+        float title_height = std::max(14.f,24.0f * zoom_);
+        float btn_size = std::max(10.f,18.0f * zoom_);
 
         // Calculate actual size based on minimized state
         ImVec2 size;
         if (annotation.is_minimized) {
             size = ImVec2(annotation.size.x * zoom_, title_height);
         } else {
-            size = ImVec2(annotation.size.x * zoom_, annotation.size.y * zoom_);
+            size = ImVec2(annotation.size.x * zoom_, std::max(title_height,annotation.size.y * zoom_));
         }
 
+        const float unadjusted_x = screen_pos.x;
+        screen_pos.x = group_view_->NoteLeft(screen_pos.x, screen_pos.y, size.x, size.y);
         ImVec2 p_min = screen_pos;
         ImVec2 p_max(screen_pos.x + size.x, screen_pos.y + size.y);
 
@@ -3209,41 +3213,78 @@ void NodeEditor::RenderAnnotations() {
         bool is_hovered = ImGui::IsItemHovered();
         bool is_active = ImGui::IsItemActive();
         if (is_hovered) hovered_note_id_ = annotation.id;
-        bool mouse_in_title = is_hovered && (mouse_pos.y >= p_min.y && mouse_pos.y <= p_min.y + title_height);
 
         // Minimize button bounds (right side of title bar)
         ImVec2 min_btn_min(p_max.x - btn_size - 4.0f * zoom_, p_min.y + 3.0f * zoom_);
         ImVec2 min_btn_max(p_max.x - 4.0f * zoom_, p_min.y + title_height - 3.0f * zoom_);
-        bool mouse_on_min_btn = (mouse_pos.x >= min_btn_min.x && mouse_pos.x <= min_btn_max.x &&
+        bool mouse_on_min_btn = is_hovered && (mouse_pos.x >= min_btn_min.x && mouse_pos.x <= min_btn_max.x &&
                                   mouse_pos.y >= min_btn_min.y && mouse_pos.y <= min_btn_max.y);
 
+        if (is_hovered && (ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1))) {
+            ClearSelection();
+            selected_annotation_id_ = annotation.id;
+        }
+        auto& resize = group_view_->note_resize;
+        const auto handle = dragging_annotation_id_ == annotation.id ? resize.handle :
+            sg::NoteHit({p_min.x, p_min.y, size.x, size.y}, mouse_pos.x, mouse_pos.y, annotation.is_minimized);
+        const bool resizing = handle.x || handle.y;
+        if (dragging_annotation_id_ == annotation.id || (is_hovered && !mouse_on_min_btn)) {
+            const auto cursor = handle.x && handle.y
+                ? (handle.x == handle.y ? ImGuiMouseCursor_ResizeNWSE : ImGuiMouseCursor_ResizeNESW)
+                : handle.x ? ImGuiMouseCursor_ResizeEW
+                : handle.y ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_ResizeAll;
+            ImGui::SetMouseCursor(cursor);
+        }
+        if (!is_active && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(340.f);
+            ImGui::TextUnformatted(annotation.title.empty() ? "Note" : annotation.title.c_str());
+            if (!annotation.content.empty()) ImGui::TextUnformatted(annotation.content.c_str());
+            for (const auto& g : groups_) if (g.id == annotation.follow_group)
+                ImGui::TextDisabled("Moves with %s", g.name.c_str());
+            ImGui::TextDisabled(mouse_on_min_btn ? (annotation.is_minimized ? "Restore note" : "Minimize note") :
+                                resizing ? "Drag to resize the note." : "Drag to move. Double-click to edit.");
+            if (!resizing && !mouse_on_min_btn) ImGui::TextDisabled("Drag an edge to resize. Right-click for options.");
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
         // Handle minimize button click
         if (mouse_on_min_btn && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             SaveUndoState();  // one Undo step, like the note's other edits
             annotation.is_minimized = !annotation.is_minimized;
         }
         // Handle double-click to edit (not on minimize button)
-        else if (is_hovered && !mouse_on_min_btn && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        else if (is_hovered && !mouse_on_min_btn && !resizing && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
             editing_annotation_ = true;
             editing_annotation_id_ = annotation.id;
         }
-        // Handle click to select and drag
+        // A note moves as one card. Wait for a drag so a click never commits
+        // the temporary offset used to clear a collapsed group.
         else if (is_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            selected_annotation_id_ = annotation.id;
-            if (mouse_in_title && !mouse_on_min_btn) {
-                dragging_annotation_id_ = annotation.id;
-                note_press_position_ = annotation.position;
-                annotation_drag_offset_ = ImVec2(mouse_pos.x - screen_pos.x, mouse_pos.y - screen_pos.y);
-            }
+            dragging_annotation_id_ = annotation.id;
+            note_press_position_ = annotation.position;
+            resize = {handle, annotation.size};
+            // A move starts at the displayed position. A resize keeps the
+            // fixed edge anchored to the stored rectangle.
+            annotation_drag_offset_ = {resizing ? 0.f : (screen_pos.x - unadjusted_x) / zoom_, 0.f};
         }
 
-        // Handle dragging
-        if (dragging_annotation_id_ == annotation.id && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            ImVec2 new_screen_pos(mouse_pos.x - annotation_drag_offset_.x, mouse_pos.y - annotation_drag_offset_.y);
-            annotation.position = GridAt(new_screen_pos);
-            screen_pos = new_screen_pos;
-            p_min = screen_pos;
-            p_max = ImVec2(screen_pos.x + size.x, screen_pos.y + size.y);
+        // Use the press geometry on every frame, even if the final motion
+        // and button release arrive together. All saved sizes are in graph units.
+        const auto delta = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
+        if (dragging_annotation_id_ == annotation.id && ImGui::IsMousePosValid() &&
+            (ImGui::IsMouseDragging(ImGuiMouseButton_Left) || delta.x != 0.f || delta.y != 0.f)) {
+            const ImVec2 start = resize.original_size;
+            const auto rect = sg::DragNote({note_press_position_.x + annotation_drag_offset_.x,
+                                            note_press_position_.y, start.x, start.y},
+                                           handle, delta.x / zoom_, delta.y / zoom_);
+            annotation.position = {rect.x, rect.y};
+            annotation.size = {rect.w, rect.h};
+            size = {rect.w * zoom_, annotation.is_minimized ? title_height : std::max(title_height, rect.h * zoom_)};
+            p_min = {canvas_origin_.x + annotation.position.x * zoom_ + panning.x,
+                     canvas_origin_.y + (annotation.position.y + group_view_->NoteOffset(annotation.follow_group)) * zoom_ + panning.y};
+            if (resizing) p_min.x = group_view_->NoteLeft(p_min.x, p_min.y, size.x, size.y);
+            p_max = ImVec2(p_min.x + size.x, p_min.y + size.y);
             min_btn_min = ImVec2(p_max.x - btn_size - 4.0f * zoom_, p_min.y + 3.0f * zoom_);
             min_btn_max = ImVec2(p_max.x - 4.0f * zoom_, p_min.y + title_height - 3.0f * zoom_);
         }
@@ -3305,14 +3346,18 @@ void NodeEditor::RenderAnnotations() {
 
         // Draw title text
         ImFont* font = ImGui::GetFont();
-        float title_font_size = 13.0f * zoom_;
+        float title_font_size = std::max(10.f,13.0f * zoom_);
         std::string display_title = annotation.title.empty() ? "Note" : annotation.title;
-        ImVec2 title_pos(p_min.x + 8.0f * zoom_, p_min.y + 5.0f * zoom_);
-        draw_list->AddText(font, title_font_size, title_pos, ui::ToU32(ui::ReadableOn(t, title_vec)), display_title.c_str());
+        ImVec2 title_pos(p_min.x + 8.0f * zoom_, p_min.y + (title_height-title_font_size)*.5f);
+        if (size.x<62.f) display_title=ICON_FA_COMMENT;
+        const ImVec4 title_clip(p_min.x,p_min.y,min_btn_min.x-zoom_*4,p_min.y+title_height);
+        draw_list->AddText(font, title_font_size, title_pos, ui::ToU32(ui::ReadableOn(t, title_vec)),
+                           display_title.c_str(), nullptr, 0, &title_clip);
+        draw_list->PushClipRect(p_min, p_max, true);
 
         // Draw content text (only if not minimized)
-        if (!annotation.is_minimized && !annotation.content.empty()) {
-            float content_font_size = 12.0f * zoom_;
+        if (zoom_>=.50f && !annotation.is_minimized && !annotation.content.empty()) {
+            float content_font_size = std::max(10.f,12.0f * zoom_);
             float content_x = p_min.x + 8.0f * zoom_;
             float content_y = p_min.y + title_height + 6.0f * zoom_;
             float max_width = size.x - 16.0f * zoom_;
@@ -3321,7 +3366,7 @@ void NodeEditor::RenderAnnotations() {
         }
 
         // Placeholder text if empty and not minimized
-        if (!annotation.is_minimized && annotation.content.empty()) {
+        if (zoom_>=.50f && !annotation.is_minimized && annotation.content.empty()) {
             float content_font_size = 11.0f * zoom_;
             float content_x = p_min.x + 8.0f * zoom_;
             float content_y = p_min.y + title_height + 8.0f * zoom_;
@@ -3329,6 +3374,15 @@ void NodeEditor::RenderAnnotations() {
                 ui::ToU32(ui::WithAlpha(ink, 180.0f / 255.0f)), "Double-click to edit...");
         }
 
+        draw_list->PopClipRect();
+        // Show the active edge without obscuring the text or toggle button.
+        if (resizing && ((is_hovered && !mouse_on_min_btn) || dragging_annotation_id_ == annotation.id)) {
+            const ImU32 edge = ui::ToU32(t.accent_text);
+            const float x = handle.x < 0 ? p_min.x : p_max.x;
+            const float y = handle.y < 0 ? p_min.y : p_max.y;
+            if (handle.x) draw_list->AddLine({x, p_min.y}, {x, p_max.y}, edge, 2.f);
+            if (handle.y) draw_list->AddLine({p_min.x, y}, {p_max.x, y}, edge, 2.f);
+        }
         // Selection highlight
         if (selected_annotation_id_ == annotation.id) {
             draw_list->AddRect(
@@ -3340,8 +3394,6 @@ void NodeEditor::RenderAnnotations() {
         }
     }
 
-    RenderNoteMenu();
-    RenderAnnotationEditPopup();
 }
 
 
@@ -3395,7 +3447,7 @@ void NodeEditor::RenderNoteMenu() {
 // the theme's node families, softened toward the panel.
 void NodeEditor::RenderAnnotationEditPopup() {
     if (!editing_annotation_) return;
-    CanvasAnnotation* ann = nullptr;
+    CanvasAnnotation* ann = new_note_ ? &*new_note_ : nullptr;
     for (auto& a : annotations_)
         if (a.id == editing_annotation_id_) ann = &a;
     if (!ann) {
@@ -3404,9 +3456,9 @@ void NodeEditor::RenderAnnotationEditPopup() {
         return;
     }
     const ui::Tokens& t = ui::CurrentTokens();
-    static char title_buf[256];
-    static char content_buf[4096];
-    static ImU32 colour = 0;
+    auto& title_buf = annotation_edit_title_;
+    auto& content_buf = annotation_edit_content_;
+    auto& colour = annotation_edit_color_;
     constexpr const char* kId = "Note###EditNote";
     if (!ImGui::IsPopupOpen(kId)) ImGui::OpenPopup(kId);
     ImGui::SetNextWindowSizeConstraints(ImVec2(440.0f, 0.0f), ImVec2(640.0f, FLT_MAX));
@@ -3419,13 +3471,29 @@ void NodeEditor::RenderAnnotationEditPopup() {
             std::snprintf(title_buf, sizeof(title_buf), "%s", ann->title.c_str());
             std::snprintf(content_buf, sizeof(content_buf), "%s", ann->content.c_str());
             colour = ann->color;
+            annotation_edit_group_ = ann->follow_group;
             ImGui::SetKeyboardFocusHere();
         }
         ui::FieldLabel("Title");
+        ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputText("##note_title", title_buf, sizeof(title_buf));
         ui::FieldLabel("Text");
         ImGui::InputTextMultiline("##note_text", content_buf, sizeof(content_buf), ImVec2(-FLT_MIN, 150.0f),
                                   ImGuiInputTextFlags_AllowTabInput);
+        const char* owner = "Free note";
+        for (const auto& g : groups_) if (g.id == annotation_edit_group_) owner = g.name.c_str();
+        ui::FieldLabel("Move with group");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##note_owner", owner)) {
+            if (ImGui::Selectable("Free note", annotation_edit_group_ < 0)) annotation_edit_group_ = -1;
+            for (const auto& g : groups_) {
+                ImGui::PushID(g.id);
+                if (ImGui::Selectable(g.name.c_str(), annotation_edit_group_ == g.id)) annotation_edit_group_ = g.id;
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Move the note with this group. Notes never become graph inputs.");
         ui::FieldLabel("Colour");
         std::vector<ImU32> swatches{DefaultAnnotationColour()};
         for (int i = 0; i < 12; ++i) swatches.push_back(ui::ToU32(ui::Mix(t.bg_panel, t.node[i], 0.45f)));
@@ -3445,8 +3513,9 @@ void NodeEditor::RenderAnnotationEditPopup() {
         }
         ImGui::Spacing();
         ImGui::Spacing();
-        bool close = false;
-        if (ui::DangerButton(ICON_FA_TRASH " Delete")) {
+        bool close = ImGui::IsKeyPressed(ImGuiKey_Escape);
+        if (new_note_) ImGui::Dummy({1,1});
+        if (!new_note_ && ui::DangerButton(ICON_FA_TRASH " Delete")) {
             DeleteNote(ann->id);  // undoable
             close = true;
         }
@@ -3459,6 +3528,14 @@ void NodeEditor::RenderAnnotationEditPopup() {
             ann->title = title_buf;
             ann->content = content_buf;
             ann->color = colour;
+            ann->position.y += group_view_->NoteOffset(ann->follow_group) - group_view_->NoteOffset(annotation_edit_group_);
+            ann->follow_group = annotation_edit_group_;
+            if (new_note_) {
+                selected_annotation_id_ = ann->id;
+                annotations_.push_back(std::move(*new_note_));
+                ++next_annotation_id_;
+                ClearSelection();
+            }
             close = true;
         }
         if (close) {
@@ -3467,100 +3544,11 @@ void NodeEditor::RenderAnnotationEditPopup() {
         }
         ImGui::EndPopup();
     }
-    if (!editing_annotation_) editing_annotation_id_ = -1;
-}
-
-void NodeEditor::RenderGroups() {
-    ImDrawList* draw_list = ImGui::GetWindowDrawList();
-    group_right_clicked_ = false;
-    int deleted_group = -1;
-    const bool over_node = MouseOverNode();
-
-    for (auto& group : groups_) {
-        if (group.node_ids.empty()) continue;
-
-        // Calculate bounding box of all nodes in the group
-        float min_x = std::numeric_limits<float>::max();
-        float min_y = std::numeric_limits<float>::max();
-        float max_x = std::numeric_limits<float>::lowest();
-        float max_y = std::numeric_limits<float>::lowest();
-
-        bool any_valid = false;
-        for (int node_id : group.node_ids) {
-            auto pos_it = cached_node_positions_.find(node_id);
-            if (pos_it != cached_node_positions_.end()) {
-                ImVec2 pos = pos_it->second;
-                // Approximate node size
-                float node_w = 150.0f;
-                float node_h = 100.0f;
-
-                min_x = std::min(min_x, pos.x);
-                min_y = std::min(min_y, pos.y);
-                max_x = std::max(max_x, pos.x + node_w);
-                max_y = std::max(max_y, pos.y + node_h);
-                any_valid = true;
-            }
-        }
-
-        if (!any_valid) continue;
-
-        // Add padding
-        min_x -= group.padding;
-        min_y -= group.padding;
-        max_x += group.padding;
-        max_y += group.padding;
-
-        // Convert to screen coordinates (grid positions scale with the zoom, as
-        // the nodes and frames do)
-        // The canvas origin, not the ImGui cursor: each group's name band and
-        // each note move the cursor, so it is not the origin here.
-        ImVec2 panning = ImNodes::EditorContextGetPanning();
-        const ImVec2 origin = canvas_origin_;
-
-        ImVec2 screen_min = ImVec2(origin.x + min_x * zoom_ + panning.x, origin.y + min_y * zoom_ + panning.y);
-        ImVec2 screen_max = ImVec2(origin.x + max_x * zoom_ + panning.x, origin.y + max_y * zoom_ + panning.y);
-        // A band above the padding for the group's name, so it never sits on
-        // the top-left node's title
-        screen_min.y -= ImGui::GetTextLineHeight() + 8.0f * zoom_;
-
-        // Draw group background
-        ImU32 fill_color = ImGui::ColorConvertFloat4ToU32(group.color);
-        ImU32 border_color = ImGui::ColorConvertFloat4ToU32(
-            ImVec4(group.color.x * 1.5f, group.color.y * 1.5f, group.color.z * 1.5f, 0.8f));
-
-        draw_list->AddRectFilled(screen_min, screen_max, fill_color, 8.0f);
-        draw_list->AddRect(screen_min, screen_max, border_color, 8.0f, 0, 2.0f);
-
-        // Draw group label
-        ImVec2 label_pos = ImVec2(screen_min.x + 8.0f, screen_min.y + 4.0f);
-        draw_list->AddText(label_pos,
-            ui::ToU32(ui::WithAlpha(ui::ReadableOn(ui::CurrentTokens(), group.color), 220.0f / 255.0f)),
-            group.name.c_str());
-
-        // The name band: double-click renames, right-click opens the group's menu.
-        const float band = ImGui::GetTextLineHeight() + 8.0f;
-        ImGui::SetCursorScreenPos(screen_min);
-        ImGui::PushID(group.id);
-        ImGui::InvisibleButton("##group_header", ImVec2(std::max(1.0f, screen_max.x - screen_min.x), band));
-        if (ImGui::IsItemHovered() && !over_node) {
-            ImGui::SetTooltip("%s \xC2\xB7 double-click to rename", group.name.c_str());
-            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) BeginRename(RenameTarget::Group, group.id, group.name);
-        }
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Right) && !over_node) {
-            group_right_clicked_ = true;
-            ImGui::OpenPopup("GroupMenu");
-        }
-        if (BeginUnzoomedPopup("GroupMenu")) {
-            if (ImGui::MenuItem(ICON_FA_PEN " Rename...")) BeginRename(RenameTarget::Group, group.id, group.name);
-            if (ImGui::MenuItem(ICON_FA_OBJECT_UNGROUP " Ungroup")) deleted_group = group.id;
-            ImGui::EndPopup();
-        }
-        ImGui::PopID();
+    if (!editing_annotation_) {
+        editing_annotation_id_ = -1;
+        new_note_.reset();
     }
-    if (deleted_group >= 0) DeleteGroup(deleted_group);
 }
-
-// ===== Canvas Frames (Visual Organization Boxes) =====
 
 void NodeEditor::RenderFrames() {
     ImDrawList* draw_list = ImGui::GetWindowDrawList();

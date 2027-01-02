@@ -212,7 +212,8 @@ Samples CollectSamples(const std::vector<MLNode>& nodes, const std::vector<NodeL
 }
 
 void Draw(ImDrawList& d, const MLNode& n, const ImVec2& lo, const ImVec2& hi, float z, layout::Detail level,
-          ImU32 colour, ImFont* icons, const char* glyph, bool selected, bool show_name, int ordinal, const Samples& samples, float footer) {
+          ImU32 colour, ImFont* icons, const char* glyph, bool selected, bool show_name, int ordinal, const Samples& samples, float footer,
+          bool allow_floating_name) {
     const auto& t = ui::CurrentTokens();
     const float w = hi.x - lo.x, h = hi.y - lo.y, r = std::min({10 * z, w * .15f, 6.f});
     const ImVec4 tone = ImGui::ColorConvertU32ToFloat4(colour);
@@ -233,7 +234,7 @@ void Draw(ImDrawList& d, const MLNode& n, const ImVec2& lo, const ImVec2& hi, fl
     if (name == "CrossEntropy" && width(font, fs, name) > w - 8) name = "Loss";
     const bool fits = !name.empty() && width(font, fs, name) <= w - 8;
     const bool caption = compact && (!fits || h < 42);
-    if (caption && selected && !name.empty()) {
+    if (caption && selected && allow_floating_name && !name.empty()) {
         const float tw = width(font, 12, name);
         const float x = lo.x + w * .5f;
         d.AddRectFilled(ImVec2(x - tw * .5f - 5, lo.y - 27), ImVec2(x + tw * .5f + 5, lo.y - 7), ui::ToU32(t.bg_panel),

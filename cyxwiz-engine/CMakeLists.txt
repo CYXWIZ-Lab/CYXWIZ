@@ -586,6 +586,8 @@ set(ENGINE_SOURCES
     src/core/compile_report_presentation.cpp
     src/core/missing_values_presentation.cpp  # one-click fix for missing values (TOFIX223 0.3)
     src/core/studio_toolbar_presentation.cpp
+    src/core/studio_groups_presentation.cpp
+    src/gui/studio_groups.cpp
     src/core/training_flow_presentation.cpp  # the node canvas during a run
     src/core/data_input_presentation.cpp
     src/core/cloud_source_presentation.cpp

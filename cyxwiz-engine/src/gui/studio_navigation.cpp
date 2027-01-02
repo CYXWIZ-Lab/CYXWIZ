@@ -6,6 +6,7 @@
 #include "icons.h"
 #include "appearance_settings.h"
 #include "node_editor.h"
+#include "studio_groups.h"
 #include "properties.h"
 #include "separate_windows.h"
 #include "ui_tokens.h"
@@ -132,7 +133,10 @@ bool StudioNavigation::BeginCanvas(NodeEditor& e, float width, float height) {
     ImNodes::EditorContextResetPanning({RestoredPan(place.x, place.width, width),
                                        RestoredPan(place.y, place.height, height)});
     ImNodes::ClearNodeSelection();
-    if (n && e.cached_node_positions_.count(place.id)) ImNodes::SelectNode(place.id);
+    if (n && e.placed_this_frame_.count(place.id)) {
+        e.group_view_->Reveal(place.id);
+        ImNodes::SelectNode(place.id);
+    }
     return resized;
 }
 
@@ -443,6 +447,7 @@ void StudioNavigation::DrawViewControls(NodeEditor& e) {
             ImGui::OpenPopup("CanvasTools");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Fit, zoom and minimap");
         if (ImGui::BeginPopup("CanvasTools")) {
+            e.group_view_->Controls(e, true);
             if (ImGui::MenuItem("Fit all nodes", "F")) fit_requested_ = true;
             if (ImGui::MenuItem("Zoom out", "-", false, out.enabled)) e.ZoomAroundCentre(-1);
             if (ImGui::MenuItem("Zoom in", "+", false, in.enabled)) e.ZoomAroundCentre(1);
@@ -465,7 +470,13 @@ void StudioNavigation::DrawViewControls(NodeEditor& e) {
         ImGui::SameLine(scale_x + scale_w + gap);
         if (ui::GhostButton(ICON_FA_PLUS, in.enabled, in.reason.c_str())) e.ZoomAroundCentre(1);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Zoom in around the center (+)");
-        ImGui::SameLine(right - 2 * icon - gap);
+        const float tools_right = right - 2 * icon - gap;
+        const float x = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + gap;
+        if (x + width(ICON_FA_OBJECT_GROUP) + gap < tools_right) {
+            ImGui::SameLine();
+            e.group_view_->Controls(e, false);
+        }
+        ImGui::SameLine(tools_right);
         if (CanvasToggle(CanvasIcon::Map, e.show_minimap_, "Show or hide the minimap (M)"))
             e.show_minimap_ = !e.show_minimap_;
     }

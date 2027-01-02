@@ -212,6 +212,7 @@ struct CanvasAnnotation {
     ImVec2 size;
     ImU32 color;            // Background color
     bool is_minimized;
+    int follow_group = -1;  // optional visual attachment, independent of graph edges
 
     CanvasAnnotation()
         : id(-1)
@@ -240,6 +241,9 @@ struct CanvasFrame {
 };
 
 struct GraphSnapshot {
+    // Auto Arrange fits its preview on apply. Its undo restores the old view too.
+    float layout_zoom = 0;
+    ImVec2 layout_pan{};
     std::vector<SubgraphData> subgraphs;
     std::map<int, ImVec2> positions;
     std::vector<MLNode> nodes;
@@ -1275,7 +1279,8 @@ private:
     void CreateGroupFromSelection(const std::string& name);
     void DeleteGroup(int group_id);
     void UngroupSelection();
-    void RenderGroups();
+    friend class StudioGroups;
+    std::unique_ptr<class StudioGroups> group_view_;
     void RenderFrames();
     NodeGroup* FindGroupContainingNode(int node_id);
 
@@ -1615,7 +1620,6 @@ private:
     int next_group_id_ = 1;
 
     float create_group_color_[4] = {0.2f, 0.5f, 0.8f, 0.3f};
-    bool group_right_clicked_ = false;  // Prevents canvas menu when a group header is right-clicked
     bool node_hovered_last_frame_ = false;
 
     // Rename popup: a node or a group, by id
@@ -1639,7 +1643,11 @@ private:
     bool editing_annotation_ = false;
     int editing_annotation_id_ = -1;
     char annotation_edit_title_[256] = "";
-    char annotation_edit_content_[2048] = "";
+    char annotation_edit_content_[4096] = "";
+    int annotation_edit_group_ = -1;
+    ImU32 annotation_edit_color_ = 0;
+    std::optional<CanvasAnnotation> new_note_;
+    void BeginCanvasNote(ImVec2 position, int follow_group = -1);
 
     // Canvas frames (visual organization boxes - drag from Node Browser)
     std::vector<CanvasFrame> frames_;

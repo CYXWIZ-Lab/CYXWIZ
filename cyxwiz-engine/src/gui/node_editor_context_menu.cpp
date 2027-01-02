@@ -4,6 +4,7 @@
  */
 
 #include "node_editor.h"
+#include "studio_groups.h"
 #include "../core/node_palette.h"
 #include "icons.h"
 #include "ui_buttons.h"
@@ -62,7 +63,8 @@ void NodeEditor::ShowSingleNodeContextMenu() {
     ImGui::Separator();
 
     // Set Description (KNIME-style)
-    if (ImGui::MenuItem(ICON_FA_COMMENT " Set Description...")) {
+    if (ImGui::MenuItem(node->description.empty() ? ICON_FA_COMMENT " Set description..." :
+                            ICON_FA_COMMENT " Edit description...")) {
         editing_node_description_ = true;
         editing_node_id_ = right_clicked_node_id_;
         strncpy(node_description_buffer_, node->description.c_str(), sizeof(node_description_buffer_) - 1);
@@ -124,7 +126,12 @@ void NodeEditor::ShowSingleNodeContextMenu() {
     // Group operations
     NodeGroup* existing_group = FindGroupContainingNode(right_clicked_node_id_);
     if (existing_group) {
+        if (ImGui::MenuItem(ICON_FA_GEAR " Group settings...")) group_view_->Edit(*existing_group);
         if (ImGui::MenuItem(ICON_FA_OBJECT_UNGROUP " Remove from Group")) {
+            if (existing_group->node_ids.size() == 1) {
+                DeleteGroup(existing_group->id);
+                return;
+            }
             SaveUndoState();
             existing_group->node_ids.erase(
                 std::remove(existing_group->node_ids.begin(), existing_group->node_ids.end(), right_clicked_node_id_),
@@ -189,40 +196,25 @@ void NodeEditor::ShowNodeDescriptionEditPopup() {
     // Center the modal
     ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(450, 250), ImGuiCond_Appearing);
-
+    ImGui::SetNextWindowSize(ImVec2(440, 0), ImGuiCond_Appearing);
     if (ImGui::BeginPopupModal("Edit Node Description", &editing_node_description_, ImGuiWindowFlags_AlwaysAutoResize)) {
         MLNode* node = FindNodeById(editing_node_id_);
         if (node) {
-            ImGui::Text("Node: %s", node->name.c_str());
-            ImGui::Separator();
-
-            ImGui::Text("Description:");
-            ImGui::PushItemWidth(-1);
+            ImGui::TextWrapped("%s  #%d", node->name.c_str(), node->id);
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
             ImGui::InputTextMultiline("##description", node_description_buffer_, sizeof(node_description_buffer_),
-                ImVec2(-1, 120), ImGuiInputTextFlags_AllowTabInput);
-            ImGui::PopItemWidth();
-
-            ImGui::TextDisabled("Tip: This text will appear below the node on the canvas.");
-
-            ImGui::Separator();
-
-            if (ImGui::Button("Save", ImVec2(120, 0))) {
-                node->description = node_description_buffer_;
-                editing_node_description_ = false;
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel", ImVec2(120, 0))) {
-                editing_node_description_ = false;
-                ImGui::CloseCurrentPopup();
-            }
-        } else {
-            ImGui::Text("Node not found");
-            if (ImGui::Button("Close")) {
-                editing_node_description_ = false;
-                ImGui::CloseCurrentPopup();
-            }
+                                       ImVec2(-FLT_MIN, 116), ImGuiInputTextFlags_AllowTabInput);
+            ImGui::TextWrapped("Displayed under the card at preview and detail zoom. Clear the field to remove it.");
+        }
+        const bool save = node && ui::PrimaryButton("Save");
+        if (save && node->description != node_description_buffer_) {
+            SaveUndoState();
+            node->description = node_description_buffer_;
+        }
+        if (node) ImGui::SameLine();
+        if (ui::SecondaryButton("Cancel") || save || !node || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            editing_node_description_ = false;
+            ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     }
@@ -231,6 +223,9 @@ void NodeEditor::ShowNodeDescriptionEditPopup() {
 void NodeEditor::ShowContextMenu() {
     InitializeSearchableNodes();
 
+    if (ImGui::MenuItem(ICON_FA_COMMENT " Add note here...")) BeginCanvasNote(context_menu_pos_);
+    group_view_->Controls(*this, true);
+    ImGui::Separator();
     ImGui::TextDisabled("Add Node");
     ImGui::SetNextItemWidth(-1);
     ImGui::InputTextWithHint("##ctx_search",

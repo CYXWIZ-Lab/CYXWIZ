@@ -777,7 +777,7 @@ void BoxSelectorUpdateSelection(ImNodesEditorContext& editor, ImRect box_rect)
         if (editor.Nodes.InUse[node_idx])
         {
             ImNodeData& node = editor.Nodes.Pool[node_idx];
-            if (box_rect.Overlaps(node.Rect))
+            if (!node.ViewOnly && box_rect.Overlaps(node.Rect))
             {
                 editor.SelectedNodeIndices.push_back(node_idx);
             }
@@ -1588,6 +1588,30 @@ void DrawNode(ImNodesEditorContext& editor, const int node_idx)
     }
 }
 
+void PaintLink(ImNodesEditorContext& editor, const int id, const CubicBezier& cubic_bezier, ImU32 link_color)
+{
+#if IMGUI_VERSION_NUM < 18000
+    GImNodes->CanvasDrawList->AddBezierCurve(
+#else
+    GImNodes->CanvasDrawList->AddBezierCubic(
+#endif
+        cubic_bezier.P0,
+        cubic_bezier.P1,
+        cubic_bezier.P2,
+        cubic_bezier.P3,
+        link_color,
+        GImNodes->Style.LinkThickness,
+        cubic_bezier.NumSegments);
+
+    // CyxWiz local change: what the Engine draws along the link (EditorContextSetLinkDrawCallback)
+    if (editor.LinkDrawCallback)
+    {
+        const ImVec2 curve[4] = {cubic_bezier.P0, cubic_bezier.P1, cubic_bezier.P2, cubic_bezier.P3};
+        editor.LinkDrawCallback(
+            id, curve, GImNodes->CanvasDrawList, editor.LinkDrawCallbackUserData);
+    }
+}
+
 void DrawLink(ImNodesEditorContext& editor, const int link_idx)
 {
     const ImLinkData& link = editor.Links.Pool[link_idx];
@@ -1626,26 +1650,7 @@ void DrawLink(ImNodesEditorContext& editor, const int link_idx)
         link_color = link.ColorStyle.Hovered;
     }
 
-#if IMGUI_VERSION_NUM < 18000
-    GImNodes->CanvasDrawList->AddBezierCurve(
-#else
-    GImNodes->CanvasDrawList->AddBezierCubic(
-#endif
-        cubic_bezier.P0,
-        cubic_bezier.P1,
-        cubic_bezier.P2,
-        cubic_bezier.P3,
-        link_color,
-        GImNodes->Style.LinkThickness,
-        cubic_bezier.NumSegments);
-
-    // CyxWiz local change: what the Engine draws along the link (EditorContextSetLinkDrawCallback)
-    if (editor.LinkDrawCallback)
-    {
-        const ImVec2 curve[4] = {cubic_bezier.P0, cubic_bezier.P1, cubic_bezier.P2, cubic_bezier.P3};
-        editor.LinkDrawCallback(
-            link.Id, curve, GImNodes->CanvasDrawList, editor.LinkDrawCallbackUserData);
-    }
+    PaintLink(editor, link.Id, cubic_bezier, link_color);
 }
 
 void BeginPinAttribute(
@@ -2529,7 +2534,25 @@ void BeginNode(const int node_id, const ImVec2& offset_grid)
     ImGui::BeginGroup();
 }
 
-void EndNode()
+void DrawProjectedLink(int id, int from, int to, const ImVec2* start, const ImVec2* end, ImU32 color, float bend)
+{
+    IM_ASSERT(GImNodes->CurrentScope == ImNodesScope_Editor);
+    ImNodesEditorContext& editor = EditorContextGet();
+    const auto resolve = [&](int pin_id, const ImVec2* override_pos, ImVec2& pos) {
+        if (override_pos) { pos = *override_pos; return true; }
+        const int idx = ObjectPoolFind(editor.Pins, pin_id);
+        if (idx < 0 || !editor.Pins.InUse[idx]) return false;
+        pos = GetScreenSpacePinCoordinates(editor, editor.Pins.Pool[idx]);
+        return true;
+    };
+    ImVec2 a, b;
+    if (!resolve(from, start, a) || !resolve(to, end, b)) return;
+    GImNodes->CanvasDrawList->ChannelsSetCurrent(0);
+    PaintLink(editor, id, GetCubicBezier(a, b, ImNodesAttributeType_Output,
+              GImNodes->Style.LinkLineSegmentsPerLength, bend), color);
+}
+
+void EndNode(bool view_only)
 {
     IM_ASSERT(GImNodes->CurrentScope == ImNodesScope_Node);
     GImNodes->CurrentScope = ImNodesScope_Editor;
@@ -2547,7 +2570,8 @@ void EndNode()
     editor.GridContentBounds.Add(node.Origin + node.DisplayOffset);
     editor.GridContentBounds.Add(node.Origin + node.DisplayOffset + node.Rect.GetSize() / editor.Zoom);
 
-    if (node.Rect.Contains(GImNodes->MousePos))
+    node.ViewOnly = view_only;
+    if (!view_only && node.Rect.Contains(GImNodes->MousePos))
     {
         GImNodes->NodeIndicesOverlappingWithMouse.push_back(GImNodes->CurrentNodeIdx);
     }

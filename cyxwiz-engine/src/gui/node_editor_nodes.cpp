@@ -1,4 +1,5 @@
 #include "node_editor.h"
+#include "studio_groups.h"
 #include "graph_edit_state.h"
 #include "ui_tokens.h"
 #include "../core/graph_node_factory.h"
@@ -202,6 +203,11 @@ void NodeEditor::ClearGraph() {
 
 void NodeEditor::ResetGraphContents() {
     ++graph_generation_;
+    group_view_->Reset();
+    new_note_.reset();
+    editing_node_description_ = false;
+    rename_target_ = RenameTarget::None;
+    open_note_menu_ = false;
     // A replacement can reuse both the ID and type. The Info panel keeps
     // independent browser pins when the canvas selection is removed.
     PublishNodeSelection(nullptr, studio_cards::PanelAction::None);

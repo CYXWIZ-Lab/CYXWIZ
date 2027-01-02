@@ -151,6 +151,7 @@ struct ImNodeData
 
     ImVector<int> PinIndices;
     bool          Draggable;
+    bool          ViewOnly = false; // group proxy: retain origin, exclude picking
 
     ImNodeData(const int node_id)
         : Id(node_id), Origin(0.0f, 0.0f), TitleBarContentRect(),

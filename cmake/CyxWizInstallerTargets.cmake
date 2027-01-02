@@ -102,6 +102,13 @@ install(TARGETS cyxwiz-backend-pack-installer
 )
 
 if(CYXWIZ_BUILD_TESTS)
+    add_executable(test_studio_groups_presentation
+        "${_cyxwiz_installer_engine_dir}/tests/test_studio_groups_presentation.cpp"
+        "${_cyxwiz_installer_engine_dir}/src/core/studio_groups_presentation.cpp")
+    target_include_directories(test_studio_groups_presentation PRIVATE "${_cyxwiz_installer_engine_dir}/src")
+    set_target_properties(test_studio_groups_presentation PROPERTIES CXX_STANDARD 20
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME studio_groups_presentation COMMAND test_studio_groups_presentation)
     add_executable(test_sample_trace_presentation
         "${_cyxwiz_installer_engine_dir}/tests/test_sample_trace_presentation.cpp"
         "${_cyxwiz_installer_engine_dir}/src/core/sample_trace_presentation.cpp")

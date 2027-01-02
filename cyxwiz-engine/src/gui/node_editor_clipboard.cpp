@@ -1,5 +1,6 @@
 #include "../core/studio_canvas_layout.h"
 #include "node_editor.h"
+#include "studio_groups.h"
 #include "graph_edit_state.h"
 #include "../core/studio_toolbar_presentation.h"
 #include "subgraph_presentation.h"
@@ -75,37 +76,54 @@ void NodeEditor::Redo() {
 }
 
 void NodeEditor::ExchangeHistory(std::vector<GraphSnapshot>& from, std::vector<GraphSnapshot>& to) {
-    // Exchange ownership with the history entry. Its outgoing nodes also
-    // supply the old dataset names, including steps in collapsed subgraphs.
-    if (properties_panel_) properties_panel_->ClearNodeReferences();
     press_snapshot_.reset();
     auto& state = from.back();
     for (const auto& [id, pos] : pending_positions_) cached_node_positions_[id] = pos;
     using std::swap;
-    swap(nodes_, state.nodes);
-    swap(subgraphs_, state.subgraphs);
-    swap(links_, state.links);
+    const bool layout_only = state.layout_zoom > 0;
     swap(cached_node_positions_, state.positions);
-    swap(next_node_id_, state.next_node_id);
-    swap(next_pin_id_, state.next_pin_id);
-    swap(next_link_id_, state.next_link_id);
-    swap(annotations_, state.annotations);
-    swap(next_annotation_id_, state.next_annotation_id);
-    SwapFramesAndGroups(state);
+    if (layout_only) {
+        // Auto Arrange changes no graph contents. Preserve live data, selections
+        // and validation even when the input has not been loaded this session.
+        for (auto& note : annotations_) {
+            const auto saved = std::find_if(state.annotations.begin(), state.annotations.end(),
+                [&](const auto& n) { return n.id == note.id; });
+            if (saved != state.annotations.end()) swap(note.position, saved->position);
+        }
+        swap(zoom_, state.layout_zoom);
+        const auto pan = ImNodes::EditorContextGetPanning();
+        ImNodes::EditorContextResetPanning(state.layout_pan);
+        state.layout_pan = pan;
+    } else {
+        // The outgoing nodes also supply the old dataset names, including
+        // steps in collapsed subgraphs.
+        if (properties_panel_) properties_panel_->ClearNodeReferences();
+        swap(nodes_, state.nodes);
+        swap(subgraphs_, state.subgraphs);
+        swap(links_, state.links);
+        swap(next_node_id_, state.next_node_id);
+        swap(next_pin_id_, state.next_pin_id);
+        swap(next_link_id_, state.next_link_id);
+        swap(annotations_, state.annotations);
+        swap(next_annotation_id_, state.next_annotation_id);
+        SwapFramesAndGroups(state);
+    }
     to.push_back(std::move(state));
     from.pop_back();
 
     pending_positions_ = cached_node_positions_;
     pending_positions_frames_ = 3;
-    pending_context_reset_ = true;
-    // Let Fit measure restored cards when leaving an empty canvas.
-    pending_context_keep_view_ = !to.back().nodes.empty();
-    selected_annotation_id_ = dragging_annotation_id_ = -1;
-    editing_annotation_ = false;
-    ClearValidationState();
-    RebuildPinLookup();
-    SyncDataAfterSwap(to.back().nodes, to.back().subgraphs);
-    ClearSelection();
+    if (!layout_only) {
+        pending_context_reset_ = true;
+        // Let Fit measure restored cards when leaving an empty canvas.
+        pending_context_keep_view_ = !to.back().nodes.empty();
+        selected_annotation_id_ = dragging_annotation_id_ = -1;
+        editing_annotation_ = false;
+        ClearValidationState();
+        RebuildPinLookup();
+        SyncDataAfterSwap(to.back().nodes, to.back().subgraphs);
+        ClearSelection();
+    }
     spdlog::info("{} performed (undo stack: {}, redo stack: {})",
                  &from == &undo_stack_ ? "Undo" : "Redo", undo_stack_.size(), redo_stack_.size());
 }
@@ -113,6 +131,7 @@ void NodeEditor::ExchangeHistory(std::vector<GraphSnapshot>& from, std::vector<G
 // ===== Clipboard Support =====
 
 void NodeEditor::SelectAll() {
+    group_view_->RevealAll();
     ImNodes::ClearNodeSelection();
     selected_node_ids_.clear();
 
@@ -356,7 +375,8 @@ void NodeEditor::DuplicateSelection(int context_node) {
 // ===== Keyboard Shortcuts =====
 
 void NodeEditor::HandleKeyboardShortcuts() {
-    if (!detail::CanvasHasKeyboard()) return;
+    if (!detail::CanvasHasKeyboard() || ImGui::GetIO().WantTextInput ||
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) return;
 
     const bool ctrl = ImGui::GetIO().KeyCtrl;
     const bool shift = ImGui::GetIO().KeyShift;
@@ -504,6 +524,7 @@ void NodeEditor::FrameNodes(const std::vector<int>& node_ids) {
     for (int node_id : node_ids) {
         auto it = cached_node_positions_.find(node_id);
         if (it == cached_node_positions_.end() || !placed_this_frame_.count(node_id)) continue;
+        if (group_view_->ExtendBounds(node_id, min_x, min_y, max_x, max_y)) continue;
         ImVec2 pos = it->second;
         const auto offset = ImNodes::GetNodeDisplayOffset(node_id);
         pos.x += offset.x;
@@ -515,10 +536,28 @@ void NodeEditor::FrameNodes(const std::vector<int>& node_ids) {
         max_y = std::max(max_y, pos.y + dims.y / zoom_);
     }
     if (min_x == FLT_MAX) return;
+    if (node_ids.size() == placed_this_frame_.size() && !annotations_.empty()) {
+        // Fit the same note rectangles we draw, including the temporary
+        // displacement beside a collapsed group. Keep saved positions intact.
+        const auto pan = ImNodes::EditorContextGetPanning();
+        const ImVec2 origin(canvas_origin_.x + pan.x, canvas_origin_.y + pan.y);
+        const float header = std::max(14.f, 24.f * zoom_);
+        for (const auto& note : annotations_) {
+            const float y = note.position.y + group_view_->NoteOffset(note.follow_group);
+            const float height = note.is_minimized ? header : std::max(header, note.size.y * zoom_);
+            const float left = group_view_->NoteLeft(origin.x + note.position.x * zoom_, origin.y + y * zoom_,
+                                                     note.size.x * zoom_, height);
+            const float x = (left - origin.x) / zoom_;
+            min_x = std::min(min_x, x);
+            min_y = std::min(min_y, y);
+            max_x = std::max(max_x, x + note.size.x);
+            max_y = std::max(max_y, y + height / zoom_);
+        }
+    }
     // Fit may temporarily go below the ordinary wheel limit. Include the
     // larger of the overview and detail heights at the transition.
-    zoom_ = cyxwiz::studio_canvas::FitZoom(canvas_size_.x, canvas_size_.y, max_x - min_x, max_y - min_y + 28.f);
-    CenterViewOn(ImVec2((min_x + max_x) * 0.5f, (min_y + max_y) * 0.5f));
+    group_view_->Fit(*this, {(min_x + max_x) * .5f, (min_y + max_y) * .5f},
+                     max_x - min_x, max_y - min_y + 28.f);
 }
 
 void NodeEditor::FrameSelected() {
