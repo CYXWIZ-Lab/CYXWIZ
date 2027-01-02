@@ -95,6 +95,7 @@ void NodeEditor::ExchangeHistory(std::vector<GraphSnapshot>& from, std::vector<G
     to.push_back(std::move(state));
     from.pop_back();
 
+    ForgetGoneHubSources();
     pending_positions_ = cached_node_positions_;
     pending_positions_frames_ = 3;
     pending_context_reset_ = true;

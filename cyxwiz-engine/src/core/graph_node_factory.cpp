@@ -1487,21 +1487,6 @@ MLNode CreateGraphNode(NodeType type,
             break;
         }
 
-        case NodeType::KaggleDataset: {
-            // KaggleDataset - Load dataset from Kaggle
-            NodePin dataset_out;
-            dataset_out.id = next_pin_id_++;
-            dataset_out.type = PinType::Dataset;
-            dataset_out.name = "Dataset";
-            dataset_out.is_input = false;
-            node.outputs.push_back(dataset_out);
-
-            node.parameters["dataset_id"] = "";                // Kaggle dataset ID (e.g., "username/dataset-name")
-            node.parameters["path"] = "";                      // Download path
-            node.parameters["unzip"] = "true";                 // Auto-unzip downloaded files
-            break;
-        }
-
         // ===== Phase 6: Advanced Augmentation Nodes (UI Consolidation) =====
         // ===== Phase 4: Signal Processing Nodes =====
         case NodeType::FFTNode:

@@ -13,6 +13,7 @@
 #include "../core/noise_removal.h"
 #include "../core/audio_features.h"
 #include "../core/audio_input_presentation.h"
+#include "../core/data_input_parameters.h"
 #include "../core/graph_node_factory.h"
 
 #include <algorithm>
@@ -2868,8 +2869,10 @@ void AddRawParameters(NodeTruthReport& report, const MLNode& node, const NodeTru
             raw.maps_to = "dataset_name";
             AddStatus(raw, TruthStatus::AliasUsed);
         } else if ((context.declared_parameters && context.declared_parameters->count(key) > 0) ||
-                   IsPinContractParameter(node, key)) {
-            // A parameter the node's pins are built from is current too.
+                   IsPinContractParameter(node, key) ||
+                   (node.type == NodeType::DataInput && cyxwiz::IsDataInputSourceKey(key))) {
+            // A parameter the node's pins are built from is current too, and
+            // so is what the Data Input dialog says of the source.
             raw.maps_to = key;
             AddStatus(raw, TruthStatus::OK);
         } else {

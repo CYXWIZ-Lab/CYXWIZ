@@ -123,16 +123,17 @@ void NodeConfigDialog::RenderFooter(bool& should_close) {
         should_close = true;
     }
     const char* blocked = ApplyBlockedReason();
+    const char* tip = blocked ? nullptr : ApplyTip();
     const bool unchanged = TracksChanges() && !has_changes_;
     ImGui::SameLine();
-    if (ui::SecondaryButton("Apply", !blocked && !unchanged, blocked ? blocked : "Nothing changed",
-                            ui::ButtonSize::Regular))
-        Apply();
+    const bool apply = ui::SecondaryButton("Apply", !blocked && !unchanged, blocked ? blocked : "Nothing changed",
+                                           ui::ButtonSize::Regular);
+    if (tip && !unchanged) ui::Tooltip(tip);
     ImGui::SameLine();
-    if (ui::PrimaryButton("OK", !blocked, blocked)) {
-        Apply();
-        should_close = true;
-    }
+    const bool ok = ui::PrimaryButton("OK", !blocked, blocked);
+    if (tip) ui::Tooltip(tip);
+    if (apply || ok) Apply();
+    if (ok) should_close = true;
 }
 
 void NodeConfigDialog::ValidationMessage(const std::string& message, bool is_error) {

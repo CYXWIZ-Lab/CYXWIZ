@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: remote
-last_reviewed: 2026-12-26
+last_reviewed: 2027-01-01
 related:
   - cloud-browser.md
   - data-shipping.md
@@ -40,8 +40,8 @@ Data Input at the file.
 ## Point a Data Input at a cloud file
 
 1. Double-click the Data Input to open its dialog.
-2. Under **1. Source**, choose **CyxCloud** (the other choice, **This
-   computer**, is the file or folder field).
+2. Under **1. Source**, choose **CyxCloud** (**This computer** is the file
+   or folder field; **Kaggle** and **Hugging Face** download files).
 3. Read the line beside the choice: **Connected to <gateway> as <account>**,
    **Connecting...**, **Gateway unreachable at ...** (with **Try again**), or
    **Not connected: sign in to CyxWiz first**. The Engine connects through

@@ -49,6 +49,7 @@ public:
 
     // Set the currently selected node to display properties for
     void SetSelectedNode(MLNode* node);
+    int SelectedNodeId() const { return selected_node_id_; }  // -1 without one
     // Select the node and open its dedicated dialog when one is registered.
     // Returns true when a dialog was opened; false means Properties is the
     // configuration surface for this node type.
@@ -145,6 +146,9 @@ private:
 
     bool show_window_;
     MLNode* selected_node_ = nullptr;
+    // Its own copy: a node added to the graph can move the list that the
+    // pointer leads into, until the editor names the node anew
+    int selected_node_id_ = -1;
     NodeEditor* node_editor_ = nullptr;
     const cyxwiz::LiveGraphCompile* live_compile_ = nullptr;
 
@@ -200,6 +204,7 @@ private:
 
     // KNIME-style configuration dialogs
     std::unique_ptr<NodeConfigDialog> active_dialog_;
+    int dialog_node_id_ = -1;
 
     // Header, settings, AS COMPILED, fusion, Advanced and executor: the panel
     // for every node without a view of its own, and the SQL step's Details.

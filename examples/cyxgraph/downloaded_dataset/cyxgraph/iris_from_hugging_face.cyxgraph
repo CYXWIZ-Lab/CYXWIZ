@@ -1,0 +1,216 @@
+{
+  "id": "iris_from_hugging_face",
+  "name": "Iris classifier on a downloaded file",
+  "description": "A two-layer classifier for the three iris species. Its Data Input names a file that came from Hugging Face (scikit-learn/iris, licence CC0-1.0): the graph carries the dataset, its version and the file's name, not the file. Open the Data Input and press Download again, then Apply, then Train.",
+  "category": "Training Pipeline",
+  "tags": [
+    "iris",
+    "classification",
+    "csv",
+    "download",
+    "hugging face"
+  ],
+  "parameters": [
+    {
+      "name": "batch_size",
+      "type": "int",
+      "default_value": "16",
+      "description": "DataLoader batch size"
+    },
+    {
+      "name": "learning_rate",
+      "type": "float",
+      "default_value": "0.01",
+      "description": "Adam learning rate"
+    },
+    {
+      "name": "epochs",
+      "type": "int",
+      "default_value": "60",
+      "description": "Number of training epochs"
+    }
+  ],
+  "template": {
+    "nodes": [
+      {
+        "id": "data_input",
+        "type": "DataInput",
+        "name": "Data Input",
+        "pos": [
+          0,
+          260
+        ],
+        "params": {
+          "source_type": "file",
+          "file_path": "datasets/huggingface/scikit-learn--iris/0bda0ce801be/Iris.csv",
+          "file_type": "csv",
+          "has_header": "true",
+          "label_column": "Species",
+          "selected_columns": "[\"SepalLengthCm\", \"SepalWidthCm\", \"PetalLengthCm\", \"PetalWidthCm\", \"Species\"]",
+          "dataset_name": "iris",
+          "hub_provider": "huggingface",
+          "hub_id": "scikit-learn/iris",
+          "hub_version": "0bda0ce801be0fa2f464ff845a9d5ceae99aad7d",
+          "hub_file": "Iris.csv"
+        }
+      },
+      {
+        "id": "data_split",
+        "type": "DataSplit",
+        "name": "Train/Val/Test Split",
+        "pos": [
+          260,
+          260
+        ],
+        "params": {
+          "train_ratio": "0.7",
+          "val_ratio": "0.15",
+          "test_ratio": "0.15",
+          "seed": "42",
+          "stratified": "true"
+        }
+      },
+      {
+        "id": "data_loader",
+        "type": "DataLoader",
+        "name": "DataLoader",
+        "pos": [
+          520,
+          260
+        ],
+        "params": {
+          "batch_size": "$batch_size",
+          "shuffle": "true",
+          "drop_last": "false",
+          "num_workers": "0",
+          "epochs": "$epochs"
+        }
+      },
+      {
+        "id": "fc1",
+        "type": "Dense",
+        "name": "Dense",
+        "pos": [
+          780,
+          260
+        ],
+        "params": {
+          "units": "16"
+        }
+      },
+      {
+        "id": "relu1",
+        "type": "ReLU",
+        "name": "ReLU",
+        "pos": [
+          980,
+          260
+        ]
+      },
+      {
+        "id": "fc2",
+        "type": "Dense",
+        "name": "Dense",
+        "pos": [
+          1160,
+          260
+        ],
+        "params": {
+          "units": "3"
+        }
+      },
+      {
+        "id": "loss",
+        "type": "CrossEntropyLoss",
+        "name": "CrossEntropy",
+        "pos": [
+          1360,
+          320
+        ]
+      },
+      {
+        "id": "optimizer",
+        "type": "Adam",
+        "name": "Adam",
+        "pos": [
+          1560,
+          320
+        ],
+        "params": {
+          "learning_rate": "$learning_rate",
+          "beta1": "0.9",
+          "beta2": "0.999",
+          "epsilon": "1e-8"
+        }
+      },
+      {
+        "id": "output",
+        "type": "Output",
+        "name": "Output",
+        "pos": [
+          1760,
+          320
+        ],
+        "params": {
+          "num_classes": "3"
+        }
+      }
+    ],
+    "links": [
+      {
+        "from": "data_input",
+        "to": "data_split",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "data_split",
+        "to": "data_loader",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "data_loader",
+        "to": "fc1",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "fc1",
+        "to": "relu1",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "relu1",
+        "to": "fc2",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "fc2",
+        "to": "loss",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "data_loader",
+        "to": "loss",
+        "from_pin": 1,
+        "to_pin": 1
+      },
+      {
+        "from": "loss",
+        "to": "optimizer",
+        "from_pin": 0,
+        "to_pin": 0
+      },
+      {
+        "from": "optimizer",
+        "to": "output",
+        "from_pin": 0,
+        "to_pin": 0
+      }
+    ]
+  }
+}

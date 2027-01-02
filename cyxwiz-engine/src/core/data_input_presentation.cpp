@@ -114,9 +114,11 @@ Strip BuildStrip(const StripInput& in) {
     if (!in.loaded) {
         s.tone = LoadTone::NotLoaded;
         s.state = "Not loaded";
-        if (!in.kind.empty()) s.detail = in.kind;
+        s.detail = in.source.empty() && !in.hub.empty() ? in.hub : in.kind;
         if (in.file_size > 0) s.facts.push_back({FormatSize(in.file_size), "on disk"});
-        s.note = in.source.empty() ? "Choose a file or folder in Source." : "Apply loads it.";
+        if (in.hub_downloading) s.note = "Files are being downloaded from " + in.hub + ".";
+        else if (!in.hub.empty()) s.note = "Choose the files to download. Nothing is downloaded before you press Download.";
+        else s.note = in.source.empty() ? "Choose a file or folder in Source." : "Apply loads it.";
         return s;
     }
 

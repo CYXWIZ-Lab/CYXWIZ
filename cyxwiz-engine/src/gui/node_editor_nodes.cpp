@@ -156,6 +156,16 @@ void NodeEditor::SyncDataAfterSwap(const std::vector<MLNode>& before, const std:
     }
 }
 
+void NodeEditor::ForgetGoneHubSources() {
+    if (hub_sources_.empty()) return;
+    std::set<int> here;
+    for (const auto& node : nodes_) here.insert(node.id);
+    // The nodes of an expanded subgraph are on the canvas; its own copies can be of deleted ones
+    for (const auto& data : subgraphs_)
+        if (!data.expanded) for (const auto& node : data.internal_nodes) here.insert(node.id);
+    std::erase_if(hub_sources_, [&here](const auto& source) { return !here.contains(source.first); });
+}
+
 void NodeEditor::ReleaseRunData(const std::set<int>& node_ids) {
     if (plot_lane_) plot_lane_->ReleaseNodes(node_ids);  // what plots' runs read for them
     // Their run facts go too: a later node can take the same id (undo, then
@@ -220,6 +230,7 @@ void NodeEditor::DeleteNodes(const std::set<int>& selected, bool save_undo) {
     ClearValidationState();
     detail::EraseGraphNodes(plan.ids, nodes_, links_, subgraphs_, groups_, cached_node_positions_, pending_positions_);
     for (int id : plan.ids) placed_this_frame_.erase(id);
+    ForgetGoneHubSources();
     std::erase_if(selected_node_ids_, [&](int id) { return plan.ids.contains(id); });
     if (plan.ids.contains(selected_node_id_)) selected_node_id_ = -1;
     if (plan.ids.contains(frame_selected_subgraph_id_)) frame_selected_subgraph_id_ = -1;
@@ -276,6 +287,7 @@ void NodeEditor::ResetGraphContents() {
     subgraphs_.clear();
     nodes_.clear();
     links_.clear();
+    hub_sources_.clear();  // a download goes on; Background Tasks shows it
     next_node_id_ = 1;
     next_pin_id_ = 1;
     next_link_id_ = 1;
@@ -544,6 +556,7 @@ void NodeEditor::ReplaceWithEditedGraph(const std::vector<MLNode>& nodes, const 
     nodes_ = std::move(next);
     links_ = std::move(next_links);
     RebuildPinLookup();
+    ForgetGoneHubSources();
     SyncDataAfterSwap(before);
     spdlog::info("Replaced the graph with an edited copy ({}): {} nodes, {} links ({} new)", what, nodes_.size(),
                  links_.size(), built.size());

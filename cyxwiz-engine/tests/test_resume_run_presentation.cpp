@@ -9,6 +9,7 @@
 // Dashboard with validation on the epochs that validated.
 
 #include "computation_truth/test_device_selection.h"
+#include "../src/core/data_input_parameters.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/graph_run_identity.h"
 #include "../src/core/model_builder.h"
@@ -276,6 +277,20 @@ int main() {
         loaded[2].description = "units=3";
         Check(cyxwiz::TrainingGraphFingerprint(loaded, links) == graph_a,
               "the data a node loaded, a description and the checkpoint settings are not the graph");
+        auto downloaded = Graph("3", "4", "8"), other_file = downloaded, elsewhere = downloaded;
+        for (const char* key : cyxwiz::data_input_origin::kKeys) {
+            downloaded[0].parameters[key] = "example";
+            elsewhere[1].parameters[key] = "example";
+        }
+        other_file[0].parameters = downloaded[0].parameters;
+        other_file[0].parameters["file_path"] = "other.csv";
+        Check(cyxwiz::TrainingGraphFingerprint(downloaded, links) == graph_a &&
+                  cyxwiz::TrainingGraphFingerprint(other_file, links) != graph_a &&
+                  cyxwiz::TrainingGraphFingerprint(elsewhere, links) != graph_a,
+              "where a Data Input's file was downloaded from is not the graph; another file is, and so is another "
+              "node's setting of that name");
+        const auto kept = cyxwiz::WithoutSessionState(nlohmann::json::parse(GraphJson(downloaded, links)));
+        Check(Contains(kept.dump(), cyxwiz::data_input_origin::kProviderKey), "it is saved with the graph all the same");
         auto head = Graph("3", "4", "8"), whole = head;
         head[0].parameters["audio_clip_mode"] = "head";
         whole[0].parameters["audio_clip_mode"] = "whole";

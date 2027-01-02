@@ -78,6 +78,7 @@ class PlotWindow;
 }  // namespace cyxwiz::plot
 
 namespace gui {
+class HubSourceSession;
 class Properties;
 class TrainingFlowCanvas;
 
@@ -516,6 +517,14 @@ public:
     void SetOpenPluginManagerCallback(OpenPluginManagerCallback callback) { open_plugin_manager_callback_ = std::move(callback); }
     void OpenPluginManager() { if (open_plugin_manager_callback_) open_plugin_manager_callback_(); }
 
+    // From a node's dialog: Preferences on a page ("Data sources"), and the
+    // file dialog that opens a project. Opening one closes the asking dialog,
+    // so both run before the next frame.
+    void SetOpenPreferencesCallback(std::function<void(const std::string& page)> callback) { open_preferences_callback_ = std::move(callback); }
+    void SetOpenProjectCallback(std::function<void()> callback) { open_project_callback_ = std::move(callback); }
+    void OpenPreferences(const std::string& page) const;
+    void OpenProject() const;
+
     // Explain Node callback - opens a node-scoped explanation in Studio Debugger.
     using ExplainNodeCallback = std::function<void(int)>;
     void SetExplainNodeCallback(ExplainNodeCallback callback) { explain_node_callback_ = std::move(callback); }
@@ -769,7 +778,16 @@ public:
     // Add a node at the center of the visible area. For NodeType::PluginCustom
     // `name` is the extension type id.
     void AddNodeFromMenu(NodeType type, const std::string& name);
-    void AddDataInputFromAsset(const std::string& path);
+    // `settings` of the new node replace the ones this gives it. Without
+    // `select` the selection and the view stay as they are: nobody asked for
+    // the node by itself.
+    void AddDataInputFromAsset(const std::string& path,
+                               const std::vector<std::pair<std::string, std::string>>& settings = {}, bool select = true);
+    // The Kaggle and Hugging Face source of a Data Input: it lists and
+    // downloads on while the node's dialog is closed, until the node or the
+    // graph is gone. Made on the first call; FindHubSource gives null before it.
+    std::shared_ptr<HubSourceSession> HubSourceOf(int node_id);
+    std::shared_ptr<HubSourceSession> FindHubSource(int node_id) const;
     // Cloud browser "Use for Training" (TOFIX164): a Data Input on a file in
     // CyxCloud, with its dialog open on the Source tab.
     void AddDataInputFromCloud(const std::string& dataset_id, const std::string& dataset_name,
@@ -1431,6 +1449,7 @@ private:
         std::string name;
         ImVec2 position;  // Grid space position where node should be created
         std::unordered_map<std::string, std::string> initial_parameters;
+        bool select = true;               // and show it, when it is off the screen
         bool open_configuration = false;  // open the node's dialog once it exists
         // A node of this type reading it, added to its right and linked.
         std::optional<NodeType> then_type;
@@ -1453,6 +1472,11 @@ private:
     std::function<void()> open_python_node_maker_callback_;
     std::function<void(int group)> make_python_term_callback_;
     OpenPluginManagerCallback open_plugin_manager_callback_;
+    std::function<void(const std::string& page)> open_preferences_callback_;
+    std::function<void()> open_project_callback_;
+
+    // Of the Data Inputs whose dialog looked at Kaggle or Hugging Face, by node id
+    std::map<int, std::shared_ptr<HubSourceSession>> hub_sources_;
 
     // Open Studio Debugger callback (opens StudioDebuggerPanel)
     OpenStudioDebuggerCallback open_studio_debugger_callback_;
@@ -1873,6 +1897,10 @@ private:
     // Input names any more are unregistered (with their run data), and a
     // restored Data Input whose data is gone reads Not loaded.
     void SyncDataAfterSwap(const std::vector<MLNode>& before, const std::vector<SubgraphData>& collapsed = {});
+    // After nodes left the graph: the next node can take the id of one that is
+    // gone, but not its Kaggle or Hugging Face source. A download that runs
+    // goes on.
+    void ForgetGoneHubSources();
     std::set<int> pending_run_release_;
     bool pending_run_release_all_ = false;
     // Executors replaced while their run was in flight (a new run started):

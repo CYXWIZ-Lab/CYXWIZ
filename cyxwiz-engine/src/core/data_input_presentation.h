@@ -51,6 +51,9 @@ struct StripInput {
     // file's name there, `cloud_dataset` the dataset's; file_size its size.
     bool cloud = false;
     std::string cloud_dataset;
+    // "Kaggle" or "Hugging Face" while files are chosen and downloaded there
+    std::string hub;
+    bool hub_downloading = false;
 };
 
 // A number and its word ("52,681" "samples"), drawn as one fact.

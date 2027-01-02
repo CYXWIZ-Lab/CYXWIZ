@@ -11,6 +11,7 @@ last_reviewed: 2026-12-31
 related:
   - overview.md
   - explore.md
+  - download-a-dataset.md
   - ../../main-window/data-input-dialog.md
 ---
 
@@ -27,6 +28,10 @@ job of Data Studio adds those nodes and lists what each one loaded.
 
 The node is now listed in the job's table and in the rail's **Data
 Inputs**.
+
+When the data is published on Kaggle or Hugging Face, the same dialog
+downloads it into the project: see [Download a dataset from Kaggle or Hugging
+Face](download-a-dataset.md).
 
 ## Read the Data Inputs table
 
@@ -131,6 +136,7 @@ columns and the image types list shared by every reader.
 ## Related
 
 - [The Data Studio window](overview.md)
+- [Download a dataset from Kaggle or Hugging Face](download-a-dataset.md)
 - [Explore a dataset](explore.md)
 - [Look at an image dataset](explore-images.md)
 - [Look at and listen to a set of recordings](explore-recordings.md)

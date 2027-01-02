@@ -41,7 +41,7 @@ None: the node starts a branch of the graph.
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| file_path | `file_path` | File | (empty) | `*.csv;*.tsv;*.parquet;*.feather;*.fea;*.arrow;*.ipc;*.zip;*.txt` | The run | Initial file selected by the dialog. |
+| file_path | `file_path` | File | (empty) | `*.csv;*.tsv;*.parquet;*.feather;*.fea;*.arrow;*.ipc;*.zip;*.txt` | The run | The file it reads, chosen in the dialog: one on this computer, or one downloaded into the project from Kaggle or Hugging Face. |
 | file_type | `file_type` | Choice | `auto` | `auto`, `csv`, `tsv`, `parquet`, `feather`, `arrow`, `ipc`, `zip_text`, `txt` | The run | Input format. |
 | archive_member | `archive_member` | Text | (empty) |   | The run | ZIP text: exact member paths, one per line; original UTF-8 rows in selection order with SHA-256 provenance; up to 4096 selections / 64 MiB combined text. Text file in a ZIP: the one file to read (empty = the ZIP's only file) |
 | column_types | `column_types` | Text | (empty) |   | The run | The types of data chosen by hand on the dialog's Columns tab, as JSON: {"code": "category"}. Types: numbers, category, text, number_list, picture, sound, or one a plugin adds. A column that is not named has the type its values say (empty = all of them). The Data Loader's pins follow the types; a type that cannot read its column's values is not offered. |

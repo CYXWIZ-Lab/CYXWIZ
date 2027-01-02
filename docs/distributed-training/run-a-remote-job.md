@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.7
 owner: remote
-last_reviewed: 2026-12-31
+last_reviewed: 2027-01-01
 related:
   - index.md
   - data-shipping.md
@@ -76,6 +76,11 @@ there is no pause. **Extend** adds time to the same block.
    not be read; **Start training** stays off until it loads.
 8. Click **Start training**. The Engine sends the graph and serves the
    node its dataset files. Progress shows in the **P2P Training** panel.
+   When a file was downloaded from Kaggle or Hugging Face, the Engine asks
+   first, because its licence may not allow a copy on another computer. It
+   asks again when a resumed job would send another such file; see
+   [Before a file goes to another
+   computer](../user-guide/data-studio/download-a-dataset.md#before-a-file-goes-to-another-computer).
 9. When the job finishes ("Job finished: ready for the next one"), click
    **Start new training** to run another job in the same reservation. It
    trains with the graph's Data Loader values at that moment.

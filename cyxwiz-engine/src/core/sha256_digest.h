@@ -3,7 +3,9 @@
 // SHA-256 as lowercase hex, for files and streamed bytes (checkpoint payloads,
 // dataset files shipped to Server Nodes).
 
+#include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -26,7 +28,10 @@ private:
     std::unique_ptr<State> state_;
 };
 
-bool Sha256File(const std::filesystem::path& path, std::string& digest, std::string& error);
+// Called with the bytes read so far; false stops the hashing, which then fails.
+using DigestProgress = std::function<bool(uint64_t done)>;
+bool Sha256File(const std::filesystem::path& path, std::string& digest, std::string& error,
+                const DigestProgress& progress = {});
 
 // A source file's SHA-256 by path, size and write time, remembered for the
 // process and in `store_dir` (the ingestion cache, a "digests" folder), so a

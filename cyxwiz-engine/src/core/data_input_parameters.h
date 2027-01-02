@@ -75,6 +75,36 @@ inline bool MigrateDataInputFormatAliases(
     return true;
 }
 
+// Where a Data Input's file or folder was downloaded from (TOFIX268): the
+// provider's id ("kaggle"), the dataset's or competition's name there, its
+// version and the file's path there. Saved with the graph, shown by the dialog
+// as its From line, and no part of what a run computes: the file says that
+// (graph_run_identity.cpp). Never a token or a web address.
+namespace data_input_origin {
+
+inline constexpr const char* kProviderKey = "hub_provider";
+inline constexpr const char* kIdKey = "hub_id";
+inline constexpr const char* kVersionKey = "hub_version";
+inline constexpr const char* kFileKey = "hub_file";
+inline constexpr std::array<const char*, 4> kKeys = {kProviderKey, kIdKey, kVersionKey, kFileKey};
+
+inline bool IsKey(const std::string& key) {
+    return std::any_of(kKeys.begin(), kKeys.end(), [&key](const char* own) { return key == own; });
+}
+
+}  // namespace data_input_origin
+
+// The CyxCloud file that a Data Input names, when it reads one
+inline constexpr std::array<const char*, 5> kDataInputCloudKeys = {"cloud_dataset_id", "cloud_dataset_name", "cloud_file_id",
+                                                                  "cloud_file_name", "cloud_size_bytes"};
+
+// Settings of a Data Input that its dialog writes and shows in words (its
+// CyxCloud source, its From line): no field of its own declares them
+inline bool IsDataInputSourceKey(const std::string& key) {
+    return data_input_origin::IsKey(key) ||
+           std::any_of(kDataInputCloudKeys.begin(), kDataInputCloudKeys.end(), [&key](const char* own) { return key == own; });
+}
+
 // The line a completed load writes under a Data Input: the source's name,
 // then what loaded ("survival.csv\n1146 rows, 234 cols"). The shapes of the
 // second line live here, one per kind of data, so the loaders build it from

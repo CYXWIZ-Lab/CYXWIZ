@@ -1,7 +1,8 @@
 // Preferences: "Restore this page's defaults" (TOFIX129 B9-12). Each page
 // with settings can go back to the shipped values, after a confirmation;
 // what is the user's own data (the Python interpreter, Favourites and
-// Recent nodes, plugin sections) is kept and the confirmation says so.
+// Recent nodes, plugin sections, saved tokens) is kept and the confirmation
+// says so.
 
 #include "toolbar.h"
 
@@ -27,6 +28,7 @@ constexpr RestorablePage kRestorable[] = {
     {"General", nullptr},
     {"Appearance", "CyxWiz Dark, 15 px interface text, 16 px code text, sidebar on the right, Font Awesome node "
                    "icons and Colorful interface icons."},
+    {"Data sources", "Saved tokens are kept: Remove deletes one."},
     {"Studio", nullptr},
     {"Script Editor", nullptr},
     {"Python", "The interpreter is kept; Packages to install is emptied."},
@@ -83,6 +85,8 @@ void ToolbarPanel::RestorePageDefaults(const std::string& page) {
         SetDataBudgetBytes(config.DataBudgetBytes());
     } else if (page == "Appearance") {
         ::gui::ResetAppearance();  // saves the appearance itself
+    } else if (page == "Data sources") {
+        config.SetDownloadAskAboveGb(core::EngineConfig::kDefaultDownloadAskAboveGb);
     } else if (page == "Studio") {
         pending_node_detail_.reset();
         config.SetStudio({});

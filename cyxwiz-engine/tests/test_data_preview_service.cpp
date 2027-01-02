@@ -295,6 +295,31 @@ int main() {
         fs::remove_all(folder);
     }
 
+    // How a Data Input reads such a folder, in the dialog and for a new one
+    {
+        using namespace gui::data_input;
+        using cyxwiz::loaders::FileCategory;
+        const auto is = [](const std::optional<FolderUse>& use, FileCategory category, const char* key, int layout) {
+            return use && use->category == category && std::string(use->layout_key) == key && use->layout == layout;
+        };
+        Check(is(UseOfFolder(FolderKind::Images, false), FileCategory::Image, "image_layout",
+                 static_cast<int>(ImageLayout::ClassSubdirs)) &&
+                  is(UseOfFolder(FolderKind::Images, true), FileCategory::Image, "image_layout",
+                     static_cast<int>(ImageLayout::FlatWithCSV)),
+              "images: class folders, or a CSV for a flat folder");
+        Check(is(UseOfFolder(FolderKind::Audio, true), FileCategory::Audio, "audio_layout",
+                 static_cast<int>(AudioLayout::FlatWithCSV)) &&
+                  is(UseOfFolder(FolderKind::Audio, true, true), FileCategory::Audio, "audio_layout",
+                     static_cast<int>(AudioLayout::NoLabels)) &&
+                  is(UseOfFolder(FolderKind::Audio, false, true), FileCategory::Audio, "audio_layout",
+                     static_cast<int>(AudioLayout::ClassSubdirs)),
+              "recordings: noises and rooms in a flat folder need no labels");
+        Check(is(UseOfFolder(FolderKind::Text, true), FileCategory::Text, "text_layout",
+                 static_cast<int>(TextLayout::CorpusSubdirs)) &&
+                  !UseOfFolder(FolderKind::Unknown, true),
+              "texts are a corpus folder, and a folder of neither says nothing");
+    }
+
     // The quote character (TOFIX129 B-3): a single quote groups the comma,
     // an empty quote reads quotes as text; the preview, the applied-settings
     // match and the registry load all follow it.

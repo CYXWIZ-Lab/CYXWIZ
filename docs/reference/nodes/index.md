@@ -26,7 +26,7 @@ The graph editor has 409 nodes in 35 categories (317 run, 89 can't run yet, 2 de
 
 | Category | Nodes |
 | --- | --- |
-| [I/O](categories/io.md) | 13 |
+| [I/O](categories/io.md) | 12 |
 | [Database](categories/database.md) | 7 |
 | [Cloud Storage](categories/cloud-storage.md) | 7 |
 | [Manipulation](categories/manipulation.md) | 26 |
@@ -64,7 +64,7 @@ The graph editor has 409 nodes in 35 categories (317 run, 89 can't run yet, 2 de
 
 ## I/O
 
-[CIFAR-10 Dataset](io/cifar-10-dataset.md) (can't run yet) · [Data Convert](io/data-convert.md) · [Data Input](io/data-input.md) · [Data Output](io/data-output.md) · [Deploy to Node Editor](io/deploy-to-node-editor.md) · [Export CSV](io/export-csv.md) · [Export Excel (planned)](io/export-excel-planned.md) (can't run yet) · [Export JSON](io/export-json.md) · [Export Parquet](io/export-parquet.md) · [Export SQL (planned)](io/export-sql-planned.md) (can't run yet) · [Image Folder Dataset](io/image-folder-dataset.md) (can't run yet) · [Kaggle Dataset](io/kaggle-dataset.md) (can't run yet) · [MNIST Dataset](io/mnist-dataset.md) (can't run yet)
+[CIFAR-10 Dataset](io/cifar-10-dataset.md) (can't run yet) · [Data Convert](io/data-convert.md) · [Data Input](io/data-input.md) · [Data Output](io/data-output.md) · [Deploy to Node Editor](io/deploy-to-node-editor.md) · [Export CSV](io/export-csv.md) · [Export Excel (planned)](io/export-excel-planned.md) (can't run yet) · [Export JSON](io/export-json.md) · [Export Parquet](io/export-parquet.md) · [Export SQL (planned)](io/export-sql-planned.md) (can't run yet) · [Image Folder Dataset](io/image-folder-dataset.md) (can't run yet) · [MNIST Dataset](io/mnist-dataset.md) (can't run yet)
 
 ## Database
 

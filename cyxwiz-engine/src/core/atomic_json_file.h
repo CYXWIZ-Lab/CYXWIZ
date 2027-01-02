@@ -39,6 +39,17 @@ inline bool ReplaceFileAtomically(const std::filesystem::path& temporary,
 #endif
 }
 
+// The same, tried for about a second: a virus scanner may hold a file it has
+// just seen for a moment. Also for a folder, where nothing is at `target`.
+inline bool ReplaceFileWithRetry(const std::filesystem::path& temporary,
+                                 const std::filesystem::path& target) {
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        if (ReplaceFileAtomically(temporary, target)) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return false;
+}
+
 inline bool WriteJsonFileAtomically(const std::filesystem::path& target,
                                     const nlohmann::json& document) {
     auto temporary = target;

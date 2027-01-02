@@ -7,6 +7,9 @@
 #include "common/server_address_view.h"
 #include "common/server_ca_view.h"
 #include "../../core/backend_pack_manager_model.h"
+#include "../../core/credential_store.h"
+#include "../../core/data_sources_presentation.h"
+#include "../../core/hub_datasets.h"
 #include "../../core/menu_presentation.h"
 #include "../../core/model_format.h"
 #include "../../core/engine_config.h"
@@ -14,6 +17,7 @@
 #include "../dialogs/new_file_dialog.h"
 #include "../dialogs/about_dialog.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -48,7 +52,7 @@ namespace cyxwiz {
 class ToolbarPanel : public Panel {
 public:
     ToolbarPanel();
-    ~ToolbarPanel() override = default;
+    ~ToolbarPanel() override;
 
     void Render() override;
 
@@ -378,6 +382,14 @@ private:
     // https:// address, applied when chosen, cleared or the field is left.
     void RenderServerCaRow(const std::string& address);
     void ApplyServerCaFile(const std::string& path);
+    // Preferences > Data sources (toolbar_preferences_data_sources.cpp)
+    struct DataSourceField;
+    void RenderDataSourcesTab();
+    void RenderDataSource(const data_sources_view::Provider& provider, DataSourceField& field);
+    void LoadDataSources();
+    void LeaveDataSources();  // the page is left or Preferences closes: wipes what was typed
+    void StartTokenTest(const data_sources_view::Provider& provider, DataSourceField& field);
+    void DropTokenTest(DataSourceField& field);  // forgets the last answer and does not wait for the next
     void SignOut();
     void RenderAppearancePreferences();  // Preferences > Appearance
     // Preferences > Studio Debugger (toolbar_preferences_studio_debugger.cpp)
@@ -598,9 +610,26 @@ private:
     std::future<cyxwiz::protocol::ServerReach> server_probe_;
     cyxwiz::protocol::ServerReach server_reach_;
     std::string server_probed_;  // what the last probe asked about
+    // Preferences > Data sources: one per provider while the page is open, else
+    // none. Of a saved token only what the page shows is kept, never the token.
+    struct DataSourceField {
+        data_sources_view::Token token;
+        std::array<char, core::kMaxSecretBytes + 1> typed{};
+        std::string error;  // why the last Save, Remove or read failed
+        std::future<hub::TokenCheck> test;  // of the saved token; valid while it runs
+        hub::TokenCheck tested;             // what the last one found
+    };
+    std::vector<DataSourceField> data_source_fields_;
+    // Tests that still run and whose answer nobody wants any more. A future of
+    // std::async waits for its task when it goes away, which must not be on
+    // the page: they end here, or with the Engine.
+    std::vector<std::future<hub::TokenCheck>> dropped_token_tests_;
     std::string preferences_page_ = "General";  // the page shown (rail)
     std::string preferences_search_;            // the rail's search
     std::string restore_confirm_page_;          // the page asking "Restore ...?"
+    // Set when this panel goes away, before it waits for server_probe_ and the
+    // token tests, which look at it between their steps
+    std::shared_ptr<std::atomic<bool>> closing_ = std::make_shared<std::atomic<bool>>(false);
 
     // Preferences > Python
     gui::PythonSettingsPanel python_settings_panel_;

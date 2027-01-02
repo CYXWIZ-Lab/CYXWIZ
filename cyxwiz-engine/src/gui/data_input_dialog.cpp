@@ -415,6 +415,7 @@ void DataInputDialog::RenderContent() {
     PollAsyncLoadResult();
     PollPreviewPageResult();
     FollowColumns();
+    PollHubSource();
     CheckCloudAccount();
 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10.0f, 8.0f));

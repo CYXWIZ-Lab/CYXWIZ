@@ -71,6 +71,7 @@ void DataInputDialog::ApplyToNode() {
         ApplyCloudSource();
         return;
     }
+    WriteHubOrigin();
     // An image folder's class names: saved with the node; a loaded dataset
     // takes them at once (its index is rebuilt) without loading the images again.
     if (file_category_ == FileCategory::Image) {
@@ -140,6 +141,10 @@ void DataInputDialog::ApplyToNode() {
     // Data Input reads files and folders; the pipeline executor refuses any
     // other source type.
     node_->parameters["source_type"] = "file";
+    // Back from a CyxCloud file: with these the node would still open, and be
+    // sent to a Server Node, as that one.
+    for (const char* key : cyxwiz::kDataInputCloudKeys) node_->parameters.erase(key);
+    cloud_remembered_ = {};
     node_->parameters["file_category"] = data_input::FileCategoryParam(file_category_);
 
     // Prune stale per-category params when the user switched category

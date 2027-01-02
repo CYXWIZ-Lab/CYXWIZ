@@ -84,6 +84,8 @@ void DataInputDialog::RenderDataStrip() {
         in.cloud_dataset = dataset;
         in.loaded = false;
     }
+    in.hub = HubProviderName();
+    in.hub_downloading = HubDownloading();
     const view::Strip strip = view::BuildStrip(in);
 
     const ImVec4 tone = strip.tone == view::LoadTone::Loaded    ? t.success

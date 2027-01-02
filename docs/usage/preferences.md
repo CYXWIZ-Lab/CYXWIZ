@@ -3,19 +3,21 @@
 **File > Preferences...** (Ctrl+,). Every setting here is Engine-wide and is
 saved the moment you change it, so the dialog has only **Close**. Two choices
 are taken with their own button because they are checked first: **Use this
-device** (Devices) and **Use this Python** (Python).
+device** (Devices) and **Use this Python** (Python). A token is kept when you
+select **Save** (Data sources).
 
 The pages are in a rail on the left, in four groups: **Engine** (General,
-Appearance, Shortcuts, Storage, Servers), **Studio** (Studio, Script Editor,
-Python, Nodes panel), **Training** (Training, Search, Studio Debugger,
-Simulation, Devices) and **Tools**. **Search settings** at the top of the
-rail keeps the pages whose settings match every word typed (for example
-`minimap` leaves Studio and Script Editor).
+Appearance, Shortcuts, Storage, Servers, Data sources), **Studio** (Studio,
+Script Editor, Python, Nodes panel), **Training** (Training, Search, Studio
+Debugger, Simulation, Devices) and **Tools**. **Search settings** at the top
+of the rail keeps the pages whose settings match every word typed (for
+example `minimap` leaves Studio and Script Editor).
 
 Every page with settings ends with **Restore this page's defaults**; it asks
 first (**Restore defaults** / **Keep my settings**). What is yours is kept:
-the Python interpreter, the Nodes panel's Favourites and Recent, and plugin
-sections on the Simulation page. Appearance's restore is the old "Reset
+the Python interpreter, the Nodes panel's Favourites and Recent, plugin
+sections on the Simulation page, and the tokens saved on the Data sources
+page. Appearance's restore is the old "Reset
 appearance": CyxWiz Dark, 15 px interface text, 16 px code text, sidebar on
 the right, Font Awesome node icons. Python's restore empties **Packages to
 install**.
@@ -184,6 +186,20 @@ Besides the server address, what the Engine connects to and the account:
   deployment can still change it.
 - **Deployment > P2P port**: used when a server node does not say its own
   (50052 by default).
+
+## Data sources
+
+Your own tokens for downloading datasets, one for **Kaggle** and one for
+**Hugging Face**. What each control does and where a token is kept on each
+system is in [The Data sources page](../main-window/preferences.md#the-data-sources-page).
+
+- **API token**, with **Save**, **Test** and **Remove**: a saved token shows
+  its last four characters only, and is never shown again. **Test** asks the
+  provider whether it accepts the saved token. A public dataset needs no
+  token.
+- **Downloads > Ask before downloading more than**: 1 to 1000 GB (2 by
+  default). A larger download asks first. One larger than the free space on
+  the disk is refused.
 
 ## Tools
 

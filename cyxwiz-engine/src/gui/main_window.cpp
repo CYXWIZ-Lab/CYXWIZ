@@ -777,6 +777,13 @@ MainWindow::MainWindow()
         node_editor_->SetOpenPluginManagerCallback([this]() {
             if (plugin_manager_panel_) plugin_manager_panel_->SetVisible(true);
         });
+        // A Data Input on Kaggle or Hugging Face: its token, and a project for its files.
+        node_editor_->SetOpenPreferencesCallback([this](const std::string& page) {
+            if (toolbar_) toolbar_->OpenPreferences(page);
+        });
+        node_editor_->SetOpenProjectCallback([this]() {
+            if (toolbar_) toolbar_->Dispatch("file.open_project");
+        });
     }
 
     // Data Studio panel (Phase 1 Week 1)

@@ -34,9 +34,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace gui {
 struct SavedGraphTestAccess {
@@ -84,6 +86,9 @@ struct SavedGraphTestAccess {
     // What the frame loop's check would find after an edit.
     static void MarkChanged(NodeEditor& editor) { editor.unsaved_ = true; }
     static void SetFile(NodeEditor& editor, const std::string& path) { editor.current_file_path_ = path; }
+    static void Delete(NodeEditor& editor, int id) { editor.DeleteNodes({id}, true); }
+    static void Undo(NodeEditor& editor) { editor.Undo(); }
+    static void Redo(NodeEditor& editor) { editor.Redo(); }
 };
 }  // namespace gui
 
@@ -423,6 +428,35 @@ void CheckPrepareSwitches() {
     Check(!SavedGraphTestAccess::SaveStep(view) && editor.FindStep(13)->parameters.at("query") == "SELECT 42",
           "saving a stale draft does not overwrite a newer query");
     Check(open(13) == "SELECT 42" && open(12) == draft, "reset accepts the external edit and keeps saved Alpha");
+}
+
+// A Data Input's Kaggle or Hugging Face source goes with the node, whichever
+// edit takes it away. One that stayed would keep the others from deleting what
+// its stopped download left.
+void CheckSourcesGoWithTheirNodes(const fs::path& table) {
+    gui::NodeEditor editor;
+    Check(editor.LoadGraphFromString(GraphText(table)), "the graph loads from its text");
+    std::weak_ptr<gui::HubSourceSession> source = editor.HubSourceOf(kDataInputId);
+    const auto gone = [&] { return source.expired() && !editor.FindHubSource(kDataInputId); };
+
+    const std::vector<gui::MLNode> nodes = editor.GetNodes();
+    const std::vector<gui::NodeLink> links = editor.GetLinks();
+    editor.ReplaceWithEditedGraph(nodes, links);
+    Check(!source.expired() && editor.FindHubSource(kDataInputId) == source.lock(), "an edit that keeps the Data Input keeps its source");
+    std::vector<gui::MLNode> others = nodes;
+    std::erase_if(others, [](const gui::MLNode& node) { return node.id == kDataInputId; });
+    editor.ReplaceWithEditedGraph(others, links);
+    Check(editor.GetNodes().size() == 1 && gone(), "an edit that drops the Data Input drops its source");
+
+    SavedGraphTestAccess::Undo(editor);
+    Check(editor.GetNodeForConfiguration(kDataInputId) != nullptr && gone(), "an undo brings the node back, not the source");
+    source = editor.HubSourceOf(kDataInputId);
+    SavedGraphTestAccess::Redo(editor);
+    Check(editor.GetNodes().size() == 1 && gone(), "a redo that takes the node away takes its source");
+    SavedGraphTestAccess::Undo(editor);
+    source = editor.HubSourceOf(kDataInputId);
+    SavedGraphTestAccess::Delete(editor, kDataInputId);
+    Check(editor.GetNodes().size() == 1 && gone(), "deleting the node deletes its source");
 }
 
 void CheckAsyncGraphOpen(const fs::path& table, const fs::path& other) {
@@ -810,6 +844,7 @@ int main() {
         CheckOpeningAsksFirst(table, other);
         CheckAsyncGraphOpen(table, other);
         CheckPrepareSwitches();
+        CheckSourcesGoWithTheirNodes(table);
         {
             gui::NodeEditor editor;
             SavedGraphTestAccess::AddExpandedGroupWithDeletedStep(editor);
