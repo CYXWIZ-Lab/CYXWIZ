@@ -1,5 +1,6 @@
 #include "../../core/runtime_timeline_layout.h"
 #include "studio_debugger_panel.h"
+#include "../../core/saved_run_revision.h"
 #include "../../core/debug_preparation.h"
 #include "../../core/live_graph_compile.h"
 #include "../../core/studio_recording.h"
@@ -872,6 +873,7 @@ void StudioDebuggerPanel::RequestRunHistoryRefresh() {
         return;
     }
     history_refresh_in_progress_ = true;
+    history_store_revision_ = SavedRunRevision::Current();
     history_failed_ = false;
     history_error_.clear();
     const auto project = RunScope();
@@ -914,7 +916,8 @@ void StudioDebuggerPanel::RequestRunHistoryRefresh() {
         [this, state, training, recent, project, revision = history_revision_](bool ok, const std::string& error) {
             history_refresh_in_progress_ = false;
             // An earlier scan cannot satisfy a later save, reset or project switch.
-            if (revision != history_revision_ || project != RunScope()) {
+            if (revision != history_revision_ || history_store_revision_ != SavedRunRevision::Current() ||
+                project != RunScope()) {
                 history_loaded_ = false;
                 if (!RecordingBusy()) RequestRunHistoryRefresh();
                 return;
@@ -1665,7 +1668,6 @@ void StudioDebuggerPanel::RefreshLiveTrainingTrace() {
     next_training_trace_refresh_ = now + std::chrono::milliseconds(250);
     const bool training_active = TrainingManager::Instance().IsLiveTraining() || TrainingActivity::RLActive();
     if (training_active != trace_was_active_) {
-        if (!training_active) InvalidateHistory();
         training_trace_revision_ = 0;
         trace_was_active_ = training_active;
     }

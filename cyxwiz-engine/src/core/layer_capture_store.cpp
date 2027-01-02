@@ -1,4 +1,5 @@
 #include "layer_capture_store.h"
+#include "saved_run_revision.h"
 #include "studio_visual_store.h"
 #include "graph_compiler.h"
 #include "studio_recording.h"
@@ -363,6 +364,7 @@ static bool WriteCapture(const LayerCapture& capture, const std::string& run_id,
         file.close();
         if (!file.good()) return Fail(error, "writing " + pending.string() + " failed", false);
         fs::rename(pending, dir / kIndexFile);
+        SavedRunRevision::Published();
         return true;
     } catch (const std::exception& e) {
         return Fail(error, std::string("saving the layer capture failed: ") + e.what(), false);
@@ -682,9 +684,11 @@ bool SaveTrainingRunRecord(const TrainingRunRecord& record, std::string* error) 
         {
             std::ofstream file(next, std::ios::trunc);
             file << json.dump(1) << '\n';
+            file.close();
             if (!file.good()) return Fail(error, "writing " + next.string() + " failed", false);
         }
         fs::rename(next, dir / kTrainingFile);
+        SavedRunRevision::Published();
         return true;
     } catch (const std::exception& e) {
         return Fail(error, std::string("saving the training record failed: ") + e.what(), false);
@@ -899,6 +903,7 @@ size_t PruneLayerCaptures(size_t keep_runs, const std::string& project, const st
                     complete = false;
                     break;
                 }
+                SavedRunRevision::Published();
                 for (const auto& payload : snap.payload) fs::remove(payload);
                 fs::remove(snap.dir);  // only an empty snapshot folder
             }

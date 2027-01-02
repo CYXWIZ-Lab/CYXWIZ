@@ -2,6 +2,7 @@
 #include "../separate_windows.h"
 #include "../ui_widgets.h"
 #include "studio_debugger_panel.h"
+#include "../../core/saved_run_revision.h"
 #include "../../core/studio_optimizer_presentation.h"
 #include "../../core/studio_capture_device.h"
 #include "../../core/tensor_watch.h"
@@ -1488,11 +1489,14 @@ void StudioDebuggerPanel::Render() {
     ::gui::TabMenu(title.c_str(), &visible_);
     if (shown) {
         RefreshLiveTrainingTrace();
-        // Warm the project list once, off the UI thread. Opening Runs, Compare
-        // and the recording picker shares this request and its result.
-        if (ImGui::IsWindowAppearing() && !RecordingBusy() &&
-            (!history_loaded_ || history_scope_ != RunScope()))
+        // A whole training run can finish behind another tab. Drain its
+        // publications once when idle, before any history reader draws.
+        if (!history_refresh_in_progress_ &&
+            (!history_loaded_ || history_store_revision_ != SavedRunRevision::Current() ||
+             (ImGui::IsWindowAppearing() && history_scope_ != RunScope())) &&
+            !RecordingBusy()) {
             RequestRunHistoryRefresh();
+        }
         RenderToolbar();
         RenderSessionStatusStrip();
         RenderLiveStatus();

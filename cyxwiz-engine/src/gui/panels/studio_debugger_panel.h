@@ -437,6 +437,7 @@ private:
     bool history_refresh_in_progress_ = false;
     bool history_loaded_ = false;
     std::uint64_t history_revision_ = 0;
+    std::uint64_t history_store_revision_ = 0;
     bool history_failed_ = false;
     bool open_capture_requested_ = false;
     std::string history_error_;

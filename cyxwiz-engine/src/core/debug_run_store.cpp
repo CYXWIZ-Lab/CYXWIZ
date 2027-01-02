@@ -1,4 +1,5 @@
 #include "debug_run_store.h"
+#include "saved_run_revision.h"
 #include "studio_recording.h"
 #include "debug_run_paths.h"
 #include "debug_session.h"
@@ -659,6 +660,9 @@ bool DebugRunStore::Save(const DebugRunStoreRecord& record) {
 
         std::ofstream file(path, std::ios::trunc);
         file << std::setw(2) << j << '\n';
+        file.close();
+        if (!file.good()) return false;
+        SavedRunRevision::Published();
         return true;
     } catch (...) {
         return false;

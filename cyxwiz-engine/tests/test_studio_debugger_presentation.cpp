@@ -8,6 +8,7 @@
 #include "../src/core/training_difference.h"
 #include "../src/core/backward_history.h"
 #include "../src/core/layer_capture_store.h"
+#include "../src/core/saved_run_revision.h"
 #include "../src/core/debug_run_paths.h"
 #include <chrono>
 #include <cyxwiz/loss.h>
@@ -792,8 +793,17 @@ int main() {
             legacy.trace.assigned = {1, 1, 1};
             legacy.trace.groups = {"Whole classes", 3, 3, 1, 0, {0, 0, 0}, {}, {{3, 0, 0}}};
             legacy.trace.windows = {3, 4, 1, 0, {{0, 4, 5, 0}, {1, 6, 7, 0}, {2, 8, 9, 0}}};
+            const auto before = SavedRunRevision::Current();
+            Check(!SaveTrainingRunRecord(TrainingRunRecord{}) && SavedRunRevision::Current() == before,
+                  "failed writes leave saved runs current");
             Check(SaveTrainingRunRecord(legacy), "save untyped metrics");
+            const auto first = SavedRunRevision::Current();
+            Check(first != before, "a hidden debugger can detect a completed run");
+            Check(SaveTrainingRunRecord(legacy) && SavedRunRevision::Current() != first,
+                  "an update to the same run invalidates an older scan");
+            const auto latest = SavedRunRevision::Current();
             const auto old = LoadTrainingRunRecord(legacy.run_id);
+            Check(latest == SavedRunRevision::Current(), "reading history does not cause a rescan");
             Check(old && old->trace.available && !old->trace.groups.Valid() && !old->trace.windows.total &&
                   !old->trace.pairs.Available(), "contradictory assignments drop only optional evidence");
             Check(old && old->Metric() == RunMetric::Unknown && !old->epochs.front().train_metric &&
@@ -882,8 +892,10 @@ int main() {
                 }
                 LayerCaptureOptions options;
                 options.gradients = gradients;
+                const auto before_capture = SavedRunRevision::Current();
                 Check(SaveLayerCapture(LayerCapture(options, std::move(layers), 0, 0), id, EpochCaptureLabel(epoch)),
                       "save repeated layer calls");
+                Check(before_capture != SavedRunRevision::Current(), "published capture updates the run list");
             }
         };
         save(q.a, 1, false);
