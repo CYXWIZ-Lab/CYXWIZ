@@ -620,9 +620,8 @@ void RenderPackRemovalConfirmation(InstallerViewState &state,
                                   cyxwiz::ui::ButtonSize::Regular))
       return;
     action.kind = InstallerViewActionKind::ApplyPlan;
-    action.plan.valid = true;
-    action.plan.remove_pack_ids =
-        PacksUninstalledWith(catalog.records, state.pending_pack_removal_id);
+    action.plan =
+        BuildPackRemovalPlan(catalog.records, state.pending_pack_removal_id);
     // What is uninstalled is not ticked any more, in any version.
     for (const auto &pack_id : action.plan.remove_pack_ids) {
       state.custom_selection.erase(pack_id);

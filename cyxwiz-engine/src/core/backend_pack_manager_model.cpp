@@ -55,25 +55,35 @@ std::string KeptAddOnNote(std::size_t kept) {
          (kept == 1 ? "it" : "them");
 }
 
-// The add-ons a base update loses: they, or (by_need of them) an add-on they
-// need, have no pack for the new base yet.
-std::string LostAddOnWarning(std::size_t lost, std::size_t by_need) {
+// The add-ons a base update loses, and every reason that holds for some of
+// them.
+std::string LostAddOnWarning(const EffectiveInstallerSelection &selection) {
+  const std::size_t lost = selection.lost_add_ons;
   if (lost == 0)
     return {};
   const bool one = lost == 1;
+  const bool circle = selection.lost_in_circle > 0;
+  std::vector<std::string> reasons;
+  if (lost > selection.lost_by_need + selection.lost_in_circle)
+    reasons.push_back(std::string(one ? "has" : "have") +
+                      " no version for the new CPU Engine yet");
+  if (selection.lost_by_need > 0)
+    reasons.push_back(std::string(one ? "needs" : "need") +
+                      " an add-on that has " +
+                      (reasons.empty() ? "no version for the new CPU Engine yet"
+                                       : "none"));
+  if (circle)
+    reasons.push_back(std::string("cannot be reinstalled for ") +
+                      (reasons.empty() ? "the new CPU Engine" : "it") +
+                      ", because add-ons need each other in a circle");
+  std::string why = reasons.front();
+  for (std::size_t index = 1; index < reasons.size(); ++index)
+    why += (index + 1 == reasons.size() ? ", or " : ", ") + reasons[index];
   const char *object = one ? "it" : "them";
-  std::string why = one ? " has" : "s have";
-  why += " no version for the new CPU Engine yet";
-  if (by_need == lost) {
-    why = one ? " needs" : "s need";
-    why += " an add-on that has no version for the new CPU Engine yet";
-  } else if (by_need > 0) {
-    why += ", or need an add-on that has none";
-  }
-  return std::to_string(lost) + " installed add-on" + why +
-         ". The Engine stops loading " + object +
-         " until one is published; you can uninstall " + object +
-         " under Add-ons.";
+  return std::to_string(lost) + " installed add-on" + (one ? " " : "s ") + why +
+         ". The Engine stops loading " + object + " until " +
+         (circle ? "a version that can be installed" : "one") +
+         " is published; you can uninstall " + object + " under Add-ons.";
 }
 
 // "the A add-on", "the A and B add-ons"
@@ -157,6 +167,7 @@ private:
     needs_ = {};
     needs_.blocked = "needs " + TheAddOns(records_, {plugin_id}) + ", which " +
                      std::string(why);
+    needs_.unmet = plugin_id;
     return false;
   }
 
@@ -653,7 +664,7 @@ EffectiveInstallerSelection ResolveEffectiveSelection(
       if (pack == nullptr || !needs.blocked.empty()) {
         ++result.lost_add_ons;
         if (pack != nullptr)
-          ++result.lost_by_need;
+          ++(needs.unmet.empty() ? result.lost_in_circle : result.lost_by_need);
         continue;
       }
       ++result.kept_add_ons;
@@ -717,6 +728,22 @@ PacksUninstalledWith(const std::vector<BackendPackManagerRecord> &records,
               });
   ordered.push_back(installed_pack_id);
   return ordered;
+}
+
+BackendPackInstallerPlan
+BuildPackRemovalPlan(const std::vector<BackendPackManagerRecord> &records,
+                     const std::string &installed_pack_id) {
+  BackendPackInstallerPlan plan;
+  plan.valid = true;
+  plan.remove_pack_ids = PacksUninstalledWith(records, installed_pack_id);
+  for (const auto &record : records) {
+    if (IsPluginRecord(record) && record.installed &&
+        std::find(plan.remove_pack_ids.begin(), plan.remove_pack_ids.end(),
+                  record.installed_pack_id) != plan.remove_pack_ids.end())
+      plan.remove_names.emplace(record.installed_pack_id,
+                                AddOnWordsFor(records, record.plugin_id).title);
+  }
+  return plan;
 }
 
 BackendPackInstallerPlan BuildBackendPackInstallerPlan(
@@ -873,8 +900,7 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
     plan.message += add_ons;
     plan.message += "; the new base activates CPU-only before optional packs";
     plan.message += KeptAddOnNote(effective.kept_add_ons);
-    plan.warning =
-        LostAddOnWarning(effective.lost_add_ons, effective.lost_by_need);
+    plan.warning = LostAddOnWarning(effective);
   } else if (!plan.deactivate_backends.empty()) {
     plan.message = std::to_string(plan.deactivate_backends.size()) +
                    " optional backend route(s) will be deactivated; package "

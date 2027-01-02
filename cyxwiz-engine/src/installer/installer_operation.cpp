@@ -2,6 +2,7 @@
 #include "core/join_words.h"
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 namespace cyxwiz::installer {
@@ -249,9 +250,17 @@ InstallerPlanExecutionResult ExecuteInstallerPlan(
       // Packs that go together: the one that needs the other goes first, so
       // what is left still has what it needs.
       if (plan.remove_pack_ids.size() > 1) {
-        AppendMessage(batch.message,
-                      "Still installed: " +
-                          JoinWords({next, plan.remove_pack_ids.end()}) + ".");
+        const auto name = [&](const std::string &id) {
+          const auto named = plan.remove_names.find(id);
+          return named == plan.remove_names.end() ? id : named->second;
+        };
+        std::string left = "The removal of " + name(pack_id) + " did not finish.";
+        std::vector<std::string> untouched;
+        std::transform(std::next(next), plan.remove_pack_ids.end(),
+                       std::back_inserter(untouched), name);
+        if (!untouched.empty())
+          left += " Still installed: " + JoinWords(untouched) + ".";
+        AppendMessage(batch.message, left);
       }
       return batch;
     }

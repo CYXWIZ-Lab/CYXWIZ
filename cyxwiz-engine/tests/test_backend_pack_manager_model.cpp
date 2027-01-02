@@ -1198,16 +1198,20 @@ void TestInstallerAddOnExecution() {
 }
 
 // Add-ons that go together are uninstalled in the plan's order; the first
-// failure ends it and the message says what is still installed.
+// failure ends it and the message says, by name, what did not finish and what
+// is still installed.
 void TestInstallerUninstallsTogether() {
   cyxwiz::BackendPackInstallerPlan plan;
   plan.remove_pack_ids = {"world-editor-v1", "robot-worlds-v1"};
+  plan.remove_names = {{"world-editor-v1", "World Editor"},
+                       {"robot-worlds-v1", "Robot Worlds"}};
   RecordingInstallerPlatform platform;
   const auto done = cyxwiz::installer::ExecuteInstallerPlan(platform, plan);
   Check(done.succeeded &&
             platform.calls == std::vector<std::string>{"remove:world-editor-v1",
                                                        "remove:robot-worlds-v1"} &&
-            done.message.find("Still installed") == std::string::npos,
+            done.message == "world-editor-v1 completed\n"
+                            "robot-worlds-v1 completed",
         "Both are uninstalled, the needing add-on first");
 
   RecordingInstallerPlatform first;
@@ -1215,17 +1219,19 @@ void TestInstallerUninstallsTogether() {
   const auto neither = cyxwiz::installer::ExecuteInstallerPlan(first, plan);
   Check(!neither.succeeded &&
             first.calls == std::vector<std::string>{"remove:world-editor-v1"} &&
-            neither.message == "world-editor-v1 failed\nStill installed: "
-                               "world-editor-v1 and robot-worlds-v1.",
+            neither.message ==
+                "world-editor-v1 failed\nThe removal of World Editor did not "
+                "finish. Still installed: Robot Worlds.",
         "The first failure stops the rest: " + neither.message);
 
   RecordingInstallerPlatform second;
   second.failing_id = "robot-worlds-v1";
   const auto one_left = cyxwiz::installer::ExecuteInstallerPlan(second, plan);
   Check(!one_left.succeeded &&
-            one_left.message == "world-editor-v1 completed\nrobot-worlds-v1 "
-                                "failed\nStill installed: robot-worlds-v1.",
-        "The one that remains is named: " + one_left.message);
+            one_left.message ==
+                "world-editor-v1 completed\nrobot-worlds-v1 failed\nThe "
+                "removal of Robot Worlds did not finish.",
+        "The last one is not called installed: " + one_left.message);
 
   plan.remove_pack_ids = {"robot-worlds-v1"};
   RecordingInstallerPlatform lone;

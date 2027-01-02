@@ -389,6 +389,21 @@ std::string DamagedFiles(const BackendPackManagerRecord& record) {
     return text + ": " + names;
 }
 
+// What a damaged add-on's card says; that a repair puts it right only when
+// one can be made now.
+std::string DamagedExplanation(const BackendPackManagerRecord& record,
+                               bool can_repair, AddOnCardContext context) {
+    const std::string reason = DamageReason(record);
+    if (context == AddOnCardContext::Installer) {
+        return reason + ", so the Engine does not load this add-on." +
+               (can_repair ? " Review & repair puts the signed files back." : "");
+    }
+    return reason + ", so the Engine does not load it." +
+           (can_repair ? " Repair puts the signed files back once the Engine is "
+                         "closed; your graphs and projects are not touched."
+                       : "");
+}
+
 // An installed add-on whose files differ from its signed package: the
 // Engine does not load it. Ticked (the Installer) it is repaired from its
 // signed pack; the Engine's card opens the Installer with it ticked.
@@ -397,23 +412,21 @@ void BuildDamagedCard(AddOnCardView& card, const BackendPackManagerRecord& recor
     Status(card, AddOnCardStatus::Damaged, picked ? "Repair selected" : "Damaged",
            picked ? InstallerPackPresentationTone::Accent
                   : InstallerPackPresentationTone::Danger);
-    const std::string reason = DamageReason(record);
-    card.explanation =
-        context == AddOnCardContext::Installer
-            ? reason + ", so the Engine does not load this add-on. Review & "
-                       "repair puts the signed files back."
-            : reason + ", so the Engine does not load it. Repair puts the "
-                       "signed files back once the Engine is closed; your "
-                       "graphs and projects are not touched.";
+    card.explanation = DamagedExplanation(record, selectable, context);
     card.checked = picked;
     card.can_select = selectable;
     card.can_repair = selectable;
     card.can_install = false;
     card.can_uninstall = true;
     if (!selectable) {
-        card.select_disabled_reason =
-            "Repair needs its signed pack in the catalog; it is not offered "
-            "now.";
+        // Under the Installer's box; the Engine's card has none
+        (context == AddOnCardContext::Installer ? card.select_disabled_reason
+                                                : card.action_hint) =
+            IsUpdateRefused(record)
+                ? "Repair needs the signed pack it was installed from; the "
+                  "catalog has another one now."
+                : "Repair needs its signed pack in the catalog; it is not "
+                  "offered now.";
     }
 }
 
@@ -454,6 +467,9 @@ void ApplyNeeds(AddOnCardView& card, const BackendPackManagerRecord& record,
             card.explanation =
                 "Installed for another CyxWiz Engine release, so the Engine no "
                 "longer loads it.";
+        }
+        if (card.status == AddOnCardStatus::Damaged) {
+            card.explanation = DamagedExplanation(record, false, context);
         }
         card.action_hint = card.box_tooltip;
         return;
@@ -530,10 +546,10 @@ AddOnCardView BuildCard(const std::string& plugin_id,
         base_update
             ? FindAddOnPackForBase(records, plugin_id, base_update->pack_id)
             : nullptr;
-    std::string next_blocked;
+    AddOnNeeds next_needs;
     if (next && installed) {
-        next_blocked = ResolveAddOnNeeds(records, *next, base_update).blocked;
-        if (!next_blocked.empty()) next = nullptr;
+        next_needs = ResolveAddOnNeeds(records, *next, base_update);
+        if (!next_needs.blocked.empty()) next = nullptr;
     }
     if (next) record = next;
     if (installed) {
@@ -615,20 +631,27 @@ AddOnCardView BuildCard(const std::string& plugin_id,
         }
         return card;
     }
-    // The base update has no pack of this add-on for the new base.
+    // The base update has no pack of this add-on for the new base, or cannot
+    // install the one it has: an add-on it needs is missing, or the new packs
+    // need each other.
     if (base_update && installed) {
         BuildInstalledCard(card);
+        const std::string awaited =
+            next_needs.blocked.empty() ? "a version for the new Engine"
+            : next_needs.unmet.empty()
+                ? "a version that can be installed"
+                : "a version of " +
+                      AddOnWordsFor(records, next_needs.unmet).title +
+                      " for the new Engine";
         card.action_hint =
-            context == AddOnCardContext::Installer
-                ? "The CPU Engine update stops loading this add-on until a "
-                  "version for the new Engine is published. You can "
-                  "uninstall it."
-                : "A CPU Engine update is available. Once it is installed, "
-                  "the Engine stops loading this add-on until a version for "
-                  "the new Engine is published. You can uninstall it.";
-        if (!next_blocked.empty()) {
+            (context == AddOnCardContext::Installer
+                 ? "The CPU Engine update stops loading this add-on until "
+                 : "A CPU Engine update is available. Once it is installed, "
+                   "the Engine stops loading this add-on until ") +
+            awaited + " is published. You can uninstall it.";
+        if (!next_needs.blocked.empty()) {
             card.action_hint =
-                BlockedSentence(next_blocked) + " " + card.action_hint;
+                BlockedSentence(next_needs.blocked) + " " + card.action_hint;
         }
         return card;
     }

@@ -498,7 +498,10 @@ public:
                                           : plugin.id + " needs " + id + " in turn, so neither can start";
                 continue;
             }
-            if (std::find(loaded_.begin(), loaded_.end(), id) == loaded_.end()) StartOne(id);
+            // Two of them may need the same one
+            if (std::find(tried_.begin(), tried_.end(), id) != tried_.end()) continue;
+            tried_.push_back(id);
+            StartOne(id);
         }
         path_.pop_back();
     }
@@ -524,7 +527,7 @@ private:
             return cyxwiz::plugin::PluginLoader::ParseManifest(folder, manifest, error) && manifest.id == id;
         });
         if (given == folders_.end()) {
-            if (std::find(missing_.begin(), missing_.end(), id) == missing_.end()) missing_.push_back(id);
+            missing_.push_back(id);
             return;
         }
         Start(manifest);
@@ -548,8 +551,9 @@ private:
     }
 
     const std::vector<fs::path>& folders_;
-    std::vector<std::string> path_;    // the plugins whose needs are being started, outermost first
-    std::vector<std::string> loaded_;  // in the order they were loaded
+    std::vector<std::string> path_;     // the plugins whose needs are being started, outermost first
+    std::vector<std::string> tried_;    // the needed plugins, each once, whether or not one started
+    std::vector<std::string> loaded_;   // in the order they were loaded
     std::vector<std::string> missing_;  // needed, and in none of the folders
     std::string circle_;                // why plugins that need each other cannot start
 };

@@ -1340,8 +1340,8 @@ For each folder it:
 
 1. reads `plugin.json` (*FAIL plugin.json: ...*);
 2. starts the plugins that `dependencies` names, and those they need in turn,
-   from the folders given (*needs &lt;id&gt;: started from &lt;folder&gt; for
-   this check*);
+   each once, from the folders given (*needs &lt;id&gt;: started from
+   &lt;folder&gt; for this check*);
 3. loads the library the way the Engine does, API version and
    fingerprint included (*FAIL the plugin did not load: &lt;reason&gt;*);
 4. grants `FileSystem`, `Network`, `SystemCommands` and `Python`, when

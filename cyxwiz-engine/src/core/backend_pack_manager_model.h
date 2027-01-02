@@ -158,6 +158,8 @@ struct BackendPackInstallerPlan {
   std::map<std::string, std::vector<std::string>> needed_plugin_packs;
   // In order: an add-on before the one it needs (PacksUninstalledWith).
   std::vector<std::string> remove_pack_ids;
+  // What a message calls the add-ons of remove_pack_ids: pack id -> name.
+  std::map<std::string, std::string> remove_names;
   std::vector<std::string> deactivate_backends;
   std::uint64_t download_size_bytes = 0;
   std::string message;
@@ -257,6 +259,9 @@ struct AddOnNeeds {
   // release does not offer". Empty when all can. An add-on that needs itself,
   // directly or through others, cannot be installed either.
   std::string blocked;
+  // The plugin id of the needed add-on that `blocked` is about; empty when
+  // add-ons need each other in a circle, where none is missing.
+  std::string unmet;
 };
 
 // base_update: the CPU base update that is installed with it (FindBaseUpdate),
@@ -284,11 +289,13 @@ struct EffectiveInstallerSelection {
   // Why a ticked add-on cannot be installed, as a sentence; empty when all can.
   std::string blocked;
   // A CPU base update only: the installed add-ons it reinstalls, and those it
-  // loses, because neither they nor an add-on they need has a pack for the
-  // new base (lost_by_need counts the second kind).
+  // loses, because they have no pack for the new base, or (lost_by_need of
+  // them) an add-on they need has none, or (lost_in_circle of them) the new
+  // packs need each other in a circle.
   std::size_t kept_add_ons = 0;
   std::size_t lost_add_ons = 0;
   std::size_t lost_by_need = 0;
+  std::size_t lost_in_circle = 0;
 
   const InstallerSelectedPack *Find(const std::string &pack_id) const;
 };
@@ -308,6 +315,12 @@ EffectiveInstallerSelection ResolveEffectiveSelection(
 // when nothing needs it, and for a compute pack.
 std::vector<std::string>
 PacksUninstalledWith(const std::vector<BackendPackManagerRecord> &records,
+                     const std::string &installed_pack_id);
+
+// The plan that uninstalls one installed pack with those that go with it
+// (PacksUninstalledWith).
+BackendPackInstallerPlan
+BuildPackRemovalPlan(const std::vector<BackendPackManagerRecord> &records,
                      const std::string &installed_pack_id);
 
 // selection.pack_ids are the user's own ticks; the plan takes what they

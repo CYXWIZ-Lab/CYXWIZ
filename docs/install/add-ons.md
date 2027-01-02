@@ -141,8 +141,9 @@ says the Engine will stop loading it; after the update its card shows
 
 When the new version of an installed add-on needs one you do not have, the
 update installs that one too. When an add-on it needs has no version for the
-new release yet, the update does not reinstall it either, and the warning
-counts it.
+new release yet, or the new versions need each other in a circle, the update
+does not reinstall it either: the warning counts it and says why, and its card
+names the add-on that is missing.
 
 An add-on that is not installed cannot be added in the same run as a CPU
 Engine update: its card reads **After the Engine update** and cannot be
@@ -176,6 +177,10 @@ To repair it:
 4. Start the Engine again. The Plugin Manager card reads *Signed add-on,
    verified at start*.
 
+When the catalog has no package to repair it from, or an add-on it needs
+cannot be installed, the card says which and offers no repair. You can still
+uninstall it.
+
 A verified add-on's Plugin Manager card shows *Signed add-on, verified at
 start* and its package version; **Details** lists the pack, how many files
 were checked and how long it took, and the CPU Engine it is built for. A
@@ -192,7 +197,8 @@ When an installed add-on needs the one you uninstall, both go. The
 confirmation **Uninstall Robot Worlds?** names them, and **Uninstall both**
 removes the one that needs the other first. When more than two go together,
 the button reads **Uninstall all 3** (or their number). If one cannot be
-removed, the installer stops there and says what is still installed.
+removed, the installer stops there, names the one whose removal did not finish
+and says what is still installed.
 Uninstalling World Editor alone leaves Robot Worlds installed.
 
 ## Limits

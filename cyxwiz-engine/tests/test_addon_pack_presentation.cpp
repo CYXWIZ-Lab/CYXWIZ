@@ -14,8 +14,10 @@
 #include <filesystem>
 #include <cstdlib>
 #include <iostream>
+#include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1732,9 +1734,18 @@ void TestBaseUpdateWithNeeds() {
     Check(editor.status == cyxwiz::AddOnCardStatus::Installed &&
               editor.action_hint ==
                   "Needs the Robot Worlds add-on, which has no version for the new CPU Engine yet. The CPU "
-                  "Engine update stops loading this add-on until a version for the new Engine is published. "
-                  "You can uninstall it.",
-          "Its card says why: " + editor.action_hint);
+                  "Engine update stops loading this add-on until a version of Robot Worlds for the new Engine "
+                  "is published. You can uninstall it.",
+          "Its card says what is missing: " + editor.action_hint);
+    Check(Card(EngineCards(alone), kEditor).action_hint ==
+              "Needs the Robot Worlds add-on, which has no version for the new CPU Engine yet. A CPU Engine "
+              "update is available. Once it is installed, the Engine stops loading this add-on until a version "
+              "of Robot Worlds for the new Engine is published. You can uninstall it.",
+          "So does the Engine's: " + Card(EngineCards(alone), kEditor).action_hint);
+    Check(Card(InstallerCards(alone, {}), kWorlds).action_hint ==
+              "The CPU Engine update stops loading this add-on until a version for the new Engine is "
+              "published. You can uninstall it.",
+          "The one that is missing waits for its own version");
     const auto only_need = records({next(kEditor, {kWorlds})}, {AddOn(kEditor)});
     Check(cyxwiz::BuildBackendPackInstallerPlan(empty_choice, only_need,
                                                 cyxwiz::CyxWizInstallerMode::Maintenance)
@@ -1742,6 +1753,92 @@ void TestBaseUpdateWithNeeds() {
               "1 installed add-on needs an add-on that has no version for the new CPU Engine yet. The Engine "
               "stops loading it until one is published; you can uninstall it under Add-ons.",
           "One add-on, lost by its need alone");
+
+    // The new packs need each other: nothing is missing, and none installs
+    const auto warning = [&](const std::vector<cyxwiz::BackendPackManagerRecord>& updating) {
+        const auto made = cyxwiz::BuildBackendPackInstallerPlan(empty_choice, updating,
+                                                                cyxwiz::CyxWizInstallerMode::Maintenance);
+        Check(made.valid && made.update_base && made.plugin_pack_ids.empty(),
+              "The CPU Engine update goes on: " + made.message);
+        return made.warning;
+    };
+    const auto circle = records({next(kEditor, {kWorlds}), next(kWorlds, {kEditor})}, {AddOn(kEditor)});
+    Check(warning(circle) ==
+              "1 installed add-on cannot be reinstalled for the new CPU Engine, because add-ons need each other "
+              "in a circle. The Engine stops loading it until a version that can be installed is published; you "
+              "can uninstall it under Add-ons.",
+          "A circle is not a missing version: " + warning(circle));
+    const auto circled = Card(InstallerCards(circle, {}), kEditor);
+    Check(circled.action_hint ==
+              "Needs itself through the Robot Worlds add-on, so it cannot be installed. The CPU Engine update "
+              "stops loading this add-on until a version that can be installed is published. You can uninstall "
+              "it.",
+          "The card of an add-on in a circle: " + circled.action_hint);
+    const AddOns mixed_offer{next(kEditor, {kWorlds}), next(kWorlds, {kEditor}), next(kTools, {kTracks})};
+    Check(warning(records(mixed_offer, {AddOn(kEditor), AddOn(kTools)})) ==
+              "2 installed add-ons need an add-on that has no version for the new CPU Engine yet, or cannot be "
+              "reinstalled for it, because add-ons need each other in a circle. The Engine stops loading them "
+              "until a version that can be installed is published; you can uninstall them under Add-ons.",
+          "A missing need and a circle: " + warning(records(mixed_offer, {AddOn(kEditor), AddOn(kTools)})));
+    const auto every_reason = warning(records(mixed_offer, {AddOn(kEditor), AddOn(kTools), AddOn(kTracks)}));
+    Check(every_reason.starts_with("3 installed add-ons have no version for the new CPU Engine yet, need an "
+                                   "add-on that has none, or cannot be reinstalled for it, because add-ons "
+                                   "need each other in a circle. "),
+          "Every reason: " + every_reason);
+}
+
+// A damaged add-on that cannot be repaired now: its card promises no repair
+// and says what is in the way.
+void TestDamagedAddOnThatCannotBeRepaired() {
+    const auto damage = [](std::vector<cyxwiz::BackendPackManagerRecord> records) {
+        for (auto& record : records) {
+            if (record.plugin_id != kEditor) continue;
+            record.files_checked = true;
+            record.files_listed = 3;
+            record.file_issues = {{"bin/editor.dll", cyxwiz::plugin::PackFileProblem::ContentDiffers}};
+        }
+        return records;
+    };
+    const std::string damaged = std::filesystem::path("bin/editor.dll").make_preferred().string() +
+                                " does not match its signed package, so the Engine does not load ";
+
+    const auto withdraw = [](cyxwiz::runtime::VerifiedBackendPackCatalogRecord record) {
+        record.catalog_entry.support_status = record.manifest->compatibility.support_status =
+            cyxwiz::runtime::BackendPackSupportStatus::Blocked;
+        return record;
+    };
+
+    // What it needs is not offered
+    const auto blocked =
+        damage(AddOnRecords({AddOn(kEditor, {kWorlds}), withdraw(AddOn(kWorlds))}, {AddOn(kEditor, {kWorlds})}));
+    const std::string need =
+        "Needs the Robot Worlds add-on, which the current signed release does not offer.";
+    const auto installer = Card(InstallerCards(blocked, {}), kEditor);
+    Check(installer.status == cyxwiz::AddOnCardStatus::Damaged && !installer.can_select && !installer.can_repair &&
+              installer.explanation == damaged + "this add-on." && installer.action_hint == need &&
+              installer.can_uninstall,
+          "With a need that cannot be met: " + installer.explanation + " " + installer.action_hint);
+    const auto engine = Card(EngineCards(blocked), kEditor);
+    Check(!engine.can_repair && engine.explanation == damaged + "it." && engine.action_hint == need,
+          "The Engine's wording: " + engine.explanation + " " + engine.action_hint);
+
+    // Its own pack is not offered, or is another one now
+    auto other = AddOn(kEditor);
+    other.manifest->archive.size = 4096;
+    const std::pair<cyxwiz::runtime::VerifiedBackendPackCatalogRecord, std::string> cases[] = {
+        {withdraw(AddOn(kEditor)), "Repair needs its signed pack in the catalog; it is not offered now."},
+        {other, "Repair needs the signed pack it was installed from; the catalog has another one now."}};
+    for (const auto& [offered, reason] : cases) {
+        const auto records = damage(AddOnRecords({offered}, {AddOn(kEditor)}));
+        const auto card = Card(InstallerCards(records, {}), kEditor);
+        Check(card.status == cyxwiz::AddOnCardStatus::Damaged && !card.can_select && !card.can_repair &&
+                  card.explanation == damaged + "this add-on." && card.select_disabled_reason == reason &&
+                  card.action_hint.empty(),
+              "No repair from the catalog: " + card.explanation + " " + card.select_disabled_reason);
+        const auto shown = Card(EngineCards(records), kEditor);
+        Check(!shown.can_repair && shown.explanation == damaged + "it." && shown.action_hint == reason,
+              "The Engine's card says it too: " + shown.explanation + " " + shown.action_hint);
+    }
 }
 
 // Uninstalling an add-on that installed ones need takes them with it.
@@ -1754,6 +1851,14 @@ void TestUninstallTogether() {
           "An add-on that none needs goes alone");
     Check(cyxwiz::PacksUninstalledWith(records, "opencl-v1") == Lines{"opencl-v1"},
           "So does a compute pack");
+    const auto removal = cyxwiz::BuildPackRemovalPlan(records, PackOf(kWorlds));
+    Check(removal.valid && removal.remove_pack_ids == Lines{PackOf(kEditor), PackOf(kWorlds)} &&
+              removal.remove_names == std::map<std::string, std::string>{{PackOf(kEditor), "World Editor"},
+                                                                         {PackOf(kWorlds), "Robot Worlds"}},
+          "The plan that uninstalls them carries their names");
+    const auto compute = cyxwiz::BuildPackRemovalPlan(records, "opencl-v1");
+    Check(compute.valid && compute.remove_pack_ids == Lines{"opencl-v1"} && compute.remove_names.empty(),
+          "A compute pack goes by its id");
     const auto wording = cyxwiz::BuildPackRemovalWording(records, PackOf(kWorlds));
     Check(wording.title == "Uninstall Robot Worlds?" &&
               wording.body == "World Editor needs Robot Worlds, so both are uninstalled:" &&
@@ -1838,6 +1943,7 @@ int main() {
     TestTicksAfterTheCatalogChanged();
     TestUpdateWithAnUnmetNeed();
     TestBaseUpdateWithNeeds();
+    TestDamagedAddOnThatCannotBeRepaired();
     TestUninstallTogether();
     std::cout << "test_addon_pack_presentation: all checks passed\n";
     return 0;
