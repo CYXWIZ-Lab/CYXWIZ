@@ -312,11 +312,10 @@ void DataRegistry::RememberTabularSourcePathUnlocked(
     if (name.empty() || normalized.empty()) return;
 
     InvalidateTabularPublicationUnlocked(name);
+    // The file is found by the newest name; an older one still knows it.
     if (auto old_name = tabular_dataset_by_source_path_.find(normalized);
         old_name != tabular_dataset_by_source_path_.end() && old_name->second != name) {
         InvalidateTabularPublicationUnlocked(old_name->second);
-        tabular_source_paths_by_name_.erase(old_name->second);
-        source_stamps_.erase(old_name->second);
     }
 
     if (auto old_path = tabular_source_paths_by_name_.find(name);

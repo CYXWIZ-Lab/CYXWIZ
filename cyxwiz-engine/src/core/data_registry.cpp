@@ -1498,7 +1498,7 @@ DataRegistry::TabularLoadBackend DataRegistry::LoadTabularParquet(
                 spdlog::error("LoadTabularParquet: selected columns do not match '{}'", path);
                 return TabularLoadBackend::Failed;
             }
-            dataset = RegisterArrowTable(projected->GetArrowTable(), dataset->GetName());
+            dataset = RegisterArrowTable(projected->GetArrowTable(), dataset->GetName(), path);
         }
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -1718,7 +1718,7 @@ std::shared_ptr<ArrowDataset> DataRegistry::LoadJSONToArrow(
         spdlog::error("LoadJSONToArrow: {}", error);
         return nullptr;
     }
-    auto dataset = RegisterArrowTable(table, name.empty() ? fs::path(path).stem().string() : name);
+    auto dataset = RegisterArrowTable(table, name.empty() ? fs::path(path).stem().string() : name, path);
     if (dataset) {
         spdlog::info("LoadJSONToArrow: loaded JSON Lines '{}' ({} rows, {} cols)",
                      path, dataset->GetNumRows(), dataset->GetNumColumns());
