@@ -5,7 +5,7 @@
  "evaluation_table_contract_version": 2,
  "classical_tree_table_contract_version": 2,
  "framework": 0,
- "execution_mode": 1,
+ "execution_mode": 2,
  "workflow_description": "Text to speech on a small made-up corpus (examples/datasets/tiny_speech): each character is one sound. Text -> Embedding, positions, two Transformer Encoders, plus the speaker's vector -> a duration head and a Length Regulator that repeats each character's vector for its Mel frames -> two Transformer Encoders -> a Mel frame of 40 bands. The Mel is trained against the recordings' (L1), the durations against the table's (MSE of log(1 + frames), weight 0.1). Train, then Tools > Speak. See README.md beside this graph.",
  "groups": [],
  "annotations": [],

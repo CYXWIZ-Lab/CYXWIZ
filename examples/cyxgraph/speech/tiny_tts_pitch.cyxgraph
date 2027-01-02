@@ -5,7 +5,7 @@
  "evaluation_table_contract_version": 2,
  "classical_tree_table_contract_version": 2,
  "framework": 0,
- "execution_mode": 1,
+ "execution_mode": 2,
  "workflow_description": "Text to speech that reads the recordings' pitch, on the same small made-up corpus as tiny_tts.cyxgraph. Pitch measures it on the audio pin, a Duration Average gives each character the mean of its voiced frames, and a Conv1D adds it to the encodings the Length Regulator repeats; a pitch head learns it from the text (MSE, weight 0.1), and Speak reads that head. In this corpus the letter fixes the pitch, so the graph shows how to wire it, not a better sound. See README.md beside this graph.",
  "groups": [],
  "annotations": [],

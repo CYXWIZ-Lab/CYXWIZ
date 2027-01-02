@@ -5,7 +5,7 @@
  "evaluation_table_contract_version": 2,
  "classical_tree_table_contract_version": 2,
  "framework": 0,
- "execution_mode": 1,
+ "execution_mode": 2,
  "workflow_description": "Which picture a caption describes, on small made-up pictures of shapes with two captions each.",
  "groups": [],
  "annotations": [],
