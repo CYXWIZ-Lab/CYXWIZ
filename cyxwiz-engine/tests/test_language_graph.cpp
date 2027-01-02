@@ -177,8 +177,28 @@ void Contract(lg::Method m) {
   bad = g;
   std::swap(bad.links[0].from_pin, bad.links[1].from_pin);
   Check(!lg::Compile(bad.nodes, bad.links).error.empty(), "Mismatched pins");
+  auto setting = [&](const char *key, const char *text) {
+    auto edited = g;
+    bool found = false;
+    for (auto &node : edited.nodes)
+      if (node.parameters.count(key)) {
+        node.parameters[key] = text;
+        found = true;
+      }
+    Check(found, key);
+    return lg::Compile(edited.nodes, edited.links).error.empty();
+  };
+  Check(setting("rate", "2.5e-4"), "Scientific learning rate rejected");
+  for (auto invalid : {"", "+0.1", " 0.1", "0.1 ", "0,1", "0x1p-2",
+                       "0.1junk", "nan", "1e400", "1e-400"})
+    Check(!setting("rate", invalid), "Malformed learning rate accepted");
+  Check(setting("seed", "4294967295") && !setting("seed", "-1") &&
+            !setting("seed", "4294967296"),
+        "Unsigned seed boundaries");
   if (m == lg::Method::Reward)
     return;
+  Check(setting("kl", "0e-5") && !setting("kl", "1e-100"),
+        "Zero and underflow must be distinct");
   for (auto key : {"cycles", "passes", "microbatch", "answers", "tokens",
                    "rate", "clip", "kl", "seed"}) {
     bad = g;
