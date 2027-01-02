@@ -593,9 +593,10 @@ void TestRecordings(const fs::path& folder) {
 
 int main() {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_data_loader_dialog")) return 1;
-    const fs::path root = fs::temp_directory_path() /
-                          ("cyxwiz_data_loader_dialog_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::path root = fs::temp_directory_path() /
+                    ("cyxwiz_data_loader_dialog_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(root);
+    root = fs::canonical(root);  // Windows may give the folder's short name (RUNNER~1); the recordings are known by the long one
     cyxwiz::SetProjectCacheRoot(root / "project");
     (void)cyxwiz::loaders::All();  // the loaders install the compiler's dataset hooks
     ImGui::CreateContext();
