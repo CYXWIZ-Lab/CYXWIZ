@@ -94,7 +94,7 @@ enum class StageLoad {
 };
 
 // A tensor as it travels between stages: little-endian, row-major, the batch
-// first. Float32 or Int32.
+// first (an image too, whose layers keep the batch last). Float32 or Int32.
 struct StageTensorBytes {
     DataType type = DataType::Float32;
     std::vector<size_t> shape;
@@ -203,7 +203,8 @@ public:
 private:
     PipelineStageSession();
     static bool ToBytes(const Tensor& tensor, StageTensorBytes& out, std::string& error);
-    static Tensor FromBytes(const StageTensorBytes& tensor);
+    // images: laid out as the image layers take it
+    static Tensor FromBytes(const StageTensorBytes& tensor, bool images = false);
     // The last stage's step on `targets`, which the session keeps.
     TrainingStepInput StepOn(Tensor targets);
     // Estimates the stage and chooses where its optimizer's state goes; false
@@ -239,6 +240,9 @@ private:
     Tensor predictions_;      // the whole model's, until its loss
     // A stage that is not the last: of the pieces run forward, until their backward
     std::deque<std::vector<size_t>> output_shapes_;
+    // What the stage before sends, and what this one sends on, are images: the
+    // layers on both sides of that cut take them as [H, W, C, rows].
+    bool takes_images_ = false, gives_images_ = false;
 };
 
 }  // namespace cyxwiz

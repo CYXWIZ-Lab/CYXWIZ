@@ -8,6 +8,8 @@
 #include "model_memory_estimate.h"
 #include "run_execution_device.h"
 #include "sha256_digest.h"
+#include "spatial_batch_layout.h"
+#include "spatial_sequential_head.h"
 #include "system_metrics.h"
 #include "training_batcher_setup.h"
 #include "training_pass.h"
@@ -46,6 +48,9 @@ size_t Product(const std::vector<size_t>& shape) {
     for (const size_t dimension : shape) count *= dimension;
     return count;
 }
+
+// An image layer's tensor, [H, W, C, rows], as it travels: the rows first.
+Tensor RowsFirst(const Tensor& tensor, bool images) { return images ? tensor.Permute({3, 0, 1, 2}) : tensor; }
 
 // What a pipeline does not carry yet, on top of ModelStage's refusals.
 std::string PipelineRefusal(const PreparedGroupJob& job) {
@@ -156,6 +161,10 @@ std::unique_ptr<PipelineStageSession> PipelineStageSession::Open(const GraphTrai
         return nullptr;
     }
     session->pieces_ = PiecesOfBatch(config, options.cut_layers, options.pieces);
+    if (const auto images = ResolveSpatialSequentialHead(config)) {
+        session->takes_images_ = options.range.first_layer <= images->flatten_index;
+        session->gives_images_ = options.range.end_layer <= images->flatten_index;
+    }
 
     // The run's device, on this thread, as a training run takes it.
     try {
@@ -388,11 +397,12 @@ bool PipelineStageSession::ToBytes(const Tensor& tensor, StageTensorBytes& out, 
     }
 }
 
-Tensor PipelineStageSession::FromBytes(const StageTensorBytes& tensor) {
+Tensor PipelineStageSession::FromBytes(const StageTensorBytes& tensor, bool images) {
     if (tensor.bytes.size() != Product(tensor.shape) * 4) {
         throw std::runtime_error("a tensor's bytes do not match its shape");
     }
-    return Tensor(tensor.shape, tensor.bytes.data(), tensor.type);
+    const Tensor rows(tensor.shape, tensor.bytes.data(), tensor.type);
+    return images ? SpatialBatchFromRows(rows, {tensor.shape.begin() + 1, tensor.shape.end()}) : rows;
 }
 
 TrainingStepInput PipelineStageSession::StepOn(Tensor targets) {
@@ -473,6 +483,7 @@ bool PipelineStageSession::ForwardNext(StagePiece& piece, StageTensorBytes& outp
             predictions_ = std::move(result);
             return true;
         }
+        result = RowsFirst(result, gives_images_);
         output_shapes_.push_back(result.Shape());
         std::string error;
         if (!ToBytes(result, output, error) ||
@@ -497,7 +508,7 @@ bool PipelineStageSession::Forward(const StagePiece& piece, const StageTensorByt
     as_built_ = false;
     try {
         if (piece.index == 1) output_shapes_.clear();
-        const Tensor result = stage_->Forward(FromBytes(input), piece);
+        const Tensor result = RowsFirst(stage_->Forward(FromBytes(input, takes_images_), piece), gives_images_);
         if (!WithinMemoryCap("a forward", failure)) return false;
         output_shapes_.push_back(result.Shape());
         std::string error;
@@ -534,7 +545,7 @@ bool PipelineStageSession::LossAndBackward(const StagePiece& piece, const StageT
                 failure = Failure(TrainingFailureKind::Internal, problem);
                 return false;
             }
-            predictions_ = stage_->Forward(FromBytes(*input), piece);
+            predictions_ = stage_->Forward(FromBytes(*input, takes_images_), piece);
             step = StepOn(FromBytes(*targets));
         } else if (!step_.batch) {
             failure = Failure(TrainingFailureKind::Internal, "the loss came before the step's forward");
@@ -551,7 +562,7 @@ bool PipelineStageSession::LossAndBackward(const StagePiece& piece, const StageT
         if (!WithinMemoryCap("a backward", failure)) return false;
         if (!IsFirst() && input_gradient) {
             std::string error;
-            if (!ToBytes(result.input_gradient, *input_gradient, error)) {
+            if (!ToBytes(RowsFirst(result.input_gradient, takes_images_), *input_gradient, error)) {
                 failure = Failure(TrainingFailureKind::Internal, error);
                 return false;
             }
@@ -570,12 +581,12 @@ bool PipelineStageSession::Backward(const StagePiece& piece, double divisor, con
         return false;
     }
     try {
-        const Tensor gradient = stage_->Backward(FromBytes(output_gradient), piece, divisor);
+        const Tensor gradient = stage_->Backward(FromBytes(output_gradient, gives_images_), piece, divisor);
         output_shapes_.pop_front();
         if (!WithinMemoryCap("a backward", failure)) return false;
         if (!IsFirst() && input_gradient) {
             std::string error;
-            if (!ToBytes(gradient, *input_gradient, error)) {
+            if (!ToBytes(RowsFirst(gradient, takes_images_), *input_gradient, error)) {
                 failure = Failure(TrainingFailureKind::Internal, error);
                 return false;
             }

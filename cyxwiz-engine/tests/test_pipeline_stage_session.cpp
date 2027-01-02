@@ -24,6 +24,8 @@
 //    within rounding; a state is a finished step's, and one loaded in the middle
 //    of a step takes its place; a cap too small for whole batches is enough for
 //    pieces; a batch that counts nothing stops the step as it does whole;
+//  - a model of image layers, which keep a batch's rows last, is cut between them
+//    with the rows first in everything that crosses;
 //  - what a stage refuses: an activation, targets or a gradient that do not
 //    fit it, a state that does not fit, and a graph with a schedule.
 
@@ -52,6 +54,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -753,6 +756,57 @@ void CheckPieces(const std::string& graph, const fs::path& file, size_t layers, 
     CompareSplit(whole, Train(graph, file, {1, 3}, layers, seed, "3 stages in 3 pieces", Place::Auto, 3), "3 stages in 3 pieces", false);
 }
 
+// The graph with its 8 features read as [2, 2, 2] images: Conv2D -> ReLU -> Conv2D
+// -> ReLU -> Flatten -> Classes.
+std::string ImageGraph() {
+    using gui::NodeType;
+    auto graph = nlohmann::json::parse(PipelineGraph(kBatch, kGraphSeed));
+    const auto add = [&](int id, NodeType type, const char* name, nlohmann::json parameters) {
+        graph["nodes"].push_back({{"id", id}, {"type", static_cast<int>(type)}, {"name", name}, {"parameters", parameters}});
+    };
+    add(20, NodeType::Reshape, "Image", {{"shape", "2,2,2"}});
+    add(21, NodeType::Flatten, "Flatten", nlohmann::json::object());
+    for (auto& node : graph["nodes"]) {
+        if (node["id"] != 4 && node["id"] != 6) continue;
+        node["type"] = static_cast<int>(NodeType::Conv2D);
+        node["parameters"] = {{"filters", node["id"] == 4 ? "6" : "5"}, {"kernel_size", "3"}, {"padding", "same"}};
+    }
+    // Between the Loader and the first convolution, and before the last Dense
+    for (const auto& [from, to, between] : {std::tuple{3, 4, 20}, std::tuple{7, 8, 21}}) {
+        for (auto& link : graph["links"]) {
+            if (link["from_node"] != from || link["to_node"] != to) continue;
+            auto rest = link;
+            rest["id"] = between;
+            rest["from_node"] = link["to_node"] = between;
+            rest["from_pin"] = 100 + between;
+            rest["from_pin_index"] = 0;
+            link["to_pin"] = 200 + between;
+            graph["links"].push_back(rest);
+            break;
+        }
+    }
+    return graph.dump();
+}
+
+void CheckImages(const fs::path& file, uint64_t seed) {
+    const std::string graph = ImageGraph();
+    SelectTestDevice();
+    cyxwiz::PreparedGroupJob job;
+    cyxwiz::RoundFailure failure;
+    Check(cyxwiz::PrepareGroupJob(Request(graph, file), job, failure), "the image job prepares: " + failure.text);
+    const size_t layers = job.config.layers.size();
+    Check(layers == 6 && job.config.layers[2].input_shape == std::vector<size_t>{2, 2, 6}, "six layers, the third one takes images");
+    if (failures) return;
+    for (const size_t pieces : {size_t{1}, size_t{2}}) {
+        const std::string in = pieces > 1 ? ", in 2 pieces" : "";
+        const Run whole = Train(graph, file, {}, layers, seed, "an image model as one stage" + in, Place::Auto, pieces);
+        for (const auto& cuts : std::vector<std::vector<size_t>>{{1}, {2}, {4}, {5}, {1, 3}}) {
+            const std::string what = "an image model cut before layer " + std::to_string(cuts.front()) + (cuts.size() > 1 ? " and 3" : "") + in;
+            CompareSplit(whole, Train(graph, file, cuts, layers, seed, what, Place::Auto, pieces), what, false);
+        }
+    }
+}
+
 // What a stage in pieces refuses, and what it says of a batch that counts nothing.
 void CheckPieceRefusals(const std::string& graph, const fs::path& file, size_t layers, uint64_t seed) {
     using cyxwiz::DataType;
@@ -1027,6 +1081,7 @@ int main() {
         CheckResume(graph, file, {2}, layers, seed, whole);
         CheckPieces(graph, file, layers, seed, whole);
     }
+    CheckImages(file, seed);
     CheckPieceRefusals(graph, file, layers, seed);
     CheckPiecesUnderCap(work, layers, seed);
     CheckStoppedState(graph, file, layers, seed);
