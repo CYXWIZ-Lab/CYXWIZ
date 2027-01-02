@@ -52,6 +52,8 @@ flowchart LR
   bar, and the menu commands that open Data Studio.
 - [Bring data into Data Studio](bring-in-data.md): Data Inputs, image types,
   the image index.
+- [Download a dataset from Kaggle or Hugging Face](download-a-dataset.md):
+  the file list, the download, and where the files go.
 - [Explore a dataset](explore.md): the Explore views and what reaches
   training.
 - [Query a dataset with SQL](query.md)

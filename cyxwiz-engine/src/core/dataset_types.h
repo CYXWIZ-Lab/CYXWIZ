@@ -21,7 +21,6 @@ enum class DatasetType {
     FashionMNIST,
     CIFAR10,
     CIFAR100,
-    Kaggle,
     Custom,
     Streaming,
     Audio,

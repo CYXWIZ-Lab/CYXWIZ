@@ -5783,6 +5783,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // at the first one). is_valid is determined at the end of Compile by
     // checking whether config.issues contains any Error-level entries.
     const gui::MLNode* dataset_node = FindTrainingDataInput(nodes, links);
+    std::shared_ptr<arrow::Schema> tabular_schema;
     timing("dataset_topology");
     const std::unordered_set<int> dataset_reachable =
         dataset_node
@@ -6119,7 +6120,6 @@ TrainingConfiguration GraphCompiler::CompileRun(
 
         const std::string requested_label_col = RequestedLabelColumn(*dataset_node, nodes, data_path);
 
-        std::shared_ptr<arrow::Schema> tabular_schema;
         if (auto arrow_dataset = GraphArrowDataset(config.dataset_name)) {
             tabular_schema = arrow_dataset->GetSchema();
         } else if (auto parquet_dataset = GraphParquetDataset(config.dataset_name)) {
@@ -6781,6 +6781,52 @@ TrainingConfiguration GraphCompiler::CompileRun(
         AnalyzeMetricLearningGraphContract(config.graph_plan);
     config.bert_encoder_graph =
         AnalyzeBertEncoderGraphContract(config.graph_plan);
+    // A prepared BERT classification table has one label per row. The
+    // starter's logical token_ids pin otherwise selects the token-tagging
+    // batcher, which asks for an unrelated ner_tags column. Only take this
+    // route for the ordered, wide token layout the Arrow loaders consume.
+    bool prepared_bert_table = false;
+    const auto& bert = config.bert_encoder_graph;
+    auto& batch = config.sequence_batch;
+    if (dataset_node && tabular_schema && bert.supported &&
+        bert.task == BertEncoderTask::SequenceClassification && bert.input_kind == BertEncoderInputKind::TokenIds &&
+        batch.enabled && batch.batch_first && !batch.create_causal_lm_targets &&
+        batch.tag_column.empty() && batch.pos_column.empty() && batch.sentence_id_column.empty() &&
+        batch.target_column.empty() && batch.token_column == "token_ids" && !config.token_padding &&
+        tabular_schema->GetAllFieldIndices(batch.token_column).empty() &&
+        tabular_schema->GetFieldIndex("tok_0") >= 0 && !DataStepReadsTheSource(nodes, links, dataset_node->id)) {
+        const int label = tabular_schema->GetFieldIndex(config.dataset_roles.train.label_column);
+        const auto columns = NumericBatchFeatureColumns(tabular_schema, {label}, kSplitPartitionColumn,
+                                                        config.excluded_feature_columns);
+        bool ordered = label >= 0 && config.input_shape.size() == 1 && !columns.empty() &&
+                       columns.size() == config.input_shape.front();
+        for (size_t i = 0; ordered && i < columns.size(); ++i) {
+            const auto& field = tabular_schema->field(columns[i]);
+            ordered = field->name() == "tok_" + std::to_string(i) && arrow::is_integer(field->type()->id());
+        }
+        // The tabular batcher stages features as Float32. Every valid ID
+        // must survive conversion and an invalid ID must stay out of range.
+        const auto embedding = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
+            return node.type == gui::NodeType::Embedding && training_path_ids.count(node.id);
+        });
+        int vocabulary = 10000;
+        if (embedding != nodes.end()) {
+            const auto rows = embedding->parameters.find("num_embeddings");
+            if (rows != embedding->parameters.end() && !rows->second.empty() &&
+                !sequence_parameter::ParseInteger(rows->second, vocabulary))
+                vocabulary = 0;
+        }
+        if (!ordered || embedding == nodes.end() || vocabulary < 2 || vocabulary > (1 << std::numeric_limits<float>::digits)) {
+            AddIssue(config, IssueLevel::Error,
+                     "BERT sequence classification needs a selected label and one ordered integer column per step "
+                     "(tok_0, tok_1, ...), with at most 16777216 embedding rows for Float32 table batches",
+                     dataset_node->id, dataset_node->name, errors::Data::ColumnTypeMismatch);
+        } else {
+            config.token_padding = TokenPadding{batch.word_pad_id};
+            batch.enabled = false;
+            prepared_bert_table = true;
+        }
+    }
     for (const auto& blocker : config.bert_encoder_graph.blockers) {
         AddIssue(config,
                  IssueLevel::Error,
@@ -8550,6 +8596,18 @@ TrainingConfiguration GraphCompiler::CompileRun(
             ResolveSpatialSequentialHead(config);
         } catch (const std::invalid_argument& error) {
             report_layer_rule(error.what());
+        }
+    }
+
+    if (prepared_bert_table) {
+        if (config.preprocessing.has_normalization) {
+            AddIssue(config, IssueLevel::Error, "Cannot normalize BERT token IDs. Remove Normalize from the token path.",
+                     config.preprocessing.norm_node_id, "Normalize", errors::Compiler::InvalidParameter);
+        }
+        if (config.dataset_roles.dev.IsSupplied() || config.dataset_roles.test.IsSupplied()) {
+            AddIssue(config, IssueLevel::Error,
+                     "Prepared BERT token tables require one dataset. Split its rows for validation and testing.",
+                     dataset_node->id, dataset_node->name, errors::Data::ColumnTypeMismatch);
         }
     }
 

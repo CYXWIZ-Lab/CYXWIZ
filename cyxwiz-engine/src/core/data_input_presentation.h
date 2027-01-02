@@ -47,6 +47,9 @@ struct StripInput {
     // file's name there, `cloud_dataset` the dataset's; file_size its size.
     bool cloud = false;
     std::string cloud_dataset;
+    // "Kaggle" or "Hugging Face" while files are chosen and downloaded there
+    std::string hub;
+    bool hub_downloading = false;
     // The links the last Apply removed with the node's pins (a category
     // change out of paired speech), one named line each.
     std::vector<std::string> removed_links;

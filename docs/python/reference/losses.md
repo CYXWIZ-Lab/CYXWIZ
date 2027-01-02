@@ -19,7 +19,7 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 
 | Function | What it does |
 |---|---|
-| `mask_token_targets(targets: Tensor, lengths: Sequence[int], ignore_index: int = -100) -> Tensor` | Replace right padding in Int32 token labels with the loss ignore index. |
+| `mask_token_targets(targets: Tensor, lengths: object, ignore_index: int = -100) -> Tensor` | Replace right padding in Int32 token labels with the loss ignore index. |
 
 ## Enumerations
 

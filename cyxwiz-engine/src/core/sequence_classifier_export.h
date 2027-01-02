@@ -130,6 +130,26 @@ inline nlohmann::json Selection(const gui::MLNode& source, const gui::MLNode& pi
             {"output", sample}, {"reshape", int(squeeze != nullptr)}};
 }
 
+inline nlohmann::json AdamSettings(const gui::MLNode& optimizer, const gui::MLNode& loss, bool supports_ignore) {
+    using namespace speaker_layer_detail;
+    const auto& opt = optimizer.parameters;
+    if (Text(opt, "lr_schedule", "none") != "none" || Number(opt, "weight_decay", "0", "Weight decay") != 0 ||
+        Number(opt, "grad_clip_norm", "0", "Gradient clipping") != 0 ||
+        Text(loss.parameters, "reduction", "mean") != "mean" || Text(loss.parameters, "class_weight", "none") != "none" ||
+        (!supports_ignore && Text(loss.parameters, "ignore_index", "-100") != "-100") || LossTargetsLog1p(loss.parameters) ||
+        Number(loss.parameters, "label_smoothing", "0", "Label smoothing") != 0 ||
+        LossWeightOf(loss.parameters).value_or(0.0f) != 1.0f)
+        throw std::invalid_argument("Sequence batches require constant Adam, no decay or clipping and unweighted mean loss");
+    // Match GraphCompiler's precedence for models saved with the legacy lr key.
+    const char* rate_key = Text(opt, "learning_rate", "").empty() ? "lr" : "learning_rate";
+    const float lr = Number(opt, rate_key, "0.001", "Learning rate");
+    const float b1 = Number(opt, "beta1", "0.9", "Beta 1"), b2 = Number(opt, "beta2", "0.999", "Beta 2");
+    const float eps = Number(opt, "epsilon", "1e-8", "Epsilon");
+    if (lr <= 0 || b1 < 0 || b1 >= 1 || b2 < 0 || b2 >= 1 || eps <= 0)
+        throw std::invalid_argument("Check sequence Adam learning rate, betas and epsilon");
+    return {lr, b1, b2, eps};
+}
+
 inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const std::vector<gui::NodeLink>& links,
                             const std::map<int, int>& counted, bool& audio_batch, AudioSources sources,
                             bool& selection_only) {
@@ -263,20 +283,7 @@ inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const 
             throw std::invalid_argument(head.name + ": weight count exceeds the device index range");
     }
     config["objective"] = angular ? "angular" : loss.type == T::MSELoss ? "mse" : "cross_entropy";
-    const auto& opt = nodes[end - 1]->parameters;
-    if (Text(opt, "lr_schedule", "none") != "none" || Number(opt, "weight_decay", "0", "Weight decay") != 0 ||
-        Number(opt, "grad_clip_norm", "0", "Gradient clipping") != 0 ||
-        Text(loss.parameters, "reduction", "mean") != "mean" || Text(loss.parameters, "class_weight", "none") != "none" ||
-        (!tokens && Text(loss.parameters, "ignore_index", "-100") != "-100") || LossTargetsLog1p(loss.parameters) ||
-        Number(loss.parameters, "label_smoothing", "0", "Label smoothing") != 0 ||
-        LossWeightOf(loss.parameters).value_or(0.0f) != 1.0f)
-        throw std::invalid_argument("Sequence batches require constant Adam, no decay or clipping and unweighted mean loss");
-    const float lr = Number(opt, "learning_rate", "0.001", "Learning rate");
-    const float b1 = Number(opt, "beta1", "0.9", "Beta 1"), b2 = Number(opt, "beta2", "0.999", "Beta 2");
-    const float eps = Number(opt, "epsilon", "1e-8", "Epsilon");
-    if (lr <= 0 || b1 < 0 || b1 >= 1 || b2 < 0 || b2 >= 1 || eps <= 0)
-        throw std::invalid_argument("Check sequence Adam learning rate, betas and epsilon");
-    config["adam"] = {lr, b1, b2, eps};
+    config["adam"] = AdamSettings(*nodes[end - 1], loss, tokens);
     audio_batch = audio;
     return "\nCONFIG = " + config.dump(4) + "\n";
 }
@@ -284,11 +291,21 @@ inline std::string Settings(const std::vector<const gui::MLNode*>& nodes, const 
 inline constexpr char kModel[] = R"PY(
 
 class GeneratedModel:
-    """Prepared batches of [batch, steps, features]. Lengths count real steps, excluding right padding."""
+    """Prepared batches of [batch, steps, features] or Int32 [batch, steps] token IDs for BERT."""
     def __init__(self):
         _prepare_device()
         self.network = cx.Sequential()
         self._backward_shape = None
+        if "bert" in CONFIG:
+            bert = CONFIG["bert"]
+            width = CONFIG["input_size"]
+            self.network.add_embedding(bert["vocab"], width, bert["padding_idx"], bert["max_norm"])
+            self.network.add_positional_encoding(width, bert["maximum"])
+            for encoder in bert["encoders"]:
+                self.network.add_transformer_encoder(width, **encoder)
+            if not CONFIG["tokens"]:
+                self.network.add_index_select(0, [0])
+                self.network.add_reshape([width])
         if "selection" in CONFIG:
             selection = CONFIG["selection"]
             self.network.add_index_select(selection["axis"], selection["indices"])
@@ -320,19 +337,27 @@ class GeneratedModel:
             self.loss = cx.CrossEntropyLoss(ignore_index=CONFIG["ignore_index"])
         else:
             self.network.add_linear(width, CONFIG["units"])
-            self.loss = cx.MSELoss() if CONFIG["objective"] == "mse" else cx.CrossEntropyLoss()
+            self.loss = (cx.MSELoss() if CONFIG["objective"] == "mse"
+                         else cx.CrossEntropyLoss(ignore_index=CONFIG.get("ignore_index", -100)))
         self.optimizer = cx.Adam(*CONFIG["adam"])
 
     def _check_input(self, x, lengths):
         self._backward_shape = None
+        if "bert" in CONFIG:
+            bert = CONFIG["bert"]
+            if x.get_data_type() != cx.DataType.Int32 or tuple(x.shape()[1:]) != (bert["steps"],):
+                raise ValueError("Supply Int32 token IDs with shape [batch, %d]" % bert["steps"])
+            if lengths is None:
+                lengths = cx.token_lengths(x, bert["pad_id"])
         if "selection" in CONFIG:
             if lengths is not None:
                 raise ValueError("Index selection reads fixed positions and does not apply sequence lengths")
             if list(x.shape()[1:]) != CONFIG["selection"]["input"]:
                 raise ValueError("Input shape must match the fixed sample shape before index selection")
+        return lengths
 
     def forward(self, x, training=False, lengths=None):
-        self._check_input(x, lengths)
+        lengths = self._check_input(x, lengths)
         self.network.set_training(training)
         output = self.network.forward(x, lengths)
         if training:
@@ -342,13 +367,14 @@ class GeneratedModel:
     def backward(self, gradient):
         if self._backward_shape is None:
             raise RuntimeError("Call forward with training=True before backward")
-        if tuple(gradient.shape()) != self._backward_shape:
-            raise ValueError("Gradient shape must match the model output")
+        expected = self._backward_shape
         self._backward_shape = None
+        if tuple(gradient.shape()) != expected:
+            raise ValueError("Gradient shape must match the model output")
         return self.network.backward(gradient)
 
     def predict(self, x, lengths=None):
-        self._check_input(x, lengths)
+        lengths = self._check_input(x, lengths)
         return self.network.predict(x, lengths)
 
 )PY";
@@ -356,7 +382,12 @@ class GeneratedModel:
 inline constexpr char kTrain[] = R"PY(
     def train_batch(self, x, targets, lengths=None, *, epoch=1):
         """Use Float32 targets shaped like the output for MSE. Supply Int32 class IDs per token or sequence for classification."""
-        self._check_input(x, lengths)
+        lengths = self._check_input(x, lengths)
+        if "bert" in CONFIG:
+            if targets.get_data_type() != cx.DataType.Int32:
+                raise ValueError("BERT class labels must be Int32")
+            if not CONFIG["tokens"] and tuple(targets.shape()) != (x.shape()[0],):
+                raise ValueError("BERT sequence classification needs one label per sample")
         if "selection" in CONFIG and CONFIG["objective"] == "cross_entropy":
             if tuple(targets.shape()) != (x.shape()[0],):
                 raise ValueError("Index selection requires one class label per sample")

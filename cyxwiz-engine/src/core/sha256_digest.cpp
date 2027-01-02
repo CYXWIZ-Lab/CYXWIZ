@@ -153,7 +153,8 @@ void RememberFileDigest(const std::string& stamp, const std::filesystem::path& s
     std::filesystem::rename(temp, file, ec);
 }
 
-bool Sha256File(const std::filesystem::path& path, std::string& digest, std::string& error) {
+bool Sha256File(const std::filesystem::path& path, std::string& digest, std::string& error,
+                const DigestProgress& progress) {
     std::ifstream input(path, std::ios::binary);
     if (!input.is_open()) {
         error = "file is unreadable: " + PathText(path);
@@ -161,10 +162,16 @@ bool Sha256File(const std::filesystem::path& path, std::string& digest, std::str
     }
     Sha256Hasher hasher;
     std::array<char, 64 * 1024> buffer{};
+    uint64_t done = 0;
     while (input.good()) {
         input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
         const auto count = input.gcount();
         if (count > 0 && !hasher.Update(std::string_view(buffer.data(), static_cast<size_t>(count)), error)) {
+            return false;
+        }
+        done += static_cast<uint64_t>(count);
+        if (progress && !progress(done)) {
+            error = "stopped";
             return false;
         }
     }

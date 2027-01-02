@@ -4,6 +4,10 @@
 # This script demonstrates how to download and prepare datasets from Kaggle
 # for use in CyxWiz Engine.
 #
+# The Engine can do this without a script: double-click a Data Input node,
+# choose Kaggle as its source, paste the dataset's address, tick the files and
+# click Download. Use this script when you want to do it in Python.
+#
 # Prerequisites:
 #   1. pip install kaggle pandas numpy
 #   2. Create a Kaggle account at https://www.kaggle.com

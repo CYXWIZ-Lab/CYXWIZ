@@ -2680,6 +2680,7 @@ int main(int, char** argv) {
           std::tuple{gui::NodeType::AudioInput, "Old audio input", "Audio Input node, which Data Input replaced"},
           std::tuple{gui::NodeType::AudioFolderDataset, "Old audio folder", "Audio Folder node, which Data Input replaced"},
           std::tuple{gui::NodeType::HuggingFaceDataset, "Old hub dataset", "Hugging Face Dataset node, which was removed"},
+          std::tuple{gui::NodeType::KaggleDataset, "Old Kaggle dataset", "choose Kaggle as its source"},
           std::tuple{gui::NodeType::ImagePreprocessor, "Old preprocessor", "Resize and Normalize replaced"},
           // TOFIX195 S4.3: the RL sketch nodes the native PPO graph replaced.
           std::tuple{gui::NodeType::GymEnvironment, "Old gym", "which Environment replaced"},

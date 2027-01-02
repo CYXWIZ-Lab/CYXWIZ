@@ -2,10 +2,11 @@
 
 #include "batch_uploads.h"
 
-#include <arrayfire.h>
+#include <cyxwiz/token_prefix_lengths.h>
 #include <spdlog/spdlog.h>
 
 #include <stdexcept>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -63,19 +64,8 @@ void TokenRowLengths::EndPass() {
 }
 
 std::shared_ptr<const SequenceLengths> SequenceLengthsFromTokenIds(const Tensor& ids, int64_t pad_id) {
-    const auto& shape = ids.Shape();
-    if (shape.size() != 2 && !(shape.size() == 3 && shape[2] == 2))
-        throw std::invalid_argument("token lengths: the ids must be [rows, steps] or [rows, steps, 2] (words + POS)");
-    // The semantic array keeps the shape's order: (rows, steps[, 2]).
-    af::array words = ids.GetSemanticArray();
-    if (shape.size() == 3) words = words(af::span, af::span, 0);
-    const af::array real = (words != static_cast<double>(pad_id)).as(s32);
-    af::array lengths = af::sum(af::scan(real, 1, AF_BINARY_MUL), 1);
-    // An integer second argument selects the reduction axis. Use the
-    // scalar overload to clamp each row, including an entirely padded row.
-    lengths = af::max(lengths, 1.0).as(s32);
-    return std::make_shared<const SequenceLengths>(
-        Tensor::FromSemanticArray(af::moddims(lengths, static_cast<dim_t>(shape[0])), {shape[0]}), shape[1]);
+    auto lengths = TokenPrefixLengths(ids, pad_id);
+    return std::make_shared<const SequenceLengths>(std::move(lengths), ids.Shape()[1]);
 }
 
 }  // namespace cyxwiz

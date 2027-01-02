@@ -115,6 +115,7 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/tensor.h` |  Needs ArrayFire headers. | `Tensor`, `AlwaysFalse`, `DataType`, `TensorDeviceLayout` |
 | `cyxwiz/text_processing.h` |  | `TokenizationResult`, `WordFrequencyResult`, `TFIDFResult`, `EmbeddingResult`, `VaderScores`, `TextProcessing` |
 | `cyxwiz/time_series.h` |  | `DecompositionResult`, `AutocorrelationResult`, `StationarityResult`, `Differenced`, `SeasonalityResult`, `ForecastResult`, `TimeSeriesStop`, `TimeSeries`, `WindowConfig`, `WindowResult` |
+| `cyxwiz/token_prefix_lengths.h` |  Needs ArrayFire headers. |  |
 | `cyxwiz/tokenizer.h` |  | `TokenizedText`, `Vocabulary`, `Tokenizer`, `TokenizerType`, `ByteBPEPiecePolicy`, `BPEInitialUnit` |
 | `cyxwiz/training_trace.h` |  Needs ArrayFire headers. | `LossTrace`, `ImageTrace` |
 | `cyxwiz/utilities.h` |  | `CalculatorResult`, `UnitDefinition`, `UnitConversionResult`, `RandomNumberResult`, `HashResult`, `JSONResult`, `JSONLookup`, `RegexMatch`, `RegexResult`, `Utilities` |

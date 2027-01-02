@@ -70,7 +70,7 @@ PYTHON_GROUPS = [
       "DeviceIdentityConfidence", "DeviceMetadataStatus"], [], None),
     ("modules-and-models", "Modules and Sequential models",
      "Module, the built-in modules, the Sequential model and the gradient checks.",
-     ["Module", "Sequential", "create_module", "ModuleType", "gradcheck", "gradcheck_loss",
+     ["Module", "Sequential", "TokenLengths", "token_lengths", "create_module", "ModuleType", "gradcheck", "gradcheck_loss",
       "GradientCheckResult"], ["Module"], None),
     ("layers", "Layers",
      "The layer classes: dense, convolution, pooling, normalization, recurrent and attention layers.",

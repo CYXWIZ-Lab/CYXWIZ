@@ -2,10 +2,12 @@
 
 #include "../../core/job_estimate.h"
 #include "../../core/graph_training_job.h"
+#include "../../core/hub_sent_files.h"
 #include "../../core/remote_job_presentation.h"
 #include "../../core/reservation_presentation.h"
 #include <atomic>
 #include <future>
+#include <map>
 #include <string>
 #include <functional>
 #include <vector>
@@ -120,6 +122,13 @@ private:
     // Start a new job within the same reservation; with resume_job_id, send
     // that job again so the node continues from its checkpoint (P4e-3).
     void StartNewP2PTraining(const std::string& resume_job_id = std::string());
+    // A file downloaded from Kaggle or Hugging Face goes to a node only after
+    // the user's yes (TOFIX268, decision D10). True: the job has such files and
+    // the question is shown now; its yes calls `start` again. A job that is
+    // resumed (`resume_job_id`) asks only about files it did not send before.
+    bool AskBeforeSending(const std::string& graph_json, const std::string& resume_job_id, std::function<void()> start);
+    void RememberSentFiles(const std::string& job_id);  // the ones AskBeforeSending let through
+    void RenderSendQuestion();
     // "Will this job fit?" (connection_dialog_job_fit.cpp, TOFIX118 P4 GUI):
     // measure the job once per graph and batch size, then draw the card.
     void UpdateJobEstimate();
@@ -173,6 +182,14 @@ private:
     // Reservation state
     bool show_leave_confirm_ = false;     // opens the Leave node popup
     bool show_stop_confirm_ = false;      // opens the Stop training popup
+    bool show_send_question_ = false;     // opens the question about downloaded files
+    SendQuestion send_question_;
+    std::string send_graph_;            // the job it is about
+    std::vector<SentFile> send_files_;  // all downloaded files of the job that starts
+    bool send_allowed_ = false;         // the user's yes, for the start it calls
+    std::function<void()> send_start_;
+    // What the user allowed for each job of the active reservation, by its id
+    std::map<std::string, std::vector<SentFile>> job_files_;
     bool quote_details_open_ = false;
     bool reservation_details_open_ = false;
     bool receipt_details_open_ = false;

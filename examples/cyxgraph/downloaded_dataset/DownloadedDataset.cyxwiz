@@ -1,0 +1,6 @@
+{
+  "name": "Downloaded dataset",
+  "description": "Train a small classifier on a file that the Data Input downloads from Hugging Face into this project's datasets folder.",
+  "version": "0.1.0",
+  "open_graph": "cyxgraph/iris_from_hugging_face.cyxgraph"
+}

@@ -114,6 +114,22 @@ FolderScan ScanFolder(const std::string& folder, int max_files) {
     return scan;
 }
 
+std::optional<FolderUse> UseOfFolder(FolderKind kind, bool flat, bool unlabeled) {
+    switch (kind) {
+        case FolderKind::Images:
+            return FolderUse{FileCategory::Image, "image_layout",
+                             static_cast<int>(flat ? ImageLayout::FlatWithCSV : ImageLayout::ClassSubdirs)};
+        case FolderKind::Audio: {
+            const auto labels = unlabeled ? AudioLayout::NoLabels : AudioLayout::FlatWithCSV;
+            return FolderUse{FileCategory::Audio, "audio_layout", static_cast<int>(flat ? labels : AudioLayout::ClassSubdirs)};
+        }
+        case FolderKind::Text:
+            return FolderUse{FileCategory::Text, "text_layout", static_cast<int>(TextLayout::CorpusSubdirs)};
+        case FolderKind::Unknown: break;
+    }
+    return std::nullopt;
+}
+
 bool IsPreviewSupported(cyxwiz::loaders::FileCategory file_category) {
     return file_category == FileCategory::Tabular ||
            file_category == FileCategory::Text ||

@@ -594,6 +594,15 @@ set(ENGINE_SOURCES
     src/core/data_input_presentation.cpp
     src/core/cloud_datasets_presentation.cpp
     src/core/cloud_source_presentation.cpp
+    src/core/credential_store.cpp
+    src/core/data_sources_presentation.cpp
+    src/core/https_download.cpp  # a dataset's files from Kaggle and Hugging Face
+    src/core/hub_datasets.cpp
+    src/core/hub_download.cpp
+    src/core/hub_origin.cpp
+    src/core/hub_sent_files.cpp
+    src/core/hub_source_presentation.cpp
+    src/core/archive_extract.cpp
     src/core/cloud_connection.cpp
     src/core/test_results_presentation.cpp
     src/core/pair_scores_chart.cpp
@@ -663,6 +672,8 @@ set(ENGINE_SOURCES
     src/gui/data_input_dialog_source_options.cpp
     src/gui/data_input_dialog_text_cut.cpp
     src/gui/data_input_dialog_cloud_source.cpp
+    src/gui/data_input_dialog_hub_source.cpp
+    src/gui/hub_source_session.cpp
     src/gui/data_input_dialog_apply.cpp
     src/gui/data_input_dialog_hdf5_restore.cpp
     src/gui/data_input_dialog_hdf5_apply.cpp
@@ -706,6 +717,7 @@ set(ENGINE_SOURCES
     src/gui/panels/toolbar_preferences_nodes_panel.cpp
     src/gui/panels/toolbar_preferences_search.cpp
     src/gui/panels/toolbar_preferences_servers.cpp
+    src/gui/panels/toolbar_preferences_data_sources.cpp
     src/gui/panels/toolbar_backend_manager.cpp
     src/gui/panels/toolbar_backend_addons.cpp
     src/gui/panels/toolbar_compute_devices.cpp
@@ -1439,8 +1451,9 @@ if(WIN32)
         _CRT_SECURE_NO_WARNINGS
         NOMINMAX
     )
-    # Link Windows-specific libraries (PDH for CPU metrics in System Monitor)
-    target_link_libraries(cyxwiz-engine-objects PUBLIC pdh)
+    # Link Windows-specific libraries (PDH for CPU metrics in System Monitor,
+    # Advapi32 for the Credential Manager in core/credential_store.cpp)
+    target_link_libraries(cyxwiz-engine-objects PUBLIC pdh advapi32)
     cyxwiz_windows_resources(cyxwiz-engine DESCRIPTION "CyxWiz Engine" ICON)
     # A windowed application: no console window beside the Engine. Debug
     # builds keep the console for developers. main() stays the entry point.
@@ -1456,11 +1469,13 @@ if(WIN32)
 endif()
 
 if(APPLE)
-    # macOS-specific
+    # macOS-specific (Security: the Keychain in core/credential_store.cpp)
     target_link_libraries(cyxwiz-engine-objects PUBLIC
         "-framework Cocoa"
         "-framework IOKit"
         "-framework CoreVideo"
+        "-framework CoreFoundation"
+        "-framework Security"
     )
 endif()
 
@@ -3330,7 +3345,10 @@ set_target_properties(test_extension_node_registry PROPERTIES
 )
 
 # ===== Test: graph code export, GUI-free (TOFIX228 1.5a) =====
-add_executable(test_code_export tests/test_code_export.cpp)
+add_executable(test_code_export
+    tests/test_code_export.cpp
+    src/gui/node_type_import_registry.cpp
+)
 target_link_libraries(test_code_export PRIVATE cyxwiz-training-core)
 set_target_properties(test_code_export PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME code_export COMMAND test_code_export)
@@ -5266,6 +5284,98 @@ endif()
 set_target_properties(test_cloud_source_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME cloud_source_presentation COMMAND test_cloud_source_presentation)
 
+# ===== Test: files from Kaggle and Hugging Face: the download against a server
+# on this computer, the providers' answers, unpacking (TOFIX268) =====
+add_executable(test_https_download
+    tests/test_https_download.cpp
+)
+target_link_libraries(test_https_download PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_https_download PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_https_download PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_https_download PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME https_download COMMAND test_https_download)
+set_tests_properties(https_download PROPERTIES TIMEOUT 120)
+
+add_executable(test_hub_datasets
+    tests/test_hub_datasets.cpp
+)
+target_link_libraries(test_hub_datasets PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_hub_datasets PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_hub_datasets PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_hub_datasets PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME hub_datasets COMMAND test_hub_datasets)
+
+add_executable(test_hub_download
+    tests/test_hub_download.cpp
+)
+target_link_libraries(test_hub_download PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_hub_download PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_hub_download PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_hub_download PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME hub_download COMMAND test_hub_download)
+set_tests_properties(hub_download PROPERTIES TIMEOUT 120)
+
+add_executable(test_hub_source_presentation
+    tests/test_hub_source_presentation.cpp
+)
+target_link_libraries(test_hub_source_presentation PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_hub_source_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_hub_source_presentation PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_hub_source_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME hub_source_presentation COMMAND test_hub_source_presentation)
+
+add_executable(test_archive_extract
+    tests/test_archive_extract.cpp
+)
+target_link_libraries(test_archive_extract PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_archive_extract PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_archive_extract PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_archive_extract PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME archive_extract COMMAND test_archive_extract)
+
+# Not a test: a developer's try of a real provider, with the code the tests
+# above run against a server on this computer.
+add_executable(tool_dataset_download
+    tests/tool_dataset_download.cpp
+)
+target_link_libraries(tool_dataset_download PRIVATE cyxwiz-engine-lib)
+target_include_directories(tool_dataset_download PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(tool_dataset_download PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(tool_dataset_download PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+add_executable(test_credential_store
+    tests/test_credential_store.cpp
+)
+target_link_libraries(test_credential_store PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_credential_store PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_credential_store PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_credential_store PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME credential_store COMMAND test_credential_store)
+
+add_executable(test_data_sources_presentation
+    tests/test_data_sources_presentation.cpp
+)
+target_link_libraries(test_data_sources_presentation PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_data_sources_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_data_sources_presentation PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_data_sources_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME data_sources_presentation COMMAND test_data_sources_presentation)
 # ===== Test: the Cloud Browser's words and rules =====
 add_executable(test_cloud_datasets_presentation
     tests/test_cloud_datasets_presentation.cpp

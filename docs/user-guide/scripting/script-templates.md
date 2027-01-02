@@ -35,7 +35,7 @@ where you fill in your own paths and values.
 | `plotting.cyx` | Plots with matplotlib |
 | `custom_function.cyx` | A small library of documented helper functions |
 | `model_training.cyx` | Building and training a model with `pycyxwiz` (see the limit below) |
-| `kaggle_datasets.cyx` | Downloading a dataset with the `kaggle` package (needs a Kaggle account and its API key) |
+| `kaggle_datasets.cyx` | Downloading a dataset with the `kaggle` package (needs a Kaggle account and its API key). Without a script, [the Data Input dialog downloads it](../data-studio/download-a-dataset.md) |
 
 ## Start a script from a template
 
