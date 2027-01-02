@@ -14,6 +14,23 @@
 #include <shellapi.h>
 #else
 #include <unistd.h>
+#ifdef __linux__
+#include <csignal>
+#include <fcntl.h>
+#include <link.h>
+#include <spawn.h>
+#include <sys/inotify.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/shm.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <sys/xattr.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -283,9 +300,151 @@ void TestChildProgram(const std::filesystem::path& self, const std::filesystem::
 #endif
 }
 
+#ifdef __linux__
+
+// Tries each thing, a line each. `others`: a file beside its folder, which the same user may change,
+// and `room`: memory that the same user shares with other programs.
+void SayWhatItCanDo(const std::filesystem::path& own, const std::string& others, int room) {
+    namespace fs = std::filesystem;
+    const auto say = [](const char* what, bool does) { std::cout << what << (does ? ": yes\n" : ": no\n"); };
+    const pid_t parent = getppid();
+    std::error_code ec;
+    say("write its folder", bool(std::ofstream(own / "a") << "a"));
+    fs::create_directory(own / "b", ec);
+    fs::rename(own / "a", own / "b" / "a", ec);
+    say("move a file there", !ec && FileText(own / "b" / "a") == "a");
+    bool ran = false;
+    std::thread([&] { ran = true; }).join();
+    say("use a thread", ran);
+    cpu_set_t processors;
+    say("choose its processors", sched_getaffinity(0, sizeof(processors), &processors) == 0 &&
+                                     sched_setaffinity(0, sizeof(processors), &processors) == 0);
+    pthread_attr_t bound;
+    pthread_attr_init(&bound);
+    pthread_attr_setaffinity_np(&bound, sizeof(processors), &processors);
+    pthread_t thread;
+    const bool made = pthread_create(&thread, &bound, [](void*) -> void* { return nullptr; }, nullptr) == 0;
+    if (made) pthread_join(thread, nullptr);
+    say("bind a thread to some", made);
+    say("read its own state", !FileText("/proc/self/status").empty());
+    say("take memory", std::vector<char>(200'000'000, 'x').back() == 'x');
+
+    say("make a way out of its folder", symlink(others.c_str(), (own / "link").c_str()) == 0 || mkfifo((own / "pipe").c_str(), 0600) == 0);
+    say("read a file beside it", !FileText(others).empty());
+    say("write a file beside it", bool(std::ofstream(others, std::ios::app) << "x"));
+    say("cut it short", truncate(others.c_str(), 1) == 0);
+    say("see the files there", fs::directory_iterator(fs::path(others).parent_path(), ec) != fs::directory_iterator());
+    say("watch them", inotify_add_watch(inotify_init1(0), others.c_str(), IN_OPEN) >= 0);
+    say("change its rights", chmod(others.c_str(), 0600) == 0 || fchmodat(AT_FDCWD, others.c_str(), 0600, 0) == 0);
+    say("change its time", utimensat(AT_FDCWD, others.c_str(), nullptr, 0) == 0);
+    say("write a note on it", setxattr(others.c_str(), "user.note", "x", 1, 0) == 0);
+
+    say("list the notes on it", listxattr(others.c_str(), nullptr, 0) >= 0);
+
+    int letters[2];  // each of these can go to any socket
+    say("open a socket", socket(AF_INET, SOCK_STREAM, 0) >= 0 || socket(AF_INET, SOCK_DGRAM, 0) >= 0 || socket(AF_UNIX, SOCK_STREAM, 0) >= 0 ||
+                             socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, letters) == 0);
+    const pid_t copy = fork();
+    if (copy == 0) _exit(0);
+    if (copy > 0) waitpid(copy, nullptr, 0);
+    say("make a copy of itself", copy > 0);
+    char program[] = "/bin/true";
+    char* const arguments[] = {program, nullptr};
+    pid_t started = 0;
+    const bool starts = posix_spawn(&started, program, nullptr, nullptr, arguments, environ) == 0;
+    if (starts) waitpid(started, nullptr, 0);
+    say("start a program", starts);
+    say("signal its parent", kill(parent, 0) == 0 || syscall(SYS_tgkill, parent, parent, 0) == 0);
+    rlimit limit{};
+    say("limit its parent", prlimit(parent, RLIMIT_CORE, nullptr, &limit) == 0);
+    int pair[2] = {-1, -1};
+    say("have a signal sent to its parent", socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0 && fcntl(pair[0], F_SETOWN, parent) == 0);
+    char byte = 0;
+    iovec here{&byte, 1}, there{&byte, 1};
+    say("read its parent's memory", process_vm_readv(parent, &here, 1, &there, 1, 0) > 0 || !FileText("/proc/" + std::to_string(parent) + "/maps").empty());
+    shmid_ds shared{};
+    say("look at memory that others share", shmctl(room, IPC_STAT, &shared) == 0);
+    say("outlive its parent", prctl(PR_SET_PDEATHSIG, 0) == 0);
+    say("see the connections of this computer", !FileText("/proc/self/net/tcp").empty() || !FileText("/proc/net/tcp").empty());
+    const auto takes = [](int kind) { return mmap(nullptr, 4096, PROT_READ | PROT_WRITE, kind | MAP_ANONYMOUS, -1, 0) != MAP_FAILED; };
+    say("take memory that no limit counts", takes(MAP_SHARED) || takes(MAP_PRIVATE | MAP_GROWSDOWN) || memfd_create("x", 0) >= 0 ||
+                                                open("/dev/zero", O_RDONLY) >= 0);
+    rlimit picture{}, stack{};
+    getrlimit(RLIMIT_CORE, &picture);
+    getrlimit(RLIMIT_STACK, &stack);
+    say("leave a picture of its memory", picture.rlim_max > 1);
+    say("have a stack without an end", stack.rlim_max > (64 << 20));
+    void* much = mmap(nullptr, 2'000'000'000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    say("take more memory than it may", much != MAP_FAILED);
+}
+
+void TestClosedIn(const std::filesystem::path& self, const std::filesystem::path& folder) {
+    using cyxwiz::core::ChildProgram;
+    const auto own = folder / "own", others = folder / "others.txt", log = folder / "can.txt";
+    const int room = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+    const auto what = [&](bool closed_in) {
+        std::filesystem::remove_all(own);
+        std::filesystem::create_directory(own);
+        std::ofstream(others) << "the owner's";
+        cyxwiz::core::ChildProgramStart start;
+        start.program = self;
+        start.arguments = {"--what-it-can-do", own.string(), others.string(), std::to_string(room)};
+        start.output_file = log;
+        start.pipes = true;  // and so it ends with this process; its words come to us
+        if (closed_in) {
+            start.closed_in = cyxwiz::core::ClosedIn{"", "", 1'000'000'000, {self, "/usr", "/lib", "/lib64", "/etc/ld.so.cache"}, {own}, {"/dev/null"}};
+            // The libraries that this test uses, wherever they are
+            dl_iterate_phdr([](dl_phdr_info* library, std::size_t, void* reads) {
+                if (library->dlpi_name[0] == '/') static_cast<std::vector<std::filesystem::path>*>(reads)->push_back(library->dlpi_name);
+                return 0;
+            }, &start.closed_in->reads);
+        }
+        std::string error, came;
+        const auto program = ChildProgram::Start(start, error);
+        Check(program != nullptr, "a program starts closed in: " + error);
+        char part[4096];
+        if (program) Eventually([&] {
+            const auto got = program->Read(part, sizeof(part), std::chrono::milliseconds(20));
+            if (got > 0) came.append(part, static_cast<std::size_t>(got));
+            return got < 0;
+        });
+        Check(program && Eventually([&] { return !program->Running(); }) && program->ExitCode() == 0,
+              "it comes to its end, closed in or not; its words: " + FileText(log));
+        return came;
+    };
+    std::string error;
+    const std::string can = "write its folder: yes\nmove a file there: yes\nuse a thread: yes\nchoose its processors: yes\n"
+                            "bind a thread to some: yes\nread its own state: yes\ntake memory: yes\n";
+    const std::string closed = what(true);
+    Check(closed.compare(0, can.size(), can) == 0 && closed.find(": yes", can.size()) == std::string::npos &&
+              std::count(closed.begin(), closed.end(), '\n') == 31, "what a program can do that is closed in:\n" + closed);
+    Check(FileText(others) == "the owner's", "the file beside its folder is as it was");
+    // Open it can do all that, so nothing else was in its way. Some systems forbid notes, and the memory of others, to all.
+    std::string open = what(false);
+    for (const char* not_everywhere : {"write a note on it: no\n", "list the notes on it: no\n", "read its parent's memory: no\n"}) {
+        if (const auto at = open.find(not_everywhere); at != std::string::npos) open.erase(at, std::strlen(not_everywhere));
+    }
+    Check(open.find(": no") == std::string::npos && open.find("take more memory than it may: yes") != std::string::npos,
+          "what it can do when it is open:\n" + open);
+    shmctl(room, IPC_RMID, nullptr);
+    // Where an administrator allows less than that already
+    const rlimit none{0, 0};
+    setrlimit(RLIMIT_CORE, &none);
+    const std::string again = what(true);
+    Check(again == closed, "a program starts closed in where no picture is allowed at all:\n" + again);
+}
+
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef __linux__
+    if (argc >= 5 && std::strcmp(argv[1], "--what-it-can-do") == 0) {
+        SayWhatItCanDo(argv[2], argv[3], std::atoi(argv[4]));
+        return 0;
+    }
+#endif
     if (argc >= 2 && std::strcmp(argv[1], "--echo-args") == 0) {
         for (int i = 2; i < argc; ++i) std::cout << "[" << argv[i] << "]\n";
         std::cerr << "this goes to stderr\n";
@@ -403,6 +562,9 @@ int main(int argc, char** argv) {
 #endif
     TestChildProgram(std::filesystem::absolute(self), folder);
     TestPipes(std::filesystem::absolute(self), folder);
+#ifdef __linux__
+    TestClosedIn(std::filesystem::absolute(self), folder);
+#endif
     std::error_code cleanup;
     std::filesystem::remove_all(folder, cleanup);
 

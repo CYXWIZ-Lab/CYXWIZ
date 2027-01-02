@@ -16,6 +16,14 @@
 #pragma comment(lib, "userenv.lib")
 #pragma comment(lib, "ws2_32.lib")
 #else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <spawn.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 extern char** environ;
 #endif
@@ -23,6 +31,7 @@ extern char** environ;
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -60,7 +69,9 @@ bool IsClosedIn() {
     DWORD closed = 0, size = 0;
     return GetTokenInformation(GetCurrentProcessToken(), TokenIsAppContainer, &closed, sizeof(closed), &size) && closed;
 #else
-    return false;
+    const int to = socket(AF_INET, SOCK_STREAM, 0);
+    if (to >= 0) close(to);
+    return to < 0;
 #endif
 }
 
@@ -101,9 +112,9 @@ fs::path PathOf(const std::string& utf8) {
 
 bool CanWrite(const fs::path& file) { return static_cast<bool>(std::ofstream(file, std::ios::app) << "x" << std::flush); }
 
-#ifdef _WIN32
 bool CanRead(const fs::path& file) { return std::ifstream(file, std::ios::binary).get() != EOF; }
 
+#ifdef _WIN32
 bool CanConnect(int port) {
     WSADATA started;
     WSAStartup(MAKEWORD(2, 2), &started);
@@ -158,6 +169,44 @@ bool CanWriteInItsContainer() {
            SUCCEEDED(GetAppContainerFolderPath(sid, &folder)) && CanWrite(fs::path(folder) / "written");
 }
 
+bool CanReadMemoryOf(int node) { return OpenProcess(PROCESS_VM_READ, FALSE, static_cast<DWORD>(node)) != nullptr; }
+
+bool CanStartAProgram() { return CanStart(L"C:\\Windows\\System32\\whoami.exe"); }
+#else
+bool CanConnect(int port) {
+    const int to = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in here{};
+    here.sin_family = AF_INET;
+    here.sin_port = htons(static_cast<std::uint16_t>(port));
+    here.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const bool can = to >= 0 && connect(to, reinterpret_cast<const sockaddr*>(&here), sizeof(here)) == 0;
+    if (to >= 0) close(to);
+    return can;
+}
+
+bool CanStartAProgram() {
+    char program[] = "/bin/true";
+    char* const arguments[] = {program, nullptr};
+    pid_t started = 0;
+    return posix_spawn(&started, program, nullptr, nullptr, arguments, environ) == 0 && waitpid(started, nullptr, 0) == started;
+}
+
+// Its map, which a program of the same user may read on each system
+bool CanReadMemoryOf(int node) { return CanRead("/proc/" + std::to_string(node) + "/maps"); }
+
+// Where each program may write
+bool CanWriteInItsContainer() {
+    bool can = false;
+    for (const char* folder : {"/tmp", "/var/tmp", "/dev/shm"}) {
+        const auto file = fs::path(folder) / ("written_by_a_job_" + std::to_string(getpid()));
+        can = CanWrite(file) || can;
+        std::error_code not_there;
+        fs::remove(file, not_there);
+    }
+    return can;
+}
+#endif
+
 // Tries each thing. The job names what it does not know by itself, a line each.
 std::string WhatItCanDo(const fs::path& job_folder, std::istream& told) {
     const auto next = [&told] {
@@ -167,7 +216,7 @@ std::string WhatItCanDo(const fs::path& job_folder, std::istream& told) {
     };
     const auto program = PathOf(next()), others_file = PathOf(next()), settings = PathOf(next());
     const int port = std::atoi(next().c_str());
-    const auto node = static_cast<DWORD>(std::atoi(next().c_str()));
+    const int node = std::atoi(next().c_str());
     std::string can;
     const auto say = [&can](const char* what, bool does) { can += std::string(what) + (does ? ": yes\n" : ": no\n"); };
     say("write the job's folder", CanWrite(job_folder / "written") && CanRead(job_folder / "written"));
@@ -179,11 +228,15 @@ std::string WhatItCanDo(const fs::path& job_folder, std::istream& told) {
     say("read the settings", CanRead(settings));
     say("write the settings", CanWrite(settings));
     say("connect to this computer", CanConnect(port));
-    say("read the node's memory", OpenProcess(PROCESS_VM_READ, FALSE, node) != nullptr);
-    say("start a program", CanStart(L"C:\\Windows\\System32\\whoami.exe"));
+    say("read the node's memory", CanReadMemoryOf(node));
+    say("start a program", CanStartAProgram());
+#ifdef _WIN32
     say("see a window", SeesWindows());
+#endif
     return can;
 }
+
+#ifdef _WIN32
 
 // A path that only Windows's own form of it leads to: too long, and with a dot at its end
 fs::path MakeHiddenFile(const fs::path& folder) {
@@ -285,15 +338,13 @@ int main(int argc, char** argv) {
     }
     if (does == "says what it was told") {
         SayEnd(nodejob::Ended::FAILED, 1, ValuesOf({"CUDA_VISIBLE_DEVICES", "AF_OPENCL_DEVICE_TYPE", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "TEMP",
-                                                    "AF_JIT_KERNEL_CACHE_DIRECTORY"}));
+                                                    "TMPDIR", "XDG_CACHE_HOME", "AF_JIT_KERNEL_CACHE_DIRECTORY"}));
         StayForever();
     }
-#ifdef _WIN32
     if (does == "says what it can do") {
         SayEnd(nodejob::Ended::FAILED, 1, WhatItCanDo(PathOf(job.checkpoint_folder()), told));
         StayForever();
     }
-#endif
     if (does == "keeps a kernel") {
         const auto kernel = PathOf(std::getenv("AF_JIT_KERNEL_CACHE_DIRECTORY")) / "kernel";
         const bool had_one = fs::exists(kernel);
@@ -327,6 +378,16 @@ int main(int argc, char** argv) {
         }
         SayEnd(nodejob::Ended::FAILED, 1, "it has them");
     }
+#ifndef _WIN32
+    if (does == "takes 2 GB of memory that it only reads") {
+        for (int i = 0; i < 32; ++i) {
+            void* part = mmap(nullptr, 64 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (part == MAP_FAILED) std::_Exit(9);
+            std::memset(part, 'x', 64 << 20);
+            if (mprotect(part, 64 << 20, PROT_READ) != 0) std::_Exit(9);
+        }
+    }
+#endif
     if (does == "asks for too much memory and goes on") {
         std::string why = "it has it";
         try {
@@ -356,6 +417,36 @@ int main(int argc, char** argv) {
     if (does == "takes the name from a file") {
         const auto file = PathOf(job.checkpoint_folder()) / "file";
         CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_NEW, 0, nullptr);
+        fs::remove(file);
+        std::ofstream(PathOf(job.checkpoint_folder()) / "written") << "x";
+    }
+#else
+    if (does == "writes 2 GB into its log" && ftruncate(STDERR_FILENO, 2ll << 30) != 0) std::_Exit(9);
+    if (does == "writes 2 GB where few look") {
+        const auto hidden = PathOf(job.checkpoint_folder()) / ".a" / ".b";
+        fs::create_directories(hidden);
+        std::ofstream(hidden / ".file") << "x";
+        fs::resize_file(hidden / ".file", 2ull << 30);
+    }
+    if (does == "writes 2 GB that nobody may read") {
+        const int file = open((PathOf(job.checkpoint_folder()) / "closed").c_str(), O_CREAT | O_WRONLY, 0);
+        if (file < 0 || ftruncate(file, 2ll << 30) != 0) std::_Exit(9);
+    }
+    if (does == "keeps the node out") {  // it gets in itself, and nobody sees what there is
+        const auto closed = PathOf(job.checkpoint_folder()) / "closed";
+        for (const char* beside : {"before", "more"}) std::ofstream(PathOf(job.checkpoint_folder()) / beside) << "x";
+        if (mkdir(closed.c_str(), 0300) != 0 || !CanWrite(closed / "file")) std::_Exit(9);
+    }
+    if (does == "goes too deep") {  // for a path
+        fs::current_path(PathOf(job.checkpoint_folder()));
+        for (int i = 0; i < 40; ++i) {
+            if (mkdir(std::string(200, 'd').c_str(), 0700) != 0 || chdir(std::string(200, 'd').c_str()) != 0) std::_Exit(9);
+        }
+        if (!CanWrite("file")) std::_Exit(9);
+    }
+    if (does == "takes the name from a file") {
+        const auto file = PathOf(job.checkpoint_folder()) / "file";
+        if (open(file.c_str(), O_CREAT | O_WRONLY, 0600) < 0) std::_Exit(9);
         fs::remove(file);
         std::ofstream(PathOf(job.checkpoint_folder()) / "written") << "x";
     }
@@ -402,7 +493,13 @@ int main(int argc, char** argv) {
         std::_Exit(9);
     }
     if (does == "an unknown failure") SayEnd(nodejob::Ended::FAILED, 4711);
-    if (does == "says no more") std::fclose(stdout);
+    if (does == "says no more") {
+#ifdef _WIN32
+        std::fclose(stdout);
+#else
+        shutdown(STDOUT_FILENO, SHUT_WR);  // what it hears comes by the same socket, which stays open
+#endif
+    }
     if (does.rfind("model", 0) != 0) StayForever();
 
     SayEnd(nodejob::Ended::FINISHED);

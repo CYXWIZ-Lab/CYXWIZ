@@ -279,8 +279,14 @@ JobProgramTrouble JobProgramProblem() {
     }
     if (not_closed_in.empty()) return {};
     return {"jobs cannot be closed in on this computer: " + not_closed_in,
-            "The node tries it again every 10 minutes. It has to keep the data of jobs on an NTFS disk of this computer. Else "
-            "jobs train only with jobs.closed_in: false in the settings file, and their program then has all of your rights."};
+            "The node tries it again every 10 minutes. "
+#ifdef _WIN32
+            "Its own files have to belong to the account that it runs under, and the data of jobs has to be on an NTFS disk "
+            "of this computer. "
+#else
+            "It needs Linux 6.2 or newer with Landlock switched on. "
+#endif
+            "Else jobs train only with jobs.closed_in: false in the settings file, and their program then has all of your rights."};
 }
 
 void SetNodeDeviceMemory(std::vector<NodeDeviceMemory> devices) {

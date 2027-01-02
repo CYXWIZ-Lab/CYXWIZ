@@ -304,7 +304,7 @@ static NodeStatus StatusAtTheServer(const NodeFacts& facts, std::int64_t now) {
 }
 
 std::string JobsAreOpenOn(const std::string& device) {
-    return "Jobs on " + device + " are not closed in: they have all the rights of your Windows account.";
+    return "Jobs on " + device + " are not closed in: they have all the rights of your account on this computer.";
 }
 
 NodeStatus StatusOf(const NodeFacts& facts, std::int64_t now) {

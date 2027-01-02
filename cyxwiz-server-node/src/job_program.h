@@ -51,6 +51,7 @@ struct JobProgramStart {
     std::filesystem::path program;
     std::string job_id;
     std::string reservation;   // its jobs go on with the kernels that earlier ones compiled; empty: none
+    bool on_processor = false; // it trains without a card
     bool hides_cuda = false;   // its libraries open no card of NVIDIA
     bool only_cards = false;   // nor a processor through OpenCL
     std::optional<core::JobBounds> closed_in;  // empty: it has all rights of the node
@@ -109,7 +110,7 @@ private:
     void CloseIn(cyxwiz::core::ChildProgramStart& start, const JobProgramStart& how);
     void Open(const std::filesystem::path& folder);
     void DeleteRecords();
-    void LookAtItsDisk();
+    void LookAtWhatItTakes();
     std::uint64_t ItsFiles();
     void Tell(const nodejob::ToJob& message);
     void PassOnOrders();

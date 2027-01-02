@@ -93,7 +93,10 @@ void EndQuietly() {
     // When Windows shuts down: after the node, which has it write a checkpoint
     SetProcessShutdownParameters(0x200, SHUTDOWN_NORETRY);
 #else
-    const rlimit none{0, 0};
+    // 1, too little for a file, is what also keeps a program of the system that collects them from it
+    rlimit none{};
+    getrlimit(RLIMIT_CORE, &none);
+    none.rlim_cur = none.rlim_max = std::min<rlim_t>(none.rlim_max, 1);
     setrlimit(RLIMIT_CORE, &none);
     // A service manager, or the end of the computer, tells every program of the node to end.
     // Only the node hears that: it has this one write a checkpoint, and ends it.

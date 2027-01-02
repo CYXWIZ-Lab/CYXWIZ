@@ -2613,6 +2613,14 @@ TEST_CASE("What is in the way of counting and deleting a job's files does not sa
     DeleteOfJob(folder);
     CHECK_FALSE(fs::exists(folder));
     DeleteOfJob(folder);
+#ifndef _WIN32
+    // Folders that let their owner in to write only, and one of a name that the way out of them takes
+    for (const char* inside : {"0/1/2", "1"}) fs::create_directories(folder / inside);
+    for (const char* file : {"0/1/2/three", "0/1/two", "0/one", "1/one"}) std::ofstream(folder / file) << "1234567";
+    for (const char* inside : {"0/1/2", "0/1", "0", "1", ""}) fs::permissions(folder / inside, fs::perms::owner_write);
+    DeleteOfJob(folder);
+    CHECK_FALSE(fs::exists(folder));
+#endif
 
     // Nothing leads out of there
     const auto owners = fs::path(folder) += "_of_its_owner";
@@ -3331,6 +3339,12 @@ int RightsOn(const std::filesystem::path& folder) {
 }
 #endif
 
+// Whether nothing is in a folder, or the folder is not there
+bool IsEmpty(const std::filesystem::path& folder) {
+    std::error_code not_there;
+    return !std::filesystem::exists(folder) || std::filesystem::is_empty(folder, not_there);
+}
+
 // Not one of the tests: what the next one starts, and ends in the middle of its job
 TEST_CASE("A node that is ended", "[.][node_that_is_ended]") {
     const auto said = std::filesystem::path(std::getenv("CYXWIZ_TEST_SAYS_ID"));
@@ -3412,10 +3426,17 @@ TEST_CASE("A job's program is told where to keep what is its own", "[job_program
         CHECK(on_processor.find("\n" + std::string(name) + "=" + run + "\\Packages\\") != std::string::npos);
     }
     CHECK(on_processor.find("\nAF_JIT_KERNEL_CACHE_DIRECTORY=" + run + "\\kernels\n") != std::string::npos);
+#elif defined(__linux__)
+    const auto run = cyxwiz::PathText(
+        cyxwiz::servernode::NodeJobDataDir(Misbehaving("says what it was told").job_id()) / "run");
+    for (const auto& value : {"HOME=" + run, "TMPDIR=" + run + "/tmp", "XDG_CACHE_HOME=" + run + "/cache",
+                              "AF_JIT_KERNEL_CACHE_DIRECTORY=" + run + "/kernels"}) {
+        CHECK(on_processor.find("\n" + value + "\n") != std::string::npos);
+    }
 #endif
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
 
 void RunJob(cyxwiz::servernode::JobExecutor& executor, const JobConfig& config, JobOutcome& outcome) {
     RunJob(executor, config, outcome, [](auto&, auto&) {});
@@ -3432,22 +3453,20 @@ TEST_CASE("What a job's program can do on this computer", "[job_program][closed_
     std::ofstream(settings) << "node:\n";
     std::ofstream(folder / "others.txt") << "the owner's";
 
-    WSADATA started;
-    WSAStartup(MAKEWORD(2, 2), &started);
-    const SOCKET listens = socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in here{};
-    here.sin_family = AF_INET;
-    here.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    int size = sizeof(here);
-    REQUIRE(bind(listens, reinterpret_cast<const sockaddr*>(&here), size) == 0);
-    REQUIRE(listen(listens, 4) == 0);
-    REQUIRE(getsockname(listens, reinterpret_cast<sockaddr*>(&here), &size) == 0);
+    httplib::Server listens;
+    const int port = listens.bind_to_any_port("127.0.0.1");
+    REQUIRE(port > 0);
+#ifdef _WIN32
+    const auto node = GetCurrentProcessId();
+#else
+    const auto node = getpid();
+#endif
 
     JobConfig config;
     config.set_job_id("what_it_can_do");
     std::string does = "says what it can do\n";
     for (const auto& path : {program, folder / "others.txt", settings}) does += cyxwiz::PathText(path) + "\n";
-    config.set_model_definition(does + std::to_string(ntohs(here.sin_port)) + "\n" + std::to_string(GetCurrentProcessId()) + "\n");
+    config.set_model_definition(does + std::to_string(port) + "\n" + std::to_string(node) + "\n");
     const auto what = [&](bool closed_in) {
         cyxwiz::servernode::JobExecutor executor("test_node", program);
         if (closed_in) executor.CloseJobsIn(kBounds);
@@ -3455,7 +3474,7 @@ TEST_CASE("What a job's program can do on this computer", "[job_program][closed_
         RunJob(executor, config, outcome);
         return outcome.error;
     };
-    CHECK(what(true) == "write the job's folder: yes\n"
+    std::string expected = "write the job's folder: yes\n"
                         "read the program's folder: yes\n"
                         "write the program's folder: no\n"
                         "read a file beside the job's: no\n"
@@ -3465,17 +3484,21 @@ TEST_CASE("What a job's program can do on this computer", "[job_program][closed_
                         "write the settings: no\n"
                         "connect to this computer: no\n"
                         "read the node's memory: no\n"
-                        "start a program: no\n"
-                        "see a window: no\n");
+                        "start a program: no\n";
+#ifdef _WIN32
+    expected += "see a window: no\n";
+#endif
+    CHECK(what(true) == expected);
     // Open it can all that but for the folder it does not have, so nothing else is in its way. A
     // computer may have no window.
     auto open = what(false);
     INFO(open);
+#ifdef _WIN32
     const std::string no_container = "write where the node does not look: no\n";
     REQUIRE(open.find(no_container) != std::string::npos);
     open.erase(open.find(no_container), no_container.size());
+#endif
     CHECK(open.substr(0, open.find(": no\n")).find("start a program: yes\n") != std::string::npos);
-    closesocket(listens);
     fs::remove(program.parent_path() / "written_by_a_job");
     fs::remove(settings);
     fs::remove_all(folder);
@@ -3498,6 +3521,11 @@ TEST_CASE("A job that takes more memory than it may ends alone", "[job_program][
         JobOutcome goes_on;
         RunJob(executor, Misbehaving("asks for too much memory and goes on"), goes_on);
         CHECK(cyxwiz::ClassifyTrainingFailure(goes_on.error) == cyxwiz::TrainingFailureKind::OutOfMemory);
+#ifdef __linux__
+        JobOutcome reads;  // what it may not write any more, Linux does not count
+        RunJob(executor, Misbehaving("takes 2 GB of memory that it only reads"), reads);
+        CHECK(reads.failure == cyxwiz::TrainingFailureKind::OutOfMemory);
+#endif
     }
     // What is lent of the processor's memory is for the job
     cyxwiz::servernode::core::SetLentPaths({{cyxwiz::DeviceType::CPU, 0, false, 0}});
@@ -3522,12 +3550,18 @@ TEST_CASE("A job that fills the disk ends, and whose fault that is", "[job_progr
     RunJob(executor, Misbehaving("writes 2 GB"), writes);
     RunJob(executor, Misbehaving("writes 2 GB into its log"), writes_log);
     RunJob(executor, Misbehaving("writes 2 GB where few look"), writes_deep);
+#ifdef _WIN32
     RunJob(executor, Misbehaving("writes 2 GB behind a file"), writes_behind);
+#endif
     RunJob(executor, Misbehaving("writes 2 GB that nobody may read"), writes_closed);
     cyxwiz::servernode::LookAtDisk() = full;
     RunJob(executor, Misbehaving("hang"), writes_nothing);
     cyxwiz::servernode::LookAtDisk() = look;
-    for (const auto* job : {&writes, &writes_log, &writes_deep, &writes_behind, &writes_closed}) {
+    std::vector<const JobOutcome*> all = {&writes, &writes_log, &writes_deep, &writes_closed};
+#ifdef _WIN32
+    all.push_back(&writes_behind);
+#endif
+    for (const auto* job : all) {
         CHECK(job->failure == cyxwiz::TrainingFailureKind::Crashed);  // the job's
         CHECK(job->error == "this job wrote more than the 1 GB that a job may write on this node, so the node ended it");
     }
@@ -3540,6 +3574,7 @@ TEST_CASE("A job that fills the disk ends, and whose fault that is", "[job_progr
     CHECK(writes_nothing.error == std::string(cyxwiz::servernode::kDiskIsFull) + ", so the node ended the job");
 }
 
+#ifdef _WIN32
 // An administrator may look into each folder, and over SSH a program of theirs has that right at once
 static void GiveUpToLookIntoEachFolder() {
     HANDLE token = nullptr;
@@ -3551,10 +3586,13 @@ static void GiveUpToLookIntoEachFolder() {
     }
     CloseHandle(token);
 }
+#endif
 
 TEST_CASE("A job that hides what it writes ends, and it is its own fault", "[job_program][closed_in]") {
     namespace fs = std::filesystem;
+#ifdef _WIN32
     GiveUpToLookIntoEachFolder();
+#endif
     cyxwiz::servernode::JobExecutor executor("test_node", CYXWIZ_MISBEHAVING_NODE_JOB);
     executor.CloseJobsIn({kBounds.memory, 64ull << 20});
     const auto folder_of = [](const char* does) { return cyxwiz::servernode::NodeJobCheckpointDir(Misbehaving(does).job_id()); };
@@ -3562,11 +3600,19 @@ TEST_CASE("A job that hides what it writes ends, and it is its own fault", "[job
     RunJob(executor, Misbehaving("keeps the node out"), closed);
     CHECK(closed.failure == cyxwiz::TrainingFailureKind::Crashed);
     CHECK(closed.error == "this job kept the node from looking at its files, so the node ended it");
+#ifdef _WIN32
     // That one is left, and nothing of what was beside it
     const fs::directory_iterator left(folder_of("keeps the node out"));
     CHECK(std::distance(left, fs::directory_iterator()) == 1);
     OpenAgain(folder_of("keeps the node out") / "closed");
     fs::remove_all(folder_of("keeps the node out"));
+#else
+    CHECK_FALSE(fs::exists(folder_of("keeps the node out")));
+    JobOutcome deep;
+    RunJob(executor, Misbehaving("goes too deep"), deep);
+    CHECK(deep.error == "this job kept the node from looking at its files, so the node ended it");
+    CHECK_FALSE(fs::exists(folder_of("goes too deep")));
+#endif
 
     // No list of files has it while it is open, and the disk is full until the job's end
     const auto look = cyxwiz::servernode::LookAtDisk();
@@ -3584,6 +3630,26 @@ TEST_CASE("A job that hides what it writes ends, and it is its own fault", "[job
     CHECK_FALSE(fs::exists(folder));
 }
 
+#ifdef __linux__
+TEST_CASE("The program and its libraries are opened to jobs, and nothing beside them", "[closed_in]") {
+    namespace fs = std::filesystem;
+    using cyxwiz::servernode::core::OpenProgramToJobs;
+    const auto folder = fs::temp_directory_path() / ("cyxwiz_opened_" + std::to_string(std::random_device{}()));
+    const auto program = folder / "program";
+    fs::create_directories(folder / "elsewhere");
+    for (const char* file : {"program", "library.so", "library.so.3.1", "another", "settings.yaml", "notes.so.txt", "elsewhere/other.so"}) {
+        std::ofstream(folder / file) << "x";
+    }
+    CHECK_THROWS_AS(OpenProgramToJobs(program), std::runtime_error);  // nobody may start it
+    fs::permissions(program, fs::perms::owner_all);
+    std::set<fs::path> of_it;
+    for (const auto& path : OpenProgramToJobs(program)) {
+        if (cyxwiz::PathText(path).starts_with(cyxwiz::PathText(folder))) of_it.insert(path);
+    }
+    CHECK(of_it == std::set<fs::path>{program, folder / "library.so", folder / "library.so.3.1"});
+    fs::remove_all(folder);
+}
+#else
 TEST_CASE("The program and its libraries are opened to jobs once", "[closed_in]") {
     namespace fs = std::filesystem;
     using cyxwiz::servernode::core::OpenProgramToJobs;
@@ -3599,6 +3665,20 @@ TEST_CASE("The program and its libraries are opened to jobs once", "[closed_in]"
     fs::rename(folder / "elsewhere" / "other.dll", folder / "other.dll");  // as an installer moves files in
     CHECK(OpenProgramToJobs(program) == std::vector{folder / "other.dll"});
     CHECK(OpenProgramToJobs(program).empty());
+
+    // Copied there by an administrator: all may change it, and the node's account may not say who else
+    PSECURITY_DESCRIPTOR rights = nullptr;
+    REQUIRE(ConvertStringSecurityDescriptorToSecurityDescriptorA("D:P(A;;0x1301bf;;;WD)(A;;0x1301bf;;;OW)", SDDL_REVISION_1,
+                                                                 &rights, nullptr));
+    REQUIRE(SetFileSecurityW(program.c_str(), DACL_SECURITY_INFORMATION, rights));
+    LocalFree(rights);
+    std::string why;
+    try {
+        OpenProgramToJobs(program);
+    } catch (const std::runtime_error& e) {
+        why = e.what();
+    }
+    CHECK(why == "jobs may not read the node's own files, which have to belong to the account that it runs under");
     fs::remove_all(folder);
 }
 
@@ -3642,13 +3722,14 @@ TEST_CASE("The programs of jobs may start on a desktop without a screen", "[clos
     CHECK(rights.find("S-1-15-3-") != std::string::npos);  // a capability
     CHECK(again == rights);
 }
+#endif
 
 TEST_CASE("The node tries the program of jobs", "[job_program][closed_in]") {
     namespace fs = std::filesystem;
     const DataDir own(fs::temp_directory_path() / ("cyxwiz_tried_" + std::to_string(std::random_device{}())));
     const auto root = cyxwiz::servernode::NodeDataRoot();
     CHECK(MakeExecutor()->TryJobProgram() == "");
-    for (const char* folder : {"jobs", "checkpoints", "containers", "logs"}) CHECK(fs::is_empty(root / folder));
+    for (const char* folder : {"jobs", "checkpoints", "containers", "logs"}) CHECK(IsEmpty(root / folder));
     // A full disk is another matter, and the node says that by itself
     const auto look = cyxwiz::servernode::LookAtDisk();
     cyxwiz::servernode::LookAtDisk() = [](const fs::path&, std::error_code&) { return fs::space_info{100ull << 30, 0, 0}; };
@@ -3668,7 +3749,7 @@ TEST_CASE("The node tries the program of jobs", "[job_program][closed_in]") {
 
     std::ofstream(root / "job.exe") << "no program";
     CHECK(MakeExecutor(root / "job.exe")->TryJobProgram().find("could not start the program that trains jobs: ") != std::string::npos);
-    CHECK(fs::is_empty(root / "containers"));
+    CHECK(IsEmpty(root / "containers"));
     fs::remove_all(root.parent_path());
 }
 
@@ -3687,7 +3768,7 @@ TEST_CASE("The node finds out whether jobs train on a path when they are closed 
             INFO(static_cast<int>(path.type));
             CHECK(MakeExecutor()->TryPath(path) == std::optional<std::string>(""));
         }
-        for (const char* folder : {"jobs", "checkpoints", "containers", "logs"}) CHECK(fs::is_empty(root / folder));
+        for (const char* folder : {"jobs", "checkpoints", "containers", "logs"}) CHECK(IsEmpty(root / folder));
     }
     SECTION("one that does not, as its name says") {
         struct Case {
@@ -3706,7 +3787,7 @@ TEST_CASE("The node finds out whether jobs train on a path when they are closed 
         const auto logs = std::distance(fs::directory_iterator(root / "logs"), fs::directory_iterator());
         CHECK(logs == (std::string(c.name) == "works" ? 0 : 1));
         CHECK(MakeExecutor(program)->TryPath({cyxwiz::DeviceType::CPU, 0}, [] { return true; }) == std::nullopt);  // the node stops
-        CHECK(fs::is_empty(root / "containers"));
+        CHECK(IsEmpty(root / "containers"));
         fs::remove(program);
         fs::remove(fs::path(program).replace_filename("the-card-is-free.dll"));
     }
@@ -3753,9 +3834,13 @@ TEST_CASE("The jobs of one reservation share what they compiled", "[job_program]
         return outcome.error;
     };
     CHECK(run("one") == "it had none");
+#ifdef _WIN32
     const int rights = RightsOn(cyxwiz::servernode::NodeKernelDir("one"));
+#endif
     CHECK(run("one") == "it had one");
+#ifdef _WIN32
     CHECK(RightsOn(cyxwiz::servernode::NodeKernelDir("one")) == rights);  // and not more with each job
+#endif
     CHECK(run("another") == "it had none");
     CHECK(run("") == "it had none");
     CHECK(run("") == "it had none");

@@ -66,6 +66,7 @@ JobProgramStart JobExecutor::StartOn(const std::optional<ProcessDeviceSelection>
     start.closed_in = closed_in_;
     // Else it opens a card that is not lent, and keeps memory on it: cyxwiz::Initialize() tries CUDA
     // first. Not for OpenCL: NVIDIA's goes by the same variable, and the devices would get other numbers.
+    start.on_processor = path && path->type == cyxwiz::DeviceType::CPU;
     start.hides_cuda = path && path->type != cyxwiz::DeviceType::CUDA && path->type != cyxwiz::DeviceType::OPENCL;
     // ArrayFire opens all that OpenCL has when a job needs one of them, and Intel's driver for processors
     // cannot be opened closed in where oneAPI is installed. Cards come first: they keep their numbers.
@@ -118,7 +119,7 @@ JobExecutor::Tried JobExecutor::TryOut(const JobProgramStart& how, const std::fu
 
 std::string JobExecutor::TryJobProgram(const std::function<bool()>& give_up) {
     JobProgramStart start = StartOn(std::nullopt, {});
-    start.hides_cuda = start.only_cards = true;
+    start.on_processor = start.hides_cuda = start.only_cards = true;
     return TryOut(start, give_up).why;
 }
 

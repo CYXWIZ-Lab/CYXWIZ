@@ -242,13 +242,14 @@ is away the log says so once, and then once an hour.
    The training runs in a program of its own, `cyxwiz-node-job`, which the daemon
    starts for this job and ends with it; on Windows the Task Manager lists it as "CyxWiz Server
    Node (training job)". A job whose program breaks off ends alone: the node and its
-   other jobs go on. On Windows the program is [closed in](../security.md#what-is-protected):
-   it gets to the job's own folders and to little else. For that the node gives jobs the right
+   other jobs go on. On Windows and Linux the program is [closed in](../security.md#what-is-protected):
+   it gets to the job's own folders and to little else. On Windows the node gives jobs the right
    to read its program and its libraries, and no other file beside them (of an installed Engine's
    runtime pack, the whole folder); Windows shows it on those
    files as an unknown account whose name begins with `S-1-15-3-1024`. The node needs to be allowed
    to change these rights: keep its programs in a folder of your own, or in Program Files, where
-   Windows opens them already. Some devices
+   Windows opens them already. On Linux closing in needs Linux 6.2 or newer with Landlock, which
+   most distributions switch on, and no rights of an administrator. Some devices
    [do not work that way](#devices-that-do-not-work-closed-in).
 4. Jobs run until the reservation ends. When time runs out mid-job, the node
    saves a checkpoint at the batch the job stops on (any kind of data),
@@ -305,7 +306,7 @@ disk and is read one row group at a time, as in the Engine. See
 
 ### Devices that do not work closed in
 
-On Windows some graphics drivers refuse a program that is closed in. So the node tries
+Some graphics drivers refuse a program that is closed in. So on Windows and Linux the node tries
 it: the program of jobs trains one step on the device, closed in like a job. The node does this for
 what you lend as soon as nobody has the machine, and for every device that passed when you check the
 devices. It remembers the answer, and tries again only with another driver, with another version
@@ -325,7 +326,7 @@ The **Devices** page and `cyxwiz-node devices` say what came of it:
 
 You can use such a device all the same: tick **Lend it**, or click **Use CUDA all the same**, and
 confirm; or `cyxwiz-node lend DEVICE --not-closed-in`. A job on it then runs with all the rights of your
-Windows account: one that somebody made for it can read, change and delete your files, and use
+account on this computer: one that somebody made for it can read, change and delete your files, and use
 your network. Do it only when you trust everybody who can reserve this machine. The node's state
 goes on saying it, and jobs on your other devices stay closed in. To end it, click **Close them in**, or
 stop lending the device (`cyxwiz-node lend DEVICE off`); where another way works closed in,
@@ -450,11 +451,11 @@ stopped this job".
 | Engine: "Crashed", "the program that trained this job broke off" | The training failed in a way it could not report. The end of the job's [log](#how-a-reserved-job-runs) may say where. The node goes on, and the job can be sent again: it goes on from its last checkpoint. When it happens to every job, check the devices (`cyxwiz-node check-devices`). |
 | The node says "the program that trains jobs, cyxwiz-node-job, is missing", and nobody can reserve it | `cyxwiz-node-job` is not in the folder of `cyxwiz-server-daemon`; a virus scanner may have taken it away. Put it back, or build the node again. The node takes jobs again at once. |
 | A job fails with "this node could not start the program that trains jobs" | Something keeps `cyxwiz-node-job` from starting, such as a virus scanner. The reason comes after these words. |
-| The node says "jobs cannot be closed in on this computer", and nobody can reserve it | On Windows the node tries this when it starts, and every 10 minutes while it does not work; the reason comes after these words. The data of jobs has to be on an NTFS disk of this computer, not on a USB stick or a network drive: name another folder in `CYXWIZ_NODE_DATA_DIR`. When something else is in the way and you trust everybody who can reserve the node, set [`jobs.closed_in: false`](settings.md#what-a-job-may-take) and start the node again. |
+| The node says "jobs cannot be closed in on this computer", and nobody can reserve it | On Windows and Linux the node tries this when it starts, and every 10 minutes while it does not work; the reason comes after these words. Linux has to be 6.2 or newer (`uname -r`) with Landlock switched on: `cat /sys/kernel/security/lsm` names it. On Windows the node's files have to belong to the account that the node runs under: when an administrator copied them to their place, copy them again as that user. There the data of jobs has to be on an NTFS disk of this computer, not on a USB stick or a network drive: name another folder in `CYXWIZ_NODE_DATA_DIR`. When something else is in the way and you trust everybody who can reserve the node, set [`jobs.closed_in: false`](settings.md#what-a-job-may-take) and start the node again. |
 | A device "passed its check, but does not work closed in" | See [Devices that do not work closed in](#devices-that-do-not-work-closed-in). A newer graphics driver may help: after an update check the devices again. |
 | The node says "Jobs on ... are not closed in" | You lend that device without closing jobs in. **Close them in** on the **Devices** page ends it, and so does `cyxwiz-node lend DEVICE off`. |
 | The node says "Jobs are not closed in here" | `jobs.closed_in` is `false` in the settings file: a job's program has all of your rights. Take the line out and start the node again. |
-| Engine: "Out of memory", "this node had no memory left for the program that trained this job" | The job took more of the computer's memory than it may, or the computer had none left. On Windows [`jobs.memory_mb`](settings.md#what-a-job-may-take) is the limit. A smaller batch needs less. |
+| Engine: "Out of memory", "this node had no memory left for the program that trained this job" | The job took more of the computer's memory than it may, or the computer had none left. On Windows and Linux [`jobs.memory_mb`](settings.md#what-a-job-may-take) is the limit. A smaller batch needs less. |
 | Engine: "Crashed", "this job wrote more than the 50 GB that a job may write on this node" | The job's checkpoints and other files grew past [`jobs.disk_gb`](settings.md#what-a-job-may-take). |
 | The machine is on another network now, with another address | Nothing to do: with its next heartbeat, about every 10 seconds, the node tells the central server where it is. |
 | A job is refused "This node is checking its devices" | The check takes some minutes. Send the job again after it. |

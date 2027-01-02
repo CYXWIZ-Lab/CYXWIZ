@@ -15,6 +15,7 @@
 #include <poll.h>
 #include <spawn.h>
 #ifdef __linux__
+#include "child_closed_in.h"
 #include <sys/prctl.h>
 #endif
 #include <sys/socket.h>
@@ -562,10 +563,23 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
         error = "the program's path is not a full path";
         return nullptr;
     }
+#ifdef __linux__
+    std::optional<ClosingIn> closing_in;
     if (start.closed_in) {
-        error = "a program can be closed in on Windows only";
+        std::string why;
+        if (!start.ends_with_parent) why = "a program that is closed in ends with its parent";
+        else closing_in.emplace(*start.closed_in, why);
+        if (!why.empty()) {
+            error = why;
+            return nullptr;
+        }
+    }
+#else
+    if (start.closed_in) {
+        error = "a program cannot be closed in on this system";
         return nullptr;
     }
+#endif
     std::map<std::string, std::string> values;
     for (char** entry = environ; entry && *entry; ++entry) {
         const std::string text = *entry;
@@ -649,7 +663,15 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
         const int in = start.pipes ? talk[1] : open("/dev/null", O_RDONLY);
         const int out = open(output.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (in >= 0 && out >= 0 && dup2(in, STDIN_FILENO) >= 0 && dup2(start.pipes ? talk[1] : out, STDOUT_FILENO) >= 0 &&
-            dup2(out, STDERR_FILENO) >= 0 && (folder.empty() || chdir(folder.c_str()) == 0)) {
+            dup2(out, STDERR_FILENO) >= 0 && (folder.empty() || chdir(folder.c_str()) == 0)
+#ifdef __linux__
+            && (!closing_in || closing_in->TakeOn())
+#endif
+        ) {
+#ifdef __linux__
+            // close_range, which older systems do not have: each of them closes when it becomes the program
+            if (syscall(436, STDERR_FILENO + 1, ~0U, 4 /*CLOSE_RANGE_CLOEXEC*/) != 0)
+#endif
             for (int fd = STDERR_FILENO + 1; fd < handles; ++fd) {
                 if (fd != report[1]) close(fd);
             }
