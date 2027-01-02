@@ -1068,9 +1068,9 @@ void TestKeptRows() {
     cyxwiz::TestingMetrics many;
     constexpr size_t most = cyxwiz::TestingMetrics::kMaxRegressionValues;
     many.regression_truth = many.regression_predictions = {1.0f, 2.0f};
-    const bool fits = many.KeepsMoreValues(most - 2, "too many") && many.regression_note.empty() && many.regression_truth.size() == 2;
-    const bool beyond = many.KeepsMoreValues(most - 1, "too many");
-    Check(fits && !beyond && many.regression_truth.empty() && many.regression_predictions.empty() && many.regression_note == "too many" && !many.KeepsMoreValues(1, "again") && many.regression_note == "too many",
+    const bool fits = many.CheckRegressionBudget(most - 2, 1, "too many") && many.regression_note.empty() && many.regression_truth.size() == 2;
+    const bool beyond = many.CheckRegressionBudget(most - 1, 1, "too many");
+    Check(fits && !beyond && many.regression_truth.empty() && many.regression_predictions.empty() && many.regression_note == "too many" && !many.CheckRegressionBudget(1, 1, "again") && many.regression_note == "too many",
           "the values of the tested rows are kept up to a limit, all or none");
 
     // A small error is read back as it was.

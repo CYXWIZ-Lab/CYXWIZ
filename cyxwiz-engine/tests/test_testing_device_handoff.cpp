@@ -12,12 +12,64 @@
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <thread>
 
 namespace {
 void Check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
+
+void CheckOptionalResultBudgets() {
+    // Exercise the production caps using logical row counts, without allocating 80 MB.
+    constexpr size_t limit = 20'000'000;
+    cyxwiz::TestingMetrics classification;
+    classification.class_probabilities = {0.25f, 0.75f};
+    classification.probability_classes = 2;
+    classification.predictions = {1};
+    classification.row_ids = {7};
+    Check(classification.CheckCurveBudget(limit - 2), "curve budget rejected exact fit");
+    Check(!classification.CheckCurveBudget((std::numeric_limits<size_t>::max)()),
+          "curve count addition wrapped");
+    Check(classification.class_probabilities.capacity() == 0 && classification.probability_classes == 0 &&
+              !classification.curves_note.empty() && !classification.CheckCurveBudget(2),
+          "oversized curves retained scores or resumed collection");
+    Check(classification.predictions.size() == 1 && classification.row_ids.size() == 1,
+          "skipped curves lost the classification table");
+
+    cyxwiz::TestingMetrics regression;
+    regression.regression_truth = {1.0f, 2.0f};
+    regression.regression_predictions = {0.5f, 2.5f};
+    regression.regression_width = 2;
+    regression.row_ids = {7};
+    regression.row_files = {"image.png"};
+    regression.total_samples = 1;
+    regression.test_mae = 0.5f;
+    Check(regression.CheckRegressionBudget(limit / 2 - 1, 2), "regression budget rejected exact fit");
+    Check(!regression.CheckRegressionBudget(limit / 2, 2), "regression ignored earlier rows");
+    Check(regression.regression_truth.capacity() == 0 && regression.regression_predictions.capacity() == 0 &&
+              regression.row_ids.capacity() == 0 && regression.row_files.capacity() == 0 &&
+              regression.regression_width == 0 && !regression.regression_note.empty() &&
+              !regression.CheckRegressionBudget(1, 2),
+          "skipped regression retained rows or resumed collection");
+    Check(regression.total_samples == 1 && regression.test_mae == 0.5f,
+          "skipped regression table changed aggregate metrics");
+
+    cyxwiz::TestingMetrics projector;
+    projector.layer_features = {{0, 2, {-3.5f, 2.0f}}, {3, 2, {1.0f, 4.0f}}};
+    constexpr size_t available = cyxwiz::TestingMetrics::kLayerFeatureBytes / sizeof(float) - 4;
+    Check(projector.CheckLayerBudget(3, available / 2, 2) && projector.layer_features.size() == 2,
+          "projector rejected an exact fit");
+    Check(!projector.CheckLayerBudget(3, available / 2 + 1, 2) &&
+              projector.layer_features.size() == 1 && projector.layer_features[0].layer == 0 &&
+              projector.layer_features[0].values == std::vector<float>{-3.5f, 2.0f} &&
+              projector.layer_features_note.find("layer 3") != std::string::npos,
+          "projector must discard the entire oversized layer and keep the other layer intact");
+    Check(!projector.CheckLayerBudget(7, (std::numeric_limits<size_t>::max)() / 2 + 1, 2) &&
+              projector.layer_features.size() == 1 && projector.CheckLayerBudget(0, available / 2 + 1, 2),
+          "projector sample count wrapped or dropped capacity was not reclaimed");
+}
+
 cyxwiz::DeviceType ParseDevice(const std::string& name) {
     if (name == "cpu") return cyxwiz::DeviceType::CPU;
     if (name == "cuda") return cyxwiz::DeviceType::CUDA;
@@ -36,6 +88,7 @@ std::shared_ptr<cyxwiz::SequentialModel> MakeModel(size_t vocabulary) {
 int main(int argc, char** argv) {
     try {
         Check(argc == 3, "usage: test_testing_device_handoff <owner> <worker>");
+        CheckOptionalResultBudgets();
         cyxwiz::Initialize();
         const auto owner = ParseDevice(argv[1]);
         const auto worker = ParseDevice(argv[2]);

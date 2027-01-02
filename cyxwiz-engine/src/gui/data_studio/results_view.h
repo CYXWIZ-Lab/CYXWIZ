@@ -16,6 +16,7 @@
 
 #include "explore_tab.h"
 #include "folds_view.h"
+#include "preview_run_refresh.h"
 #include "test_view.h"
 #include "../generation_preview_view.h"
 
@@ -36,7 +37,7 @@ public:
     // No longer drawn: Test lets go of what it shows pictures with.
     void Leave() { test_.Leave(); }
     // Reads the runs again (the tab was opened).
-    void Activate() { runs_time_ = -1.0; }
+    void Activate() { run_refresh_.Activate(); }
     void Show(View view) {
         view_ = view;
         view_chosen_ = true;
@@ -46,7 +47,7 @@ public:
     std::shared_ptr<FoldsView> CrossValidation() const { return cross_validation_; }
     std::shared_ptr<FoldsView> LearningCurve() const { return learning_curve_; }
     bool IsRunning() const { return test_.IsRunning() || cross_validation_->IsRunning() || learning_curve_->IsRunning(); }
-    // For the job's caption: runs that wrote previews, and the latest test's rows.
+    // The caption reads the last known runs without starting a scan.
     size_t PreviewRunCount();
     int64_t TestRowCount() const;
 
@@ -67,7 +68,7 @@ public:
     bool graph_open = false;
 
 private:
-    void RefreshRuns();
+    void RefreshRuns(PreviewRunRefresh::Demand demand);
     void RenderPreviews();
     void RenderKeepDialog();
 
@@ -85,9 +86,8 @@ private:
     };
     ExploreJob<RunScan> run_scan_;
     std::vector<GenerationPreviewRun> runs_;
-    std::string runs_project_;
-    double runs_time_ = -1.0;
-    int run_ = 0;  // index into runs_
+    PreviewRunRefresh run_refresh_;
+    size_t run_ = 0;  // index into runs_
     GenerationPreviewView preview_view_;
 
     bool keep_requested_ = false;

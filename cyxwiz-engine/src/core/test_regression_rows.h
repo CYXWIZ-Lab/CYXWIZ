@@ -2,6 +2,7 @@
 
 #include "test_executor.h"
 
+#include <functional>
 #include <limits>
 
 namespace cyxwiz::test_report {
@@ -26,10 +27,18 @@ inline RegressionRows KeptRegressionRows(const TestingMetrics& m) {
     return {width, m.regression_truth.size() / width};
 }
 
+// The overview includes bias but leaves the full regression order for
+// the Predictions tab to request on demand.
+struct View;
+View BuildUnrankedView(const TestingMetrics& m, const TestingMetrics* previous);
+
 // Return bias across finite pairs and the requested prefix of the panel's
 // ranking: by each row's own error where the test has one (row_errors, also of
 // rows whose values were not kept), else by its mean absolute error. A row with
 // neither comes last.
+// Cancellation or a shape mismatch clears the order and returns NaN.
 double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t limit, std::vector<int>& order);
+double RankRegressionRows(const TestingMetrics& m, RegressionRows rows, size_t limit, std::vector<int>& order,
+                          const std::function<bool()>& cancelled);
 
 }  // namespace cyxwiz::test_report

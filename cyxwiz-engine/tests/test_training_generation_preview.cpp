@@ -1,6 +1,7 @@
 #include "core/generation_preview_presentation.h"
 #include "core/training_generation_preview.h"
 #include "core/language_model_generation.h"
+#include "gui/data_studio/preview_run_refresh.h"
 #include <cyxwiz/sequential.h>
 #include <nlohmann/json.hpp>
 #include <filesystem>
@@ -121,6 +122,34 @@ void TestGenerationPreviewSettings() {
 
 void TestGenerationPreviewPresentation() {
     using namespace cyxwiz;
+    {
+        using Demand = PreviewRunRefresh::Demand;
+        PreviewRunRefresh refresh;
+        Require(!refresh.Start(Demand::Generations, 0), "an empty project has no preview folder");
+        Require(refresh.SetProject("one"), "opening a project invalidates old preview results");
+        for (int tick = 0; tick < 60; ++tick) {
+            Require(!refresh.SetProject("one") && !refresh.Start(Demand::Caption, tick),
+                    "idle Studio captions never start a scan");
+        }
+        Require(refresh.Start(Demand::Results, 60), "opening Results discovers previews");
+        refresh.ObserveIdle(67);
+        Require(!refresh.Start(Demand::Generations, 71.99), "slow scans still get a cooldown");
+        Require(!refresh.Start(Demand::Results, 80), "ordinary Results views do not poll");
+        Require(refresh.Start(Demand::Generations, 80) && !refresh.Start(Demand::Generations, 80),
+                "the visible preview view follows changes without resubmitting every frame");
+        refresh.Activate();
+        refresh.ObserveIdle(81);
+        Require(!refresh.Start(Demand::Caption, 81) && refresh.Start(Demand::Results, 81),
+                "a previous job cannot consume the next activation");
+        Require(refresh.SetProject("two") && !refresh.Start(Demand::Caption, 82) &&
+                    refresh.Start(Demand::Generations, 82), "a project switch invalidates the old cooldown");
+        Require(!refresh.Start(Demand::Generations, 90), "a slow pending scan is not duplicated");
+        refresh.ObserveIdle(90);  // failure with no answer
+        refresh.ObserveIdle(94);
+        Require(!refresh.Start(Demand::Generations, 94) && refresh.Start(Demand::Generations, 95),
+                "failed scans stay visible for the cooldown before retrying");
+        Require(refresh.SetProject("") && !refresh.Start(Demand::Results, 96), "closing stops discovery");
+    }
     // Real SFT output (Berean run train-1791984271862, epoch 4) as sample data.
     const std::string looping="<explanation>Psalm 34:1 says to keep your heart from being a burden to your mouth."
         "</explanation>\n<answer>You can be a burden to your heart, a burden to your mouth.";

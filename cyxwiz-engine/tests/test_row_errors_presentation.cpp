@@ -12,6 +12,7 @@
 #include "../src/core/test_results_presentation.h"
 #include "../src/core/test_rows_table.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -197,6 +198,27 @@ void TestTable() {
     Check(!cyxwiz::SaveTestRows(cyxwiz::TestingMetrics{}, {}, "nothing").empty(), "a test that kept no rows says so");
 }
 
+// More rows than are sorted in one go, some without an error and some without end.
+void TestOrderOfManyRows() {
+    std::vector<float> errors(40000);
+    for (size_t i = 0; i < errors.size(); ++i)
+        errors[i] = i % 997 == 5 ? std::numeric_limits<float>::infinity() : i % 501 == 7 ? kNone : 0.25f * static_cast<float>((i * 7919) % 4001);
+    std::vector<int> expected(errors.size());
+    std::iota(expected.begin(), expected.end(), 0);
+    const auto place = [&errors](int row) { return std::isnan(errors[static_cast<size_t>(row)]) ? -1.0f : errors[static_cast<size_t>(row)]; };
+    std::stable_sort(expected.begin(), expected.end(), [&place](int one, int other) { return place(one) > place(other); });
+    const auto m = TestOf(errors);
+    Check(LargestFirst(m) == expected, "rows without end are first, rows without an error last, and equal ones keep their order");
+
+    using namespace cyxwiz::test_report;
+    std::vector<int> order;
+    RankRegressionRows(m, KeptRegressionRows(m), 50, order);
+    Check(std::equal(order.begin(), order.end(), expected.begin()) && order.size() == 50, "    also when only the first are asked for");
+    int asked = 0;
+    RankRegressionRows(m, KeptRegressionRows(m), errors.size(), order, [&asked] { return ++asked == 3; });
+    Check(order.empty() && asked == 3 && BuildUnrankedView(m, nullptr).largest_errors.empty(), "    a stop leaves no order, and the overview asks for none");
+}
+
 void TestManyRows() {
     std::vector<float> errors(1000000);
     for (size_t i = 0; i < errors.size(); ++i) errors[i] = 0.5f * std::abs(std::sin(0.618f * static_cast<float>(i % 99991)));
@@ -238,6 +260,7 @@ int main() {
     TestColumns();
     TestPictures();
     TestTable();
+    TestOrderOfManyRows();
     TestManyRows();
     std::printf(failures == 0 ? "All tests passed\n" : "%d tests failed\n", failures);
     return failures == 0 ? 0 : 1;

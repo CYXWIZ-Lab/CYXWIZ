@@ -10,6 +10,7 @@
 #include "../src/core/test_evaluation_tables.h"
 #include <cyxwiz/model_evaluation.h>
 #include "../src/core/test_predictions_metrics.h"
+#include "../src/gui/data_studio/explore_tab.h"
 #include "../src/gui/data_studio/test_table_selection.h"
 #include "../src/core/test_results_export.h"
 #include "../src/core/test_regression_rows.h"
@@ -23,6 +24,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -32,7 +34,9 @@
 #include <iostream>
 #include <limits>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -229,6 +233,137 @@ void CheckEvaluationTables() {
     r.regression_predictions.pop_back();
     Check(!BuildTestEvaluationTables(r, 3, tables, error) && !error.empty() && !tables.worst_rows,
           "a partial final regression row cannot enter the evaluation table");
+}
+
+void CheckResultJobCompletion() {
+    struct Answer {
+        std::string error;
+        bool ok() const { return error.empty(); }
+    };
+    auto& tasks = AsyncTaskManager::Instance();
+    tasks.Initialize(1);
+    ExploreJob<Answer> job;
+    const auto drain = [&] {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (job.Running() && std::chrono::steady_clock::now() < end) {
+            tasks.ProcessCompletedCallbacks();
+            if (job.Running()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Check(!job.Running(), "result worker completion timed out");
+    };
+    job.Ask("Failed read", "table", [](LambdaTask&) -> Answer { throw std::runtime_error("read failed"); });
+    drain();
+    Check(!job.Answer("table") && job.Error() == "read failed", "a failed task must not publish a default answer");
+    job.Reset();
+    job.Ask("Cancelled read", "table", [](LambdaTask& task) {
+        task.MarkCancelled();
+        return Answer{};
+    });
+    drain();
+    Check(!job.Answer("table"), "a cancelled read must not replace a real table");
+    job.Reset();
+    job.Ask("Successful read", "table", [](LambdaTask&) { return Answer{}; });
+    drain();
+    Check(job.TakeAnswer("table") && !job.Answer("table"), "a completed answer can be consumed once");
+    tasks.Shutdown();
+}
+
+void CheckDeferredRegressionOrder() {
+    TestingMetrics m;
+    m.is_complete = m.regression_mode = true;
+    m.regression_width = 2;
+    m.total_samples = 5;
+    const float missing = std::numeric_limits<float>::quiet_NaN();
+    m.regression_truth.assign(10, 0.0f);
+    m.regression_predictions = {1, 0, 1, 1e-8f, missing, missing, missing, -2, -1, 0};
+    const auto rows = KeptRegressionRows(m);
+    const View ready = BuildView(m, nullptr);
+    const View overview = BuildUnrankedView(m, nullptr);
+    Check(overview.largest_errors.empty() && overview.facts == ready.facts && !overview.facts.empty(),
+          "the overview reports the same bias without allocating the full regression order");
+    // Two scores differ by less than one float ULP. Scores 0 and 4 tie.
+    const std::vector<int> expected{3, 1, 0, 4, 2};
+    Check(ready.largest_errors == expected, "ranking keeps double precision, test order and missing rows last");
+    std::vector<int> order{99};
+    const double bias = RankRegressionRows(m, rows, 0, order);
+    Check(order.empty() && std::abs(bias - (-1.0 + static_cast<double>(1e-8f)) / 7.0) < 1e-15,
+          "zero rows requested still reports the signed mean of the seven valid pairs");
+    for (size_t k = 1; k <= expected.size() + 1; ++k) {
+        Check(RankRegressionRows(m, rows, k, order) == bias &&
+                  order.size() == std::min(k, expected.size()) && std::equal(order.begin(), order.end(), expected.begin()),
+              "every top-k prefix agrees with full ranking and bias");
+    }
+    Check(std::isnan(RankRegressionRows(m, {1, 10}, 10, order)) && order.empty(),
+          "a stale width cannot reinterpret a new run with the same value count");
+    Check(std::isnan(RankRegressionRows(m, {rows.width, rows.count + 1}, 1, order)) && order.empty(),
+          "a stale row count cannot read past retained predictions");
+    m.regression_predictions = {-3, 3, 2, 2, 2, missing, 0, 0, missing, missing};
+    Check(RankRegressionRows(m, rows, rows.count, order, [] { return false; }) == 6.0 / 7.0 &&
+              order == std::vector<int>({0, 1, 2, 3, 4}), "already ordered rows preserve ties and missing rows");
+    Check(std::isnan(RankRegressionRows(m, rows, rows.count, order, [] { return true; })) && order.empty(),
+          "a cancelled job cannot return a previous order");
+    m.regression_truth.assign(20000, 0);
+    m.regression_predictions.assign(20000, 1);
+    m.total_samples = 10000;
+    int polls = 0;
+    Check(std::isnan(RankRegressionRows(m, KeptRegressionRows(m), 10000, order, [&] { return ++polls == 2; })) &&
+              order.empty(), "a cancellation during the scan discards the partial rank");
+    for (size_t i = 0; i < m.regression_predictions.size(); ++i)
+        m.regression_predictions[i] = static_cast<float>((i * 7919) % 10007);
+    // Stop after materialization, just before sorting the small input.
+    Check(std::isnan(RankRegressionRows(m, KeptRegressionRows(m), 10000, order,
+                                        [&] { return order.size() == 10000; })) &&
+              order.empty(), "a cancelled sort cannot publish a partly sorted order");
+    m.regression_width = 20000;
+    m.total_samples = 1;
+    polls = 0;
+    Check(std::isnan(RankRegressionRows(m, KeptRegressionRows(m), 1, order, [&] { return ++polls == 3; })) &&
+              order.empty(), "a single wide row is cancellable during the scan");
+    m.regression_width = 2;
+    m.regression_truth.resize(2);
+    m.regression_predictions.resize(2);
+    polls = 0;
+    Check(std::isnan(RankRegressionRows(m, KeptRegressionRows(m), 0, order, [&] { return ++polls == 2; })) &&
+              order.empty(), "a cancelled bias scan cannot publish a partial mean");
+
+    // Exercise the large-run scatter, including missing-only rows, a huge
+    // outlier, and many different scores in one range.
+    m.regression_width = 1;
+    m.total_samples = 32768;
+    m.regression_truth.assign(32768, 0);
+    m.regression_predictions.resize(32768);
+    std::vector<int> reference;
+    for (int i = 0; i < 32768; ++i) {
+        m.regression_predictions[i] = i % 257 == 0 ? missing : static_cast<float>((i * 7919) % 101);
+        reference.push_back(i);
+    }
+    const auto score = [&](int i) {
+        const float value = m.regression_predictions[i];
+        return std::isfinite(value) ? value : -1.0f;
+    };
+    const auto stable_reference = [&] {
+        for (size_t i = 0; i < reference.size(); ++i) reference[i] = static_cast<int>(i);
+        std::stable_sort(reference.begin(), reference.end(), [&](int a, int b) { return score(a) > score(b); });
+    };
+    stable_reference();
+    const auto full_bias = RankRegressionRows(m, KeptRegressionRows(m), reference.size(), order);
+    Check(std::isfinite(full_bias) && order == reference,
+          "descending score ranges agree with stable reference across ties");
+    m.regression_predictions[42] = (std::numeric_limits<float>::max)();
+    stable_reference();
+    RankRegressionRows(m, KeptRegressionRows(m), reference.size(), order, [] { return false; });
+    Check(order == reference, "large skewed ranking agrees with stable reference including missing rows");
+    // The outlier leaves nearly every row in one range. Give the scatter
+    // and both range starts time to finish before cancelling the sort.
+    polls = 0;
+    Check(std::isnan(RankRegressionRows(m, KeptRegressionRows(m), reference.size(), order, [&] {
+              return order.size() == reference.size() && ++polls >= 5;
+          })) && order.empty(), "a cancelled large range discards all indices");
+    std::fill(m.regression_predictions.begin(), m.regression_predictions.end(), 0.0f);
+    m.regression_predictions.front() = missing;
+    RankRegressionRows(m, KeptRegressionRows(m), reference.size(), order);
+    Check(order.size() == reference.size() && order.front() == 1 && order.back() == 0,
+          "all-zero finite scores rank before missing rows without division by zero");
 }
 
 // A regression run's kept rows: bias and the largest errors (TOFIX157).
@@ -507,6 +642,11 @@ void CheckTableAsTest() {
     Check(selection.Update() == Action::Read && selected.dataset == "scores", "initial table read");
     selection.Select("scores", table);
     Check(selection.Update() == Action::Keep, "unchanged table preserves the answer");
+    selection.ForgetRead();
+    selection.Select("scores", table);
+    Check(selection.Update() == Action::Read && selection.Update() == Action::Keep &&
+              selected.truth == "label" && selected.predicted == "prediction" && selected.scores.size() == 3,
+          "returning to the table reads once with the same mapping");
     selected.truth.clear();
     Check(selection.Update() == Action::Clear, "clearing a required column hides the old results");
     selected.truth = "label";
@@ -1198,6 +1338,8 @@ int main() {
     CheckOpenModel();
     CheckOverview();
     CheckSorting();
+    CheckResultJobCompletion();
+    CheckDeferredRegressionOrder();
     CheckRegressionRows();
     CheckSeveralLosses();
     CheckLargeCounts();

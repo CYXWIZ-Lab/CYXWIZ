@@ -83,7 +83,8 @@ public:
     // The view left the screen.
     void Leave() { row_errors_.Leave(); }
     bool IsRunning() const {
-        return kept_list_.Running() || kept_job_.Running() || table_job_.Running() || by_value_.IsRunning();
+        return kept_list_.Running() || kept_job_.Running() || table_job_.Running() || by_value_.IsRunning() ||
+               regression_order_.Running();
     }
 
     std::function<void()> run_test;             // "Run test again"
@@ -111,7 +112,12 @@ private:
         bool ok() const { return error.empty(); }
     };
 
-    const TestingMetrics* Shown() const;
+    struct RankedRows {
+        std::vector<int> order;
+        std::string error;
+        bool ok() const { return !order.empty() && error.empty(); }
+    };
+    std::shared_ptr<const TestingMetrics> Shown() const;
     void LoadKept(const KeptTest& test, const std::string& root);  // with mutex_ held
     void Rebuild();
     void RenderSource();
@@ -133,6 +139,8 @@ private:
     void RenderKeptDecision(const TestingMetrics& m);
     void ReleaseThumbnails();
     void RenderRowErrors(const TestingMetrics& m);
+    void ResetRegressionOrder();
+    bool PrepareRegressionOrder(size_t samples);
     void RenderRegressionRows(const TestingMetrics& m);
     void RenderRegressionPlots(const TestingMetrics& m);
     void RenderComparison();
@@ -153,18 +161,20 @@ private:
     Source source_ = Source::Latest;
     ExploreJob<KeptList> kept_list_;
     ExploreJob<TableAnswer> kept_job_;
-    const TableAnswer* kept_answer_ = nullptr;
+    std::shared_ptr<const TableAnswer> kept_answer_;
     std::string kept_name_, kept_path_, kept_root_, kept_display_path_;
 
     // A table read as a test.
     std::string table_name_;
     TestTableSelection table_selection_;
     ExploreJob<TableAnswer> table_job_;
-    const TableAnswer* table_answer_ = nullptr;
+    std::shared_ptr<const TableAnswer> table_answer_;
 
     // The shown run, drawn.
     uint64_t shown_version_ = 0;  // changes whenever the shown run does
     test_report::View view_;
+    ExploreJob<RankedRows> regression_order_;
+    bool ranking_requested_ = false;
     bool row_errors_loaded_ = false;  // built on first visit to By column value
     ErrorsByValueView by_value_;
     bool select_comparison_ = false;
