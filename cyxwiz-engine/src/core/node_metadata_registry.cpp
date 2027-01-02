@@ -1,4 +1,5 @@
 #include "node_metadata_registry.h"
+#include "language_node_types.h"
 #include "audio_features.h"
 #include "data_parts.h"
 #include "dense_optimizer_node.h"
@@ -68,6 +69,7 @@ NodeCategory ParseTemplateCategory(const std::string& category_name) {
     if (category_name == "Audio") return NodeCategory::Audio;
     if (category_name == "JSON/XML") return NodeCategory::JsonXml;
     if (category_name == "DNN" || category_name == "DNN Models") return NodeCategory::DNN;
+    if (category_name == "Language Training") return NodeCategory::LanguageTraining;
     if (category_name == "RL" || category_name == "Reinforcement Learning") return NodeCategory::RL;
     if (category_name == "Big Data") return NodeCategory::BigData;
     if (category_name == "Workflow") return NodeCategory::Workflow;
@@ -225,6 +227,7 @@ const char* DefaultWorkflowLane(NodeCategory category) {
         case NodeCategory::TextProcessing: return "text";
         case NodeCategory::TimeSeries: return "time_series";
         case NodeCategory::Audio: return "audio";
+        case NodeCategory::LanguageTraining: return "language_training";
         case NodeCategory::RL: return "reinforcement_learning";
         case NodeCategory::Workflow: return "workflow";
         case NodeCategory::Widgets: return "widgets";
@@ -280,6 +283,7 @@ const std::vector<NodeCategory> NodeMetadataRegistry::category_order_ = {
     // Specialized
     NodeCategory::DNN,
     NodeCategory::RL,
+    NodeCategory::LanguageTraining,
     NodeCategory::BigData,
 
     // Workflow & UI
@@ -342,6 +346,7 @@ const char* GetCategoryIcon(NodeCategory category) {
 
         // Specialized
         case NodeCategory::DNN:             return ICON_FA_BRAIN;
+        case NodeCategory::LanguageTraining: return ICON_FA_COMMENT;
         case NodeCategory::RL:              return ICON_FA_ROCKET;
         case NodeCategory::BigData:         return ICON_FA_SERVER;
 
@@ -405,6 +410,7 @@ void NodeMetadataRegistry::InitializeBuiltinNodes() {
     InitializeTimeSeriesNodes();
     InitializeAudioNodes();
     InitializeRLNodes();
+    InitializeLanguageTrainingNodes();
     InitializeExportNodes();
     InitializeLinearAlgebraNodes();
     InitializeTimeSeriesAnalysisNodes();
@@ -892,6 +898,19 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
         apply_workflow_lane_guidance(node_type, "reinforcement_learning", rl_reason.c_str());
         UpsertSupportAxis(it->second, "Implementation Owner", "rl_trainer", true, rl_reason);
         ApplySupportState(it->second, "real", true, rl_reason);
+    }
+
+    // Native language tasks train through the graph worker. They do not
+    // expose individual layers of the nested decoder on this canvas.
+    for (auto& [type, metadata] : metadata_) {
+        if (!gui::IsLanguageTrainingNode(type)) continue;
+        const std::string reason = "Train runs this language workflow using the selected decoder and device.";
+        apply_workflow_lane_guidance(type, "language_training", reason.c_str());
+        UpsertSupportAxis(metadata, "Implementation Owner", "language_trainer", true, reason);
+        UpsertSupportAxis(metadata, "Training Backend", "language_trainer", true, reason);
+        UpsertSupportAxis(metadata, "Compile", "supported", true, reason);
+        UpsertSupportAxis(metadata, "Training", "supported", true, reason);
+        ApplySupportState(metadata, "real", true, reason);
     }
 
     const auto has_workflow_lane = [](const NodeMetadata& metadata) {
@@ -6344,6 +6363,81 @@ std::vector<ParameterDefinition> Joined(std::initializer_list<std::vector<Parame
 }
 
 }  // namespace
+
+void NodeMetadataRegistry::InitializeLanguageTrainingNodes() {
+    using Params = std::vector<ParameterDefinition>;
+    using Ports = std::vector<PortDefinition>;
+    const auto add = [this](NodeType type, const char* icon, std::string title, Ports inputs,
+                            Ports outputs, Params params, std::string help) {
+        NodeMetadata m;
+        m.type = type;
+        m.category = NodeCategory::LanguageTraining;
+        m.name = std::move(title);
+        m.icon = icon;
+        m.keywords = {"language", "training", "rlhf", "llm", std::string(language_graph::Role(type))};
+        m.inputs = std::move(inputs);
+        m.outputs = std::move(outputs);
+        m.parameters = std::move(params);
+        m.brief_description = std::move(help);
+        m.properties_editor = NodePropertiesEditor::Custom;
+        RegisterNode(std::move(m));
+    };
+    using T = PinType;
+    Params decoder = {{"graph", "file"}, {"checkpoint", "directory"}};
+    add(NodeType::LanguagePrompts, ICON_FA_COMMENT, "Prompts", {}, {{"Prompts", T::Dataset}},
+        {{"prompts", "file"}, {"seed", "int", "286"}},
+        "JSONL prompts with unique IDs and a shared template.");
+    add(NodeType::LanguagePolicy, ICON_FA_BULLSEYE, "Language policy", {}, {{"Policy", T::Tensor}}, decoder,
+        "Train a private copy of this causal decoder.");
+    decoder.emplace_back("package", "file");
+    add(NodeType::LanguageReference, ICON_FA_SNOWFLAKE, "Frozen reference", {}, {{"Reference", T::Tensor}},
+        decoder, "Choose a graph and checkpoint or a frozen package.");
+    add(NodeType::LanguageScorer, ICON_FA_STAR, "Reward model", {{"Reference", T::Tensor}},
+        {{"Scorer", T::Parameters}}, {{"scorer", "file"}},
+        "Use the scorer fitted on this frozen decoder.");
+    add(NodeType::LanguageRollouts, ICON_FA_ROTATE, "Rollouts",
+        {{"Prompts", T::Dataset},
+         {"Policy", T::Tensor},
+         {"Reference", T::Tensor},
+         {"Scorer", T::Parameters}},
+        {{"Batch", T::Dataset}},
+        {{"answers", "int", "4"}, {"tokens", "int", "2"}},
+        "Collect fresh answers once per cycle. Reserve space for the scorer.");
+    add(NodeType::LanguageAdam, ICON_FA_GEARS, "Policy Adam", {}, {{"Adam", T::Optimizer}},
+        {{"rate", "float", "0.0001"}},
+        "Apply accumulated gradients once per pass.");
+    Params common = {{"cycles", "int", "3"},
+                     {"passes", "int", "4"},
+                     {"microbatch", "int", "4"},
+                     {"clip", "float", "0.2"},
+                     {"kl", "float", "0.04"}};
+    auto pp = common;
+    pp.insert(pp.end(), {{"discount", "float", "1"},
+                         {"lambda", "float", "0.95"},
+                         {"value_clip", "float", "0.02"},
+                         {"value_weight", "float", "0.5"},
+                         {"normalize", "bool", "true"},
+                         {"bootstrap", "bool", "false"},
+                         {"context_terminal", "bool", "false"}});
+    Ports ins = {{"Batch", T::Dataset}, {"Adam", T::Optimizer}},
+          outs = {{"Candidate", T::Parameters}};
+    add(NodeType::LanguagePPO, ICON_FA_ARROWS_ROTATE, "Language PPO", ins, outs, pp,
+        "Clipped policy and value losses with a persistent value head.");
+    common.emplace_back("per_token", "bool", "false");
+    add(NodeType::LanguageGRPO, ICON_FA_LAYER_GROUP, "Language GRPO", ins, outs, common,
+        "Compare at least two answers per prompt. Normalize before "
+        "microbatching.");
+    add(NodeType::LanguagePairs, ICON_FA_SCALE_BALANCED, "Human preferences", {}, {{"Pairs", T::Dataset}},
+        {{"pairs", "file"}, {"seed", "int", "286"}},
+        "Reviewed preference JSONL. Ties and abstentions do not count as "
+        "wins.");
+    add(NodeType::LanguageFitReward, ICON_FA_CHART_LINE, "Fit reward model",
+        {{"Pairs", T::Dataset}, {"Reference", T::Tensor}}, outs,
+        {{"epochs", "int", "20"}, {"rate", "float", "0.05"}},
+        "Fit a scalar ranking head on frozen features.");
+    add(NodeType::LanguageOutput, ICON_FA_FILE_EXPORT, "Training output", outs, {}, {{"folder", "directory"}},
+        "Choose a private parent folder. Each run creates its own subfolder.");
+}
 
 void NodeMetadataRegistry::InitializeRLNodes() {
     // TOFIX195 S4.3: a PPO graph is Environment -> ordinary layers -> Policy

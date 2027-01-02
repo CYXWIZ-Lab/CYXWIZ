@@ -219,6 +219,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/largest_batch.cpp
     ${_cyxwiz_engine_src}/core/batch_size_try.cpp
     ${_cyxwiz_engine_src}/core/run_notes.cpp
+    ${_cyxwiz_engine_src}/core/language_graph.cpp
     ${_cyxwiz_engine_src}/core/image_cv_steps.cpp
     ${_cyxwiz_engine_src}/core/sequence_fusion_presentation.cpp
     ${_cyxwiz_engine_src}/core/graph_compiler_dataset_hooks.cpp

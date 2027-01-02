@@ -65,12 +65,13 @@ dataset and how long it took, and the other figures as chips (loss, macro and we
 numbers). A table read as a test has no loss or time, so they are not
 shown.
 
-A language model trained with the **Preference Loss (DPO)** shows the pair
-loss as its loss, the number of pairs tested, and two figures under the
-header (hover each for what it means): **Margin**, how much more the model
-prefers the chosen answer than the reference does, summed over the answer's
-tokens (the mean over the pairs), and **Reward accuracy**, the share of pairs
-where the model prefers the chosen answer. See
+For **Preference Loss (DPO)**, the report shows the pair loss and number
+of pairs. **Margin** measures how much the chosen answer gained against
+the rejected answer relative to the frozen reference, averaged over pairs.
+**Reward accuracy** counts the fraction of pairs with a positive margin.
+For example, if the chosen answer trailed by three log probability units
+and now trails by one, its margin is +2. It counts as a gain even though
+the rejected answer still has a higher score. See
 [Preference tuning (DPO)](../training/fine-tune-language-models.md#preference-tuning-dpo).
 
 A model that [takes noise out of recordings](../training/remove-noise.md)

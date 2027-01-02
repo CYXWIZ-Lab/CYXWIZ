@@ -256,6 +256,17 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
     // Run Test checks the vocabulary); its ignore_index is compared, since
     // the test windows are padded with the current one (TOFIX242 2.4f).
     if (trained.sequence_batch.enabled) {
+        // A DPO run must still score the same pair objective. The reference
+        // path can move, so check its payload identity when loading it.
+        if (trained.loss_type == gui::NodeType::PreferencePairLoss ||
+            now.loss_type == gui::NodeType::PreferencePairLoss) {
+            if (trained.loss_type != now.loss_type)
+                return "the loss changed between preference training and single-response training";
+            const auto trained_beta = ResolveLossConfiguration(trained).beta;
+            const auto current_beta = ResolveLossConfiguration(now).beta;
+            if (trained_beta != current_beta)
+                return "the preference loss beta changed since training";
+        }
         const int was = RunIgnoreIndex(trained);
         const int is = RunIgnoreIndex(now);
         if (was != is)

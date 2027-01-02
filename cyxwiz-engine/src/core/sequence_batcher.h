@@ -92,6 +92,18 @@ public:
                       !config_.test_indices.empty()),
           order_("SequenceBatcher", OrderBatchSize(std::max<size_t>(1, config_.batch_size)), config_.shuffle,
                  config_.seed) {
+        if (config_.create_causal_lm_targets) {
+            // A response mask covers shifted targets, one fewer than the input ids.
+            // Validate both sides before any batch can index a shortened mask.
+            const auto check_mask = [](const auto& ids, const auto& mask) {
+                if (!mask.empty() && mask.size() + 1 != ids.size())
+                    throw std::invalid_argument("causal sequence target mask must have one entry per shifted token");
+            };
+            for (const auto& sample : samples_) {
+                check_mask(sample.word_ids, sample.target_mask);
+                check_mask(sample.rejected_word_ids, sample.rejected_target_mask);
+            }
+        }
         sequence_length_ = ResolveSequenceLength();
         if (config_.pad_to_longest_row) {
             row_steps_.reserve(samples_.size());
@@ -132,6 +144,7 @@ public:
             lengths_.resize(samples_.size(), static_cast<float>(sequence_length_));
             for (size_t i = 0; i < row_steps_.size(); ++i) lengths_[i] = static_cast<float>(Padded(row_steps_[i]));
         }
+        last_rows_ = {};
         order_.SetLoader(settings, {{}, lengths_, weights_});
         begun_ = true;
     }
@@ -228,6 +241,7 @@ public:
             });
             batch.trace=std::move(trace);
         } catch (...) {}
+        last_rows_ = rows;
         order_.Advance();
         batch.last = order_.Complete();
         return batch;
@@ -242,6 +256,7 @@ public:
     }
 
     void Reset() override {
+        last_rows_ = {};
         order_.Reset();
         begun_ = true;
     }
@@ -249,6 +264,17 @@ public:
     bool IsEpochComplete() const override { return !sequence_length_ || !begun_ || order_.Complete(); }
     size_t GetNumBatches() const override { return sequence_length_ ? order_.Batches(order_.Phase()) : 0; }
     size_t GetNumSamples() const override { return order_.RowsRead(order_.Phase()); }
+
+    // The samples of the last Train batch, when every epoch reads the same
+    // ones in the same order (a caller may keep what it worked out for them).
+    // Row IDs are user data and may repeat. Holds until the next batch or reset.
+    std::span<const uint32_t> FixedTrainingPositions(size_t rows) const {
+        const RowOrderSettings& loader = order_.Loader();
+        if (loader.shuffle || loader.Balances() || !loader.loader.weight_column.empty() || loader.loader.rows_per_class > 0 ||
+            !config_.create_causal_lm_targets || order_.Phase() != BatcherPhase::Train || last_rows_.size() != rows)
+            return {};
+        return last_rows_;
+    }
 
     // The length every batch is padded to: the batcher's (the context).
     size_t SequenceLength() const { return sequence_length_; }
@@ -277,6 +303,7 @@ public:
     // begins with Reset or BeginEpoch, and until then there is nothing to read.
     void SetPhase(BatcherPhase phase) override {
         if (phase == order_.Phase()) return;
+        last_rows_ = {};
         order_.SetPhase(phase);
         if (phase != BatcherPhase::Train) order_.Reset();  // counts them; Train's would draw a shuffle
         begun_ = false;
@@ -401,6 +428,7 @@ private:
     std::vector<float> lengths_, weights_;  // by sample, when the order reads them
     SplitRowOrder order_;
     bool begun_ = true;  // a pass over the phase
+    std::span<const uint32_t> last_rows_;  // of the last batch, in the order's own storage
 };
 
 } // namespace cyxwiz

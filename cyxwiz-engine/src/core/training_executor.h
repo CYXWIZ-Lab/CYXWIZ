@@ -281,6 +281,7 @@ struct ObjectiveEvaluationMetrics {
 // batches from a row or a sequence batcher (TOFIX242 2.2c; training_pass.h).
 struct TrainingStepInput;
 class TrainingPassBatches;
+class PreferenceScoreCache;
 class RunObjective;
 struct TriedRows;
 
@@ -608,6 +609,8 @@ public:
      * Get the training configuration
      */
     const TrainingConfiguration& GetConfig() const { return config_; }
+    // For the completed model, after the worker has finished training.
+    const TrainingRunPlan& CompletedPlan() const { return run_plan_; }
     // The run's label policy (its classes, Train counts and class weights),
     // once Train has built the data; null before, and for a run that reads
     // no class label. Read after Train returns.
@@ -792,7 +795,8 @@ private:
     // had a loop each): fetch, forward, loss, metrics on the device, backward,
     // the step, the report cadence.
     // Returns the samples this pass trained (its batches' sizes summed).
-    size_t RunTrainingEpoch(TrainingPassBatches& batches, int epoch, BatchCallback batch_cb);
+    size_t RunTrainingEpoch(TrainingPassBatches& batches, int epoch, BatchCallback batch_cb,
+                            PreferenceScoreCache* scores = nullptr);
     // One evaluation pass (forward only), read once at its end.
     ObjectiveEvaluationMetrics Evaluate(TrainingPassBatches& batches, int validation_epoch = 0);
     // Validation into the metrics; false when nothing was evaluated (an empty

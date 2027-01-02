@@ -166,6 +166,8 @@ private:
     char document_id_col_[128] = "document_id";
     char split_col_[128] = "split";
     char target_text_col_[128] = "";
+    char rejected_text_col_[128] = "";
+    const char* ApplyBlockedReason() const override;
     char token_ids_col_[128] = "token_ids";
     int max_length_ = 256;
     int max_vocab_size_ = 10000;

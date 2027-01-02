@@ -439,12 +439,23 @@ static_assert(Number(NodeType::Muon) == 418);
 static_assert(Number(NodeType::ASGD) == 419);
 static_assert(Number(NodeType::Rprop) == 420);
 static_assert(Number(NodeType::LARS) == 421);
-static_assert(Number(NodeType::PairedEmbeddings) == 422);
-static_assert(Number(NodeType::MatchingPairsLoss) == 423);
-static_assert(Number(NodeType::EvenLevel) == 424);
+static_assert(Number(NodeType::LanguagePrompts) == 422);
+static_assert(Number(NodeType::LanguagePolicy) == 423);
+static_assert(Number(NodeType::LanguageReference) == 424);
+static_assert(Number(NodeType::LanguageScorer) == 425);
+static_assert(Number(NodeType::LanguageRollouts) == 426);
+static_assert(Number(NodeType::LanguageAdam) == 427);
+static_assert(Number(NodeType::LanguagePPO) == 428);
+static_assert(Number(NodeType::LanguageGRPO) == 429);
+static_assert(Number(NodeType::LanguagePairs) == 430);
+static_assert(Number(NodeType::LanguageFitReward) == 431);
+static_assert(Number(NodeType::LanguageOutput) == 432);
+static_assert(Number(NodeType::PairedEmbeddings) == 433);
+static_assert(Number(NodeType::MatchingPairsLoss) == 434);
+static_assert(Number(NodeType::EvenLevel) == 435);
 
 // Every type is pinned: a type added before Unknown without a line above fails here.
-static_assert(Number(NodeType::Unknown) == 425);
+static_assert(Number(NodeType::Unknown) == 436);
 
 }  // namespace
 

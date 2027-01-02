@@ -224,7 +224,7 @@
   },
   {
    "id": 20,
-   "type": 422,
+   "type": 433,
    "name": "Pairs",
    "pos_x": 3360,
    "pos_y": 120.0,
@@ -235,7 +235,7 @@
   },
   {
    "id": 21,
-   "type": 423,
+   "type": 434,
    "name": "Matching Pairs Loss",
    "pos_x": 3640,
    "pos_y": 240,

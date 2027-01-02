@@ -1,4 +1,5 @@
 #include "off_policy_trainer.h"
+#include "algorithms/arrayfire_host_materialization.h"
 
 #include "../optimizer_step.h"
 #include "algorithms/arrayfire_backend_utils.h"
@@ -43,8 +44,9 @@ std::optional<PolicyHealth> PolicyHealthSample::Take() {
                                      af::max(af::flat(lower), 0), af::max(af::flat(upper), 0));
     const af::array critic = af::join(0, af::mean(q1, 0), af::mean(q2, 0), af::mean(af::abs(q1 - q2), 0));
     float values[6];
-    MaterializeArrayFireToHost(af::join(0, actor, critic), values, ArrayFireHostSyncCategory::MetricScalarReadback,
-                               "rl.policy_health", "arrayfire_column_major");
+    MaterializeArrayFireToHost(af::join(0, actor, critic.as(f32)), values,
+                               ArrayFireHostSyncCategory::MetricScalarReadback, "PolicyHealth::Take",
+                               "arrayfire_aggregate_vector");
     result.near_limit = values[0];
     result.lower = values[1];
     result.upper = values[2];

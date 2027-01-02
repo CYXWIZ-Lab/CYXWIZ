@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -173,6 +174,32 @@ void TestShapeValidation() {
         threw = true;
     }
     Check(threw, "generation distribution should reject logits shape mismatch");
+    threw = false;
+    try {
+        const auto half = std::numeric_limits<size_t>::max() / 2 + 1;
+        (void)cyxwiz::BuildNextTokenDistribution({1.0f, 2.0f}, half + 1, 1, 2, config);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    Check(threw, "generation distribution should reject wrapped shape products");
+}
+
+void TestTopKWithNucleusTies() {
+    cyxwiz::LanguageModelGenerationConfig config;
+    // Equal scores deliberately straddle the cut. Neither k nor p may
+    // change the token-id tie break or renormalize before the other filter.
+    const std::vector<float> row(256, 1.0f);
+    config.top_p = 0.5f;
+    for (size_t k : {1u, 50u, 64u, 65u, 127u, 160u, 256u, 300u, 0u}) {
+        config.top_k = k;
+        const auto candidates = cyxwiz::BuildNextTokenDistribution(row, 1, 1, row.size(), config);
+        const size_t count = k == 0 || k > 128 ? 128 : k;
+        Check(candidates.size() == count, "top-p uses the unfiltered probability mass");
+        for (size_t i = 0; i < count; ++i) {
+            Check(candidates[i].token_id == static_cast<int64_t>(i), "top-k tie break");
+            Check(candidates[i].probability == 1.0f / static_cast<float>(count), "filtered probability");
+        }
+    }
 }
 
 void TestGenerateTokenIdsWithReportStopsAtEos() {
@@ -937,6 +964,7 @@ int main(int argc, char** argv) {
     TestTopPFiltering();
     TestMultinomialSelectionIsSeeded();
     TestShapeValidation();
+    TestTopKWithNucleusTies();
     TestGenerateTokenIdsWithReportStopsAtEos();
     TestGenerateTokenIdsWithReportStopsAtMaxTokens();
     TestGenerateTokenIdsWithConfigCompatibilityWrapper();

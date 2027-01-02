@@ -150,6 +150,10 @@ std::vector<NextTokenCandidate> BuildNextTokenDistribution(
             "BuildNextTokenDistribution batch_index out of range");
     }
 
+    const auto limit = std::numeric_limits<size_t>::max();
+    if (batch_size > limit / sequence_length || batch_size * sequence_length > limit / vocab_size) {
+        throw std::invalid_argument("BuildNextTokenDistribution logits shape overflow");
+    }
     const size_t expected_size = batch_size * sequence_length * vocab_size;
     if (logits.size() != expected_size) {
         throw std::invalid_argument(
@@ -186,18 +190,24 @@ std::vector<NextTokenCandidate> BuildNextTokenDistribution(
                                exp_sum);
     }
 
-    const auto likelier = [](const NextTokenCandidate& a, const NextTokenCandidate& b) {
-        if (a.probability == b.probability) {
-            return a.token_id < b.token_id;
-        }
+    const auto ranked_before = [](const NextTokenCandidate& a, const NextTokenCandidate& b) {
+        if (a.probability == b.probability) return a.token_id < b.token_id;
         return a.probability > b.probability;
     };
+    // Rank normalized probabilities, preserving the token-id tie break even
+    // when distinct logits round to the same float. Top-p uses the original
+    // softmax mass, so only the sorting work can be limited to the top k.
     if (config.top_k > 0 && candidates.size() > config.top_k) {
-        std::partial_sort(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(config.top_k),
-                          candidates.end(), likelier);
+        const auto middle = candidates.begin() + static_cast<std::ptrdiff_t>(config.top_k);
+        if (config.top_k <= 64) {
+            std::partial_sort(candidates.begin(), middle, candidates.end(), ranked_before);
+        } else {
+            std::nth_element(candidates.begin(), middle, candidates.end(), ranked_before);
+            std::sort(candidates.begin(), middle, ranked_before);
+        }
         candidates.resize(config.top_k);
     } else {
-        std::sort(candidates.begin(), candidates.end(), likelier);
+        std::sort(candidates.begin(), candidates.end(), ranked_before);
     }
 
     if (config.min_p > 0.0f && !candidates.empty()) {
@@ -208,17 +218,14 @@ std::vector<NextTokenCandidate> BuildNextTokenDistribution(
     }
 
     if (config.top_p < 1.0f) {
-        std::vector<NextTokenCandidate> nucleus;
-        nucleus.reserve(candidates.size());
         float cumulative = 0.0f;
+        size_t keep = 0;
         for (const auto& candidate : candidates) {
-            nucleus.push_back(candidate);
+            ++keep;
             cumulative += candidate.probability;
-            if (cumulative >= config.top_p) {
-                break;
-            }
+            if (cumulative >= config.top_p) break;
         }
-        candidates = std::move(nucleus);
+        candidates.resize(keep);
     }
 
     float filtered_sum = 0.0f;
@@ -236,7 +243,9 @@ std::vector<NextTokenCandidate> BuildNextTokenDistribution(
     return candidates;
 }
 
-NextTokenSelection SelectNextTokenFromDistribution(
+// Select before attaching the candidates. A generated full distribution
+// can transfer its buffer to the report instead of duplicating it.
+static NextTokenSelection SelectCandidate(
     const std::vector<NextTokenCandidate>& candidates,
     const LanguageModelGenerationConfig& config,
     std::mt19937& rng) {
@@ -248,8 +257,6 @@ NextTokenSelection SelectNextTokenFromDistribution(
     }
 
     NextTokenSelection selection;
-    selection.candidates = candidates;
-
     if (config.sampling_mode == LanguageModelSamplingMode::Greedy) {
         const auto best = std::max_element(
             candidates.begin(),
@@ -265,16 +272,27 @@ NextTokenSelection SelectNextTokenFromDistribution(
         return selection;
     }
 
-    std::vector<double> weights;
+    // Discrete accumulates in double. Retain the source precision in the
+    // temporary weights, including for large, unfiltered vocabularies.
+    std::vector<float> weights;
     weights.reserve(candidates.size());
     for (const auto& candidate : candidates) {
-        weights.push_back(static_cast<double>(candidate.probability));
+        weights.push_back(candidate.probability);
     }
 
     size_t index = cyxwiz::portable::Discrete(rng, weights);
     if (index >= candidates.size()) index = 0;  // no weight above 0: the first candidate
     selection.token_id = candidates[index].token_id;
     selection.probability = candidates[index].probability;
+    return selection;
+}
+
+NextTokenSelection SelectNextTokenFromDistribution(
+    const std::vector<NextTokenCandidate>& candidates,
+    const LanguageModelGenerationConfig& config,
+    std::mt19937& rng) {
+    auto selection = SelectCandidate(candidates, config, rng);
+    selection.candidates = candidates;
     return selection;
 }
 
@@ -287,14 +305,20 @@ NextTokenSelection SelectNextTokenFromLogits(
     std::mt19937& rng,
     size_t batch_index) {
 
-    const auto candidates = BuildNextTokenDistribution(
+    auto candidates = BuildNextTokenDistribution(
         logits,
         batch_size,
         sequence_length,
         vocab_size,
         config,
         batch_index);
-    return SelectNextTokenFromDistribution(candidates, config, rng);
+    auto selection = SelectCandidate(candidates, config, rng);
+    // Do not retain a vocabulary-sized allocation per filtered preview step.
+    if (candidates.size() == candidates.capacity())
+        selection.candidates = std::move(candidates);
+    else
+        selection.candidates = candidates;
+    return selection;
 }
 
 namespace {

@@ -180,15 +180,20 @@ under the cards a table of the recalls of the Validation rows, at the best epoch
 the last one. The chip **Scale** in **Charts** opens a chart of the scale, and
 **Metrics (CSV)** has a column for each of the two.
 
-A token-window run adds a **Sequence Metrics** card with the latest epoch's
-training and validation figures: **Token Accuracy**, then **Entity F1** for
-token tagging. A run with the **Preference Loss (DPO)** adds two rows
-(hover a row's name for what it means):
+A token-window run adds a **Sequence Metrics** card with training and
+validation **Token Accuracy**. Token tagging also shows **Entity F1**.
 
-| Row | What it is |
+For **Preference Loss (DPO)**, use **Preference training** to inspect the
+model graph and frozen reference. Switch between **Train**, **Validation**
+and **Held-out test** to compare pair loss, margin, positive gains and
+chosen-answer token accuracy. **No data** means the run has no measurement
+for that split yet. The dashboard selects the test split when its results
+arrive.
+
+| Row | What it measures |
 | --- | --- |
-| **Margin** | How much more the model prefers the chosen answer than the reference does, summed over the answer's tokens: the mean over the epoch's pairs. 0 at the start (the model is the reference); it grows as the model learns. |
-| **Reward accuracy** | The share of pairs where the model prefers the chosen answer (a margin above 0). |
+| **Margin** | The change in the chosen minus rejected log probability gap from the frozen reference, averaged over pairs. Each answer sums its supervised tokens. |
+| **Reward accuracy** | The share of pairs with a positive margin. The preference panel calls this **Positive gains**. Ties do not count. |
 
 The same figures are on the **Metrics** chart, one point an epoch
 (**Train Margin**, **Val Margin**, **Train Reward Accuracy**, **Val Reward

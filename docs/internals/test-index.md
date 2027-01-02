@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 630 | 488 |
+| Engine tests | 638 | 496 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 30 | 30 |
 | Python: pycyxwiz (the Python library) | 12 modules | see below |
@@ -120,6 +120,8 @@ its own program and exits with a non-zero code when a check fails.
 | `test_graph_executor_simulation` | Checks `core/graph_executor.h` *(no description in the source yet)* | no |
 | `test_graph_replacement_policy` | Checks `gui/graph_replacement_policy.h` *(no description in the source yet)* | no |
 | `test_graph_simulation_session` | GraphSimulationSession: Scope history without any UI, bounded windows, failure state and the worker's run / pause / step / stop. | no |
+| `test_language_ppo` | Checks `core/language_ppo_step.h` *(no description in the source yet)* | yes |
+| `test_language_rollout` | Checks `core/rollout_presentation.h` *(no description in the source yet)* | yes |
 | `test_plugin_environment_api` | How a plugin's environments cross to the Engine (plugin/environment_api.h). | yes |
 | `test_ppo_trainer` | The Engine's PPO trainer (core/rl/ppo_trainer) learns, headless. | yes |
 | `test_python_environment_switch` | A running interpreter moves to another project's environment: two venvs on the Python the build uses, each with its own site-packages. | yes |
@@ -226,7 +228,7 @@ its own program and exits with a non-zero code when a check fails.
 | --- | --- | --- |
 | `test_archive_text_source` | Checks `core/archive_text_source.h` *(no description in the source yet)* | no |
 | `test_bert_encoder_contracts` | Checks BERT sequence and token classifiers, training gradients, padding and optional ONNX inference. | no |
-| `test_causal_lm_testing` | Checks `core/test_manager.h` *(no description in the source yet)* | no |
+| `test_causal_lm_testing` | Checks `core/test_manager.h` *(no description in the source yet)* | yes |
 | `test_checkpoint_tokenizer` | The tokenizer kept in every checkpoint. | yes |
 | `test_cross_attention_graph_training` | Cross Attention through the Engine's own path, against PyTorch. | yes |
 | `test_cyxmodel_causal_lm_generation_roundtrip` | Checks `core/training_export_metadata.h` *(no description in the source yet)* | no |
@@ -239,7 +241,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_drawable_text` | Console text a 16-bit ImGui font can draw. | yes |
 | `test_graph_compiler_causal_lm_shape` | Checks `core/graph_compiler.h` *(no description in the source yet)* | no |
 | `test_html_document_text_unavailable` | Checks `core/html_document_text.h` *(no description in the source yet)* | no |
-| `test_language_model_generation` | Checks `core/language_model_generation.h` *(no description in the source yet)* | no |
+| `test_language_model_generation` | Checks `core/language_model_generation.h` *(no description in the source yet)* | yes |
 | `test_large_text_file` | Checks `core/large_text_file.h` *(no description in the source yet)* | no |
 | `test_linear_attention_training` | Linear Attention through the Engine's own path, against PyTorch: Data Input [T, E] -&gt; Linear Attention -&gt; Flatten -&gt; Dense -&gt; MSE. | yes |
 | `test_plain_text_source` | A plain text file read as a table of documents. | yes |
@@ -578,6 +580,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_graph_compiler_paired` | A table of recordings and their texts on a Data Loader's pins, bound at Compile. | yes |
 | `test_graph_fingerprint` | The model fingerprint of a graph. | yes |
 | `test_graph_topology_utils` | Checks `core/graph_topology_utils.h` *(no description in the source yet)* | no |
+| `test_language_graph` | Checks `core/frozen_decoder.h` *(no description in the source yet)* | yes |
 | `test_layer_view_presentation` | The Studio Debugger's layer view model: views picked by the tensors' roles and shapes. | no |
 | `test_length_regulator_compile` | The Length Regulator at Compile. | yes |
 | `test_live_graph_compile` | LiveGraphCompile scheduling: a compile made while training ran skips the parameter count. | yes |
@@ -600,6 +603,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_pattern_template_guard` | Checks `core/graph_node_factory.h` *(no description in the source yet)* | yes |
 | `test_pipeline_executor_operator_routing` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | yes |
 | `test_pipeline_run_release` | What a pipeline run registers is released when its nodes leave the graph. | yes |
+| `test_preference_graph` | Opt-in graph/executor qualification on an externally tokenized causal decoder. | no |
 | `test_properties_truth` | Checks `gui/properties_truth.h` *(no description in the source yet)* | no |
 | `test_random_forest_operator` | Checks `core/node_executors/random_forest_operator.h` *(no description in the source yet)* | no |
 | `test_saved_graph_unsaved` | The canvas graph's unsaved mark (NodeEditor::UpdateUnsavedState compares the graph as it would be saved with the last save or load), and what it guards. | yes |
@@ -639,6 +643,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_missing_values_presentation` | The one-click fix for missing values: the card both screens show and the steps each action adds. | yes |
 | `test_monitor_presentation` | What the Monitor window shows of a reading. | yes |
 | `test_optimization_presentation` | Tools &gt; Optimization and Calculus: the window's model. | yes |
+| `test_preference_presentation` | Checks `core/preference_presentation.h` *(no description in the source yet)* | yes |
 | `test_properties_presentation` | The Properties panel's view model on the nodes of the A7 test graph. | yes |
 | `test_quality_analyzer_presentation` | Quality Analyzer dialog view model. | yes |
 | `test_recipe_presentation` | Data Studio &gt; Prepare &gt; Recipe for any type of data: the steps are the graph's nodes. | yes |
@@ -724,7 +729,9 @@ its own program and exits with a non-zero code when a check fails.
 | `test_even_level` | Even Out the Level: each recording brought to one level when the set is prepared, before a clip is cut from it. | yes |
 | `test_fitted_state_link` | Fitted state as a graph link. | yes |
 | `test_glfw_activation` | *No description in the source yet.* | yes |
+| `test_grpo` | Checks `core/grpo_step.h` *(no description in the source yet)* | yes |
 | `test_hub_download` | A dataset's files listed and downloaded into a project's folder, from providers that are a server on this computer. | yes |
+| `test_human_feedback` | Checks `core/human_feedback.h` *(no description in the source yet)* | yes |
 | `test_input_as_answer` | A model that learns to give its own input back (core/input_as_answer.h). | yes |
 | `test_matching_pairs_example` | The matching pairs examples do what their README says. | yes |
 | `test_matching_pairs_model` | What a graph of Paired Embeddings and Matching Pairs Loss does in one step, and what else reads such a model. | yes |
@@ -738,6 +745,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_picture_pins` | Pictures a table names, in a graph (core/pins_compile.h, run_pins.h, training_recipe.h). | yes |
 | `test_picture_reader` | A column whose cells name picture files, read by a Picture pin (core/picture_reader.h). | yes |
 | `test_pictures_and_texts_example` | The example of pictures and texts does what its README says. | yes |
+| `test_preference_decoder` | Isolated decoder integration check for the Engine preference step. | no |
 | `test_preference_step` | The preference-tuning step (DPO): the pair step the training executor runs. | yes |
 | `test_role_transform` | The run's role transform. | yes |
 | `test_row_order` | Which rows make which batch (core/row_order.h). | yes |

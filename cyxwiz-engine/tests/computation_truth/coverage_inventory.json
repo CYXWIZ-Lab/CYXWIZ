@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 111,
+  "covered": 112,
   "gap": 31,
   "partial": 72
  },
@@ -2884,13 +2884,26 @@
    "kind": "layer",
    "header": "cyxwiz-backend/include/cyxwiz/layers/normalization.h",
    "status": "partial",
-   "checks": "inside TransformerDecoderLayer (norm_type RMSNorm, eps 1e-5 / 1e-6) in the LibTorch block oracle: output, input and gamma gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "through RMSNormModule against PyTorch constants, and inside TransformerDecoderLayer (norm_type RMSNorm, eps 1e-5 / 1e-6) in the LibTorch block oracle: output, input and gamma gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
    "evidence": [
     {
      "test": "test_computation_truth_transformer_primitives"
     }
    ],
-   "gap": "LibTorch Release builds only, and only inside a decoder block; no standalone case"
+   "gap": "The configurable decoder block comparison requires LibTorch. Direct layer inputs outside the module wrapper have no separate oracle."
+  },
+  {
+   "component": "RMSNormModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "covered",
+   "checks": "TestRMSNormModuleParity compares two normalized axes with and without affine scaling against PyTorch CPU constants for output, input gradient and summed gamma gradient. Checks restored shapes and parameter exposure.",
+   "evidence": [
+    {
+     "test": "test_computation_truth_transformer_primitives"
+    }
+   ],
+   "gap": ""
   },
   {
    "component": "RMSpropOptimizer",

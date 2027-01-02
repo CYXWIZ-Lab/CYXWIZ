@@ -1900,13 +1900,21 @@
    "gap": "wrapper (prefetches another batcher); no reference comparison, the weighted-sampler oracle runs with prefetch off; a run resumed at each epoch serves the uninterrupted run's rows and values (engine vs engine, test_oracle_data replay)"
   },
   "RMSNormLayer": {
-   "checks": "inside TransformerDecoderLayer (norm_type RMSNorm, eps 1e-5 / 1e-6) in the LibTorch block oracle: output, input and gamma gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "through RMSNormModule against PyTorch constants, and inside TransformerDecoderLayer (norm_type RMSNorm, eps 1e-5 / 1e-6) in the LibTorch block oracle: output, input and gamma gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
    "evidence": [
     {
      "test": "test_computation_truth_transformer_primitives"
     }
    ],
-   "gap": "LibTorch Release builds only, and only inside a decoder block; no standalone case"
+   "gap": "The configurable decoder block comparison requires LibTorch. Direct layer inputs outside the module wrapper have no separate oracle."
+  },
+  "RMSNormModule": {
+   "checks": "TestRMSNormModuleParity compares two normalized axes with and without affine scaling against PyTorch CPU constants for output, input gradient and summed gamma gradient. Checks restored shapes and parameter exposure.",
+   "evidence": [
+    {
+     "test": "test_computation_truth_transformer_primitives"
+    }
+   ]
   },
   "RMSpropOptimizer": {
    "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss; 3-step fixture; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export",

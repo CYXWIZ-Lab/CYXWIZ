@@ -2,6 +2,8 @@
 
 #include "../panel.h"
 #include "language_model_load_dialog.h"
+#include "human_feedback_panel.h"
+#include "rollout_panel.h"
 #include "../../core/active_model_use.h"
 #include "../../core/language_model_loader.h"
 
@@ -23,6 +25,7 @@ namespace cyxwiz {
 // causal language model the Engine trains or imports.
 class LanguageModelGenerationPanel : public Panel {
 public:
+    static constexpr const char* kWindowId = "Language Model Generation###LanguageModelGeneration";
     LanguageModelGenerationPanel();
     ~LanguageModelGenerationPanel() override;
 
@@ -72,6 +75,9 @@ private:
     std::shared_ptr<ActiveModelUse> ClaimModel(std::string& why) const;
 
     LanguageModelLoadDialog load_dialog_;
+    HumanFeedbackPanel feedback_;
+    RolloutPanel rollouts_;
+    bool show_feedback_ = false, show_rollouts_ = false;
     std::shared_ptr<LoadedLanguageModel> model_;
     TrainingGenerationPreviewSettings settings_;
     bool send_history_ = true;

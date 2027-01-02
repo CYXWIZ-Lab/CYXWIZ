@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../core/preference_presentation.h"
 #include "../plot/plot_view.h"
 #include "../generation_preview_view.h"
 #include "../panel.h"
@@ -96,6 +97,7 @@ public:
         training_dashboard::LossScope scope = training_dashboard::LossScope::EveryRow;
     };
     void SetRunLosses(const std::vector<RunLoss>& losses);
+    void SetPreferenceRun(preference::Run run);
     void AddLossPartPoint(double epoch, const std::vector<float>& values);
     void AddEpochLossParts(int epoch, const std::vector<float>& train, const std::vector<float>& val);
 
@@ -592,6 +594,10 @@ private:
     void RenderControls();
     void RenderCurveSummary();
     void RenderSequenceMetricsSummary();
+    void RenderPreferenceWorkspace();
+    preference::Run preference_run_;
+    int preference_split_ = 0;
+    int preference_layer_ = -1;
     void RenderMaterializationSummary();
     // The engine tasks beside a word-vector run (the model run shows them
     // under Run details).

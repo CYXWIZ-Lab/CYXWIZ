@@ -18,6 +18,7 @@
 // few live numbers. The canvas draws it (gui/training_flow_canvas).
 
 #include "graph_model.h"
+#include "language_training_phase.h"
 
 #include <cstdint>
 #include <map>
@@ -33,13 +34,13 @@ struct RLTrainingConfiguration;
 
 namespace cyxwiz::training_flow {
 
-enum class RunKind { None, Model, RL };
+enum class RunKind { None, Model, RL, Language };
 
 // What a wire does during a run: still (off the training path), data going
 // forward, or data going forward and its gradients coming back.
 enum class Motion { Still, Forward, ForwardAndBack };
 
-enum class Readout { None, Accuracy, MeanAbsoluteError, MeanReturn, Concordance };
+enum class Readout { None, Accuracy, MeanAbsoluteError, MeanReturn, Concordance, Reward, RankingLoss };
 
 // One wire as the canvas shows it (a collapsed subgraph's wires end on its
 // node: the flow follows what is shown).
@@ -56,6 +57,8 @@ struct LinkFlow {
     // "56,000 rows", the batch shape "64 x 784", "64 labels", "32 x 46" ...;
     // empty: not known
     std::string tag{};
+    // Language workflows show only wires involved in the worker's current phase.
+    enum class Route { Other, Input, Policy, Batch, Optimizer, Output, Pairs } route = Route::Other;
 };
 
 struct FlowGraph {
@@ -115,9 +118,12 @@ struct RunSnapshot {
     // An RL run's own part now, where it says (PPO: collecting or learning);
     // unset: it does not (SAC, TD3 and DQN learn between steps)
     std::optional<bool> learning;
+    language_graph::Phase phase = language_graph::Phase::Preparing;
+    std::optional<float> reward;
 };
 
 struct Frame {
+    language_graph::Phase phase = language_graph::Phase::Preparing;
     bool active = false;     // a run of this graph's kind: draw the flow
     bool moving = false;     // the cycle runs (not paused, waiting or preparing)
     bool gradients = false;  // the backward part shows gradients

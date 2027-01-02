@@ -1,0 +1,19 @@
+name: Install the Intel CPU runtime for SYCL
+description: Register the Intel OpenCL CPU driver on a disposable Windows runner
+runs:
+  using: composite
+  steps:
+    # This runner is disposable. Register the CPU ICD here only, so SYCL
+    # can use it without relying on any GPU driver on the host.
+    - name: Install Intel OpenCL CPU runtime
+      shell: pwsh
+      run: |
+        if ('${{ runner.environment }}' -ne 'github-hosted') { throw "Expected a GitHub-hosted runner" }
+        python -m venv "$env:RUNNER_TEMP\ocl"
+        & "$env:RUNNER_TEMP\ocl\Scripts\python.exe" -m pip install --only-binary=:all: intel-opencl-rt==2025.1.1
+        $bin = "$env:RUNNER_TEMP\ocl\Library\bin"
+        $icd = (Get-Item "$bin\intelocl64.dll").FullName
+        $vendors = 'HKLM:\SOFTWARE\Khronos\OpenCL\Vendors'
+        if (!(Test-Path $vendors)) { New-Item -Path $vendors -Force | Out-Null }
+        New-ItemProperty -Path $vendors -Name $icd -PropertyType DWord -Value 0 -Force
+        $bin >> $env:GITHUB_PATH

@@ -54,6 +54,8 @@ struct LanguageModelLoadRequest {
     std::string checkpoint_path;  // A run folder (its best/) or a checkpoint folder.
     std::string package_path;     // Package: the .cyxmodel.
     std::string project_root;     // Relative Data Input files resolve here.
+    // A completed policy carries a read-only decoder graph and tokenizer.
+    static LanguageModelLoadRequest Candidate(const std::string& checkpoint, const std::string& root);
 };
 
 // Loads on the calling thread (a task worker) on the selected device.

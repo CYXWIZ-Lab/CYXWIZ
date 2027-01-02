@@ -1,0 +1,48 @@
+name: ArrayFire embedding gradient
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/embedding-gradient.yml
+      - .github/actions/oneapi-cpu/action.yml
+      - cyxwiz-backend/src/algorithms/layers/embedding.cpp
+      - cyxwiz-backend/src/algorithms/layers/embedding_gradient.h
+      - scripts/arrayfire_probes/embedding_gradient/**
+
+permissions:
+  contents: read
+
+jobs:
+  embedding-gradient:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install ArrayFire and build the standalone probe
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://arrayfire.gateway.scarf.sh/windows/3.10.0/ArrayFire.exe -OutFile af.exe
+          $setup = Start-Process -FilePath af.exe -ArgumentList /S -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "ArrayFire setup failed" }
+          $af = "C:\Program Files\ArrayFire\v3"
+          "$af\lib" >> $env:GITHUB_PATH
+          cmake -S scripts/arrayfire_probes/embedding_gradient -B build "-DArrayFire_DIR=$af\cmake"
+          cmake --build build --config Release
+
+      - name: Check the CPU backend and portable token ordering
+        run: .\build\Release\embedding_gradient_probe.exe cpu
+
+      - name: Install Intel OpenCL CPU runtime
+        uses: ./.github/actions/oneapi-cpu
+
+      - name: Check oneAPI on the CPU through SYCL
+        timeout-minutes: 8
+        env:
+          ONEAPI_DEVICE_SELECTOR: opencl:cpu
+          AF_BACKEND: oneapi
+        run: .\build\Release\embedding_gradient_probe.exe oneapi
