@@ -68,6 +68,9 @@ public:
     Tensor Warmup(const Tensor& actions, const NextSeed& next_seed) override;
     void Learn(const ReplayBuffer::Batch& batch, int gradient_step, const NextSeed& next_seed) override;
     void Report(OffPolicyUpdateMetrics& metrics) override;
+    void SetLearningRate(double rate) override;
+    // The critics': the actor's is below it in its warm-up
+    double LearningRate() const override { return q1_optimizer_->GetLearningRate(); }
     std::vector<Tensor> Weights() const override { return NetworkWeights(networks_.Named()); }
     const NetworkRoute& Route() const override { return network_route_; }
     const AdamRoute& Adam() const override { return adam_; }

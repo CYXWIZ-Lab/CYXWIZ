@@ -174,6 +174,10 @@ bool PpoTrainer::CheckSetup(std::string& error) const {
     else if (config_.n_steps < 1 || config_.batch_size < 1 || config_.n_epochs < 1)
         error = "Rollout steps, batch size and epochs must each be at least 1.";
     else if (!(config_.learning_rate > 0.0f)) error = "The learning rate must be above 0.";
+    else if (const std::string rate =
+                 RateScheduleProblem(config_.rate_schedule, config_.learning_rate, config_.final_rate);
+             !rate.empty())
+        error = rate + ".";
     else if (!(config_.gamma > 0.0f && config_.gamma <= 1.0f) || !(config_.gae_lambda >= 0.0f && config_.gae_lambda <= 1.0f))
         error = "Gamma must be in (0, 1] and the GAE lambda in [0, 1].";
     else if (!(config_.clip_observations > 0.0f) || !(config_.clip_rewards > 0.0f))
@@ -499,6 +503,18 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                     spdlog::warn("PPO: the optimizers' state was not put back: {}", import_error);
             };
 
+            // ---- A schedule's rate for this update, on all three optimizers (one
+            // joint step takes one rate). From the steps with this rollout's
+            // among them, as Stable-Baselines3 counts them: the last update
+            // trains at the final rate itself. Set after the copies above, so
+            // that undoing the update puts the rate back with the moments
+            if (config_.rate_schedule == RateSchedule::Linear) {
+                const double rate = LinearRate(config_.learning_rate, config_.final_rate,
+                                               ProgressLeft(metrics.timesteps, config_.total_timesteps));
+                for (Optimizer* optimizer : {policy_optimizer_.get(), value_optimizer_.get(), log_std_optimizer_.get()})
+                    optimizer->SetLearningRate(rate);
+            }
+
             // ---- K epochs of minibatches
             policy_->SetTraining(true);
             value_->SetTraining(true);
@@ -618,6 +634,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 metrics.compute_parts = ComputePathParts(network_route_, ops, tally, device);
                 metrics.missing_provider = network_route_.missing_provider;
             }
+            metrics.learning_rate = static_cast<float>(policy_optimizer_->GetLearningRate());
             if (minibatches > 0) {  // the minibatches' mean, and the last one's loss
                 const PpoLossStatistics mean = ReadPpoLossStatistics(statistics_sum, static_cast<float>(minibatches));
                 metrics.policy_loss = mean.policy_loss;

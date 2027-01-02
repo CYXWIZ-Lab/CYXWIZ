@@ -394,6 +394,23 @@ void CheckReach() {
           "normalised observations train: " + norm.error);
 }
 
+// A schedule's rate goes to every optimizer the learner has: the learned entropy weight's too, as in
+// Stable-Baselines3; a fixed weight has none
+void CheckRateOnEveryOptimizer() {
+    for (const bool learned : {true, false}) {
+        rl::SacConfig config = ReachConfig();
+        config.ent_coef_auto = learned;
+        rl::SacLearner learner(Networks(2, 1, 8, 1), 2, 1, config, 1);
+        learner.SetLearningRate(2.5e-4);
+        std::map<std::string, OptimizerState> states;
+        std::string error;
+        Check(learner.ExportOptimizers(states, error) && states.size() == (learned ? 4u : 3u), "SAC's optimizers: " + error);
+        for (const auto& [name, state] : states)
+            Check(state.learning_rate == 2.5e-4, "the " + name + " optimizer takes the schedule's rate");
+        Check(learner.LearningRate() == 2.5e-4, "SAC says the rate its optimizers hold");
+    }
+}
+
 void CheckRefusals() {
     const auto refused = [](rl::TrainingEnvironment env, rl::SacConfig config, const std::string& says) {
         rl::SacTrainer trainer(std::move(env), Networks(2, 1, 8, 1), config);
@@ -410,6 +427,12 @@ void CheckRefusals() {
     rl::SacConfig no_batch = ReachConfig();
     no_batch.batch_size = 0;
     refused(Reach(1), no_batch, "at least 1");
+    rl::SacConfig rising = ReachConfig();
+    rising.rate_schedule = rl::RateSchedule::Linear;
+    rising.final_rate = 2.0f * rising.learning_rate;
+    refused(Reach(1), rising, "final rate must not be above the learning rate");
+    rising.final_rate = -1e-4f;
+    refused(Reach(1), rising, "final rate must be at least 0");
     rl::SacConfig huge = ReachConfig();
     // The uint32 replay index limit is checked before any device allocation.
     huge.buffer_size = 2'000'000'000'000;  // 64 TB
@@ -590,6 +613,7 @@ int main(int argc, char** argv) {
         CheckReplayBuffer();
         CheckSb3Steps(argv[0]);
         CheckRefusals();
+        CheckRateOnEveryOptimizer();
         CheckAdamRefusedBeforeDispatch();
         CheckNumbersThatAreNotFinite();
         CheckReach();

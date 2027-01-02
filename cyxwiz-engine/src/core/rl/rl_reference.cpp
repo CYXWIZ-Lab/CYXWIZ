@@ -101,6 +101,7 @@ std::optional<double> RLReference::At(double steps) const {
 
 std::optional<RLReference> FindPpoReference(const std::string& json_text, const std::string& environment_id,
                                             int copies, const PpoConfig& c) {
+    if (c.rate_schedule != RateSchedule::Constant) return std::nullopt;  // the recorded runs keep their rate
     return Find(json_text, environment_id, copies, [&c](const nlohmann::json& task) {
         const auto& p = task.at("ppo");
         const bool same = Same(Setting(p, "n_steps", 2048), c.n_steps) &&
@@ -123,6 +124,7 @@ std::optional<RLReference> FindPpoReference(const std::string& json_text, const 
 
 std::optional<RLReference> FindSacReference(const std::string& json_text, const std::string& environment_id,
                                             int copies, const SacConfig& c) {
+    if (c.rate_schedule != RateSchedule::Constant) return std::nullopt;  // the recorded runs keep their rate
     return Find(json_text, environment_id, copies, [&c](const nlohmann::json& task) {
         const auto& s = task.at("sac");
         // The recorded runs keep SB3's entropy weight learned from 1 with its
@@ -141,7 +143,8 @@ std::optional<RLReference> FindSacReference(const std::string& json_text, const 
 
 std::optional<RLReference> FindTd3Reference(const std::string& json_text, const std::string& environment_id,
                                             int copies, const Td3Config& c) {
-    if (c.actor_warmup_updates > 0) return std::nullopt;  // reference runs use a constant actor rate
+    // The recorded runs keep their rate, the actor's too
+    if (c.actor_warmup_updates > 0 || c.rate_schedule != RateSchedule::Constant) return std::nullopt;
     return Find(json_text, environment_id, copies, [&c](const nlohmann::json& task) {
         const auto& s = task.at("td3");
         // The recorded runs explore with Gaussian noise of "noise_std" (none
@@ -164,6 +167,7 @@ std::optional<RLReference> FindTd3Reference(const std::string& json_text, const 
 
 std::optional<RLReference> FindDqnReference(const std::string& json_text, const std::string& environment_id,
                                             int copies, const DqnConfig& c) {
+    if (c.rate_schedule != RateSchedule::Constant) return std::nullopt;  // the recorded runs keep their rate
     return Find(json_text, environment_id, copies, [&c](const nlohmann::json& task) {
         const auto& s = task.at("dqn");
         // The recorded runs normalise nothing

@@ -4,6 +4,8 @@
 // names and defaults them. The DQN node fills them, the DQN trainer reads
 // them. GUI-free.
 
+#include "rate_schedule.h"
+
 #include <cstdint>
 #include <limits>
 
@@ -15,6 +17,8 @@ struct DqnConfig {
     int64_t learning_starts = 100;   // random choices before learning
     int batch_size = 32;
     float learning_rate = 1e-4f;     // Adam for the Q network
+    RateSchedule rate_schedule = RateSchedule::Constant;  // how the rate moves (rate_schedule.h)
+    float final_rate = 0.0f;         // where a Linear schedule ends
     float gamma = 0.99f;
     float tau = 1.0f;                // target update: 1 copies the Q network, below 1 a Polyak step
     int train_freq = 4;              // environment steps between updates

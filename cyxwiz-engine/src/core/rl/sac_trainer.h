@@ -71,6 +71,9 @@ public:
     Tensor Explore(const Tensor& observations, const NextSeed& next_seed) override;
     void Learn(const ReplayBuffer::Batch& batch, int gradient_step, const NextSeed& next_seed) override;
     void Report(OffPolicyUpdateMetrics& metrics) override;
+    // The actor's, the critics' and the learned entropy weight's, as SB3 sets them
+    void SetLearningRate(double rate) override;
+    double LearningRate() const override { return q1_optimizer_->GetLearningRate(); }
     // The five networks' parameters and the log of the entropy weight
     std::vector<Tensor> Weights() const override;
 

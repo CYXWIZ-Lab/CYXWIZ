@@ -645,6 +645,49 @@ void CheckRewardTerms() {
           "an update says how the last episodes ended");
 }
 
+// A linear rate and an update that is undone: each update trains at the rate of the steps its rollout ends
+// at, and when the third one's gradient is not a number the optimizers go back to the second's rate with the rest
+void CheckLinearRateAndUndo() {
+    rl::PpoConfig config;
+    config.n_steps = 16;
+    config.total_timesteps = 5 * 4 * 16;
+    config.batch_size = 64;
+    config.n_epochs = 2;
+    config.learning_rate = 1e-3f;
+    config.rate_schedule = rl::RateSchedule::Linear;
+    config.seed = 3;
+    const double first = config.learning_rate;
+    for (const bool nan_after_two : {false, true}) {
+        auto env = NamedTermsEnvironment(4);
+        env.step = [step = env.step, steps = 0, nan_after_two](
+                       const float* actions, const cyxwiz::plugin::PluginEnvironmentStepBuffers& out,
+                       std::string& step_error) mutable {
+            if (!step(actions, out, step_error)) return false;
+            if (nan_after_two && ++steps > 2 * 16) out.rewards[0] = std::numeric_limits<float>::quiet_NaN();
+            return true;
+        };
+        SeedCurrentArrayFireRandomEngine(3);
+        rl::PpoTrainer trainer(std::move(env), Mlp(1, 2, 0.01f), Mlp(1, 1, 1.0f), config);
+        std::vector<float> rates;
+        std::string error;
+        const bool ok = trainer.Train([&](const rl::PpoUpdateMetrics& m) { rates.push_back(m.learning_rate); }, error);
+        std::vector<double> want;  // to 0, Stable-Baselines3's linear schedule: the last update is a step of size 0
+        for (int update = 1; update <= (nan_after_two ? 2 : 5); ++update) want.push_back(first * (1.0 - update * 64 / 320.0));
+        Check(ok != nan_after_two && trainer.EndedOnNonFiniteGradient() == nan_after_two && rates.size() == want.size(),
+              "PPO trains with a linear rate (" + std::to_string(rates.size()) + " updates): " + error);
+        for (size_t i = 0; i < std::min(rates.size(), want.size()); ++i)
+            Check(rates[i] == static_cast<float>(want[i]), "update " + std::to_string(i + 1) + " trains at its own rate: " +
+                                                               std::to_string(rates[i] * 1e3) + "e-3");
+        rl::PolicyParts parts;
+        std::string why;
+        Check(trainer.Parts(parts, why) && parts.optimizers.size() == 2, "the optimizers are there: " + why);
+        for (const auto& [name, state] : parts.optimizers)
+            Check(state.learning_rate == want.back(),
+                  "the " + name + " optimizer is left with the last good update's rate: " +
+                      std::to_string(state.learning_rate * 1e3) + "e-3");
+    }
+}
+
 void CheckRefusals() {
     auto batch = Make("cyxwiz.builtin:CartPole-v1", 2);
     if (!batch) return;
@@ -657,6 +700,13 @@ void CheckRefusals() {
     rl::PpoTrainer no_batch(Adapt(batch), Mlp(4, 2, 0.01f), Mlp(4, 1, 1.0f), bad);
     Check(!no_batch.Train(nullptr, error) && error == "Rollout steps, batch size and epochs must each be at least 1.",
           "a batch size of 0 is refused");
+    bad = CartPoleConfig(0);
+    bad.rate_schedule = rl::RateSchedule::Linear;
+    bad.final_rate = 2.0f * bad.learning_rate;
+    rl::PpoTrainer rising(Adapt(batch), Mlp(4, 2, 0.01f), Mlp(4, 1, 1.0f), bad);
+    Check(!rising.Train(nullptr, error) &&
+              error == "The final rate must not be above the learning rate: a linear schedule goes down to it.",
+          "a linear schedule that goes up is refused: " + error);
 }
 
 void CheckPendulum(const std::filesystem::path& plugin) {
@@ -698,6 +748,7 @@ int main(int argc, char** argv) {
     CheckRefusals();
     CheckRewardTerms();
     CheckNonFiniteGradientStops();
+    CheckLinearRateAndUndo();
     CheckCartPole();
     CheckFallbackMidRun();
     CheckCeilingPlans();

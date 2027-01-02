@@ -560,11 +560,14 @@ std::string UpdatesCsv(std::span<const Update> updates, bool off_policy, std::sp
     const auto term_cells = [&](std::string& out, const Update& u) {
         for (size_t t = 0; t < reward_terms.size(); ++t) put(out, t < u.reward_terms.size() ? u.reward_terms[t] : NAN);
     };
+    const bool rates = std::any_of(updates.begin(), updates.end(),
+                                   [](const Update& u) { return std::isfinite(u.learning_rate); });
     if (off_policy) {
         std::string out =
             "report,steps,gradient_steps,mean_return,mean_episode_length,critic_loss,actor_loss,mean_q,ent_coef,"
             "exploration_rate,buffer_size,steps_per_second,reached_target";
         term_columns(out);
+        if (rates) out += ",learning_rate";
         const bool health = std::any_of(updates.begin(), updates.end(),
                                         [](const Update& u) { return u.policy_health.has_value(); });
         if (health)
@@ -586,6 +589,7 @@ std::string UpdatesCsv(std::span<const Update> updates, bool off_policy, std::sp
             put(out, u.steps_per_second);
             out += u.reached_target ? ",1" : ",0";
             term_cells(out, u);
+            if (rates) put(out, u.learning_rate);
             if (health && u.policy_health) {
                 const auto& h = *u.policy_health;
                 put(out, static_cast<double>(h.rows));
@@ -608,6 +612,7 @@ std::string UpdatesCsv(std::span<const Update> updates, bool off_policy, std::sp
         "update,steps,mean_return,mean_episode_length,policy_loss,value_loss,entropy,approx_kl,clip_fraction,"
         "explained_variance,action_std,steps_per_second,reached_target";
     term_columns(out);
+    if (rates) out += ",learning_rate";
     out += '\n';
     const auto cell = [&out, &put](double v) { put(out, v); };
     for (const Update& u : updates) {
@@ -625,6 +630,7 @@ std::string UpdatesCsv(std::span<const Update> updates, bool off_policy, std::sp
         cell(u.steps_per_second);
         out += u.reached_target ? ",1" : ",0";
         term_cells(out, u);
+        if (rates) put(out, u.learning_rate);
         out += '\n';
     }
     return out;

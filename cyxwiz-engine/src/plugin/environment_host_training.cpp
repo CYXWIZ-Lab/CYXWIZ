@@ -197,6 +197,7 @@ void CommonNumbers(py::dict& d, const Metrics& m) {
     d["episodes"] = m.episodes;
     d["mean_return"] = Mean(m.mean_episode_return);
     d["mean_length"] = Mean(m.mean_episode_length);
+    d["learning_rate"] = m.learning_rate;
     d["steps_per_second"] = m.steps_per_second;
     d["reached_target"] = m.reached_target;
     d["compute_path"] = m.compute_path;

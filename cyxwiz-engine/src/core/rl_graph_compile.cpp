@@ -547,6 +547,23 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
     const auto count = [](double x, double most) { return std::clamp(x, -1.0, most); };
     double v = 0.0;
     if (learner) rl->learner_node_id = learner->id;
+    // How every learner's learning rate moves (rl/rate_schedule.h). The final
+    // rate is a linear schedule's own: with a constant rate its text is not read
+    const auto read_rate_schedule = [&](auto& c) {
+        const std::string name = Param(*learner, rl::kRateSchedule, rl::RateScheduleName(rl::RateSchedule::Constant));
+        const auto schedule = rl::RateScheduleNamed(name);
+        if (!schedule) {
+            error("The rate schedule must be constant or linear, not '" + name + "'", learner,
+                  errors::Compiler::InvalidParameter);
+            return;
+        }
+        c.rate_schedule = *schedule;
+        if (c.rate_schedule == rl::RateSchedule::Constant || !number(rl::kFinalRate, "0", v)) return;
+        c.final_rate = static_cast<float>(v);
+        if (const std::string problem = rl::RateScheduleProblem(c.rate_schedule, c.learning_rate, c.final_rate);
+            !problem.empty())
+            error(problem, learner, errors::Compiler::InvalidParameter);
+    };
     // ---- What SAC, TD3 and DQN share (the loop's settings), each learner
     // with its own defaults; every branch reads and checks in its node's order
     struct OffPolicyDefaults {
@@ -561,6 +578,7 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
         if (number("learning_starts", "100", v)) c.learning_starts = static_cast<int64_t>(count(v, 1e15));
         if (number("batch_size", d.batch_size, v)) c.batch_size = static_cast<int>(count(v, 1e9));
         if (number("learning_rate", d.learning_rate, v)) c.learning_rate = static_cast<float>(v);
+        read_rate_schedule(c);
         if (number("gamma", "0.99", v)) c.gamma = static_cast<float>(v);
         if (number("tau", d.tau, v)) c.tau = static_cast<float>(v);
         if (number("train_freq", d.train_freq, v)) c.train_freq = static_cast<int>(count(v, 1e9));
@@ -670,6 +688,7 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
         if (number("batch_size", "64", v)) c.batch_size = static_cast<int>(count(v, 1e9));
         if (number("n_epochs", "10", v)) c.n_epochs = static_cast<int>(count(v, 1e9));
         if (number("learning_rate", "0.0003", v)) c.learning_rate = static_cast<float>(v);
+        read_rate_schedule(c);
         if (number("gamma", "0.99", v)) c.gamma = static_cast<float>(v);
         if (number("gae_lambda", "0.95", v)) c.gae_lambda = static_cast<float>(v);
         if (number("max_grad_norm", "0.5", v)) c.max_grad_norm = static_cast<float>(v);

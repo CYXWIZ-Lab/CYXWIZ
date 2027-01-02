@@ -4,8 +4,10 @@
 // that was never stopped, bit for bit, when the environment can save its copies.
 // The stop comes between two updates, in the middle of a rollout or in the
 // middle of the learning (with Dropout in the networks). An environment that
-// cannot save its copies starts new episodes and the run's counts go on. What
-// does not fit the run is refused. The replay buffer's transitions leave and
+// cannot save its copies starts new episodes and the run's counts go on. All of
+// it once more with a learning rate that goes down: every update's rate is
+// Stable-Baselines3's, on all of a learner's optimizers, and a longer run moves
+// it. What does not fit the run is refused. The replay buffer's transitions leave and
 // come back whole, also past its capacity.
 //
 //   test_rl_run_progress
@@ -76,6 +78,12 @@ struct World {
 // A check's own: the environment refuses its saved copies back, and how often it was reset
 bool g_refuses_copies = false;
 int g_resets = 0;
+// A check's own: every run's learning rate goes down to kFinalRate, its total steps are this many times the
+// usual, and an off-policy run reports this often
+bool g_linear = false;
+int g_longer = 1;
+int64_t g_report_every = 200;
+constexpr float kRate = 1e-3f, kFinalRate = 2e-4f;
 
 rl::TrainingEnvironment Reach(std::shared_ptr<World> w, int copies, bool choice, bool can_save) {
     w->x.resize(copies);
@@ -217,6 +225,21 @@ Weights Read(const rl::PolicyParts& parts) {
     return out;
 }
 
+// Each optimizer's learning rate
+std::map<std::string, double> Rates(const rl::PolicyParts& parts) {
+    std::map<std::string, double> out;
+    for (const auto& [name, state] : parts.optimizers) out[name] = state.learning_rate;
+    return out;
+}
+
+// What a report said of the learning rate, and what each optimizer held then
+struct RateSeen {
+    int64_t steps = 0;
+    int64_t updates = 0;  // gradient steps (off-policy)
+    float reported = 0.0f;
+    std::map<std::string, double> held;
+};
+
 // The names whose bits differ
 std::string Differences(const Weights& a, const Weights& b) {
     std::string out;
@@ -238,6 +261,16 @@ struct End {
     float mean_return = 0.0f;
     std::vector<rl::RewardTermPart> terms;
     bool cut_as_meant = true;  // the Stop came where the test wanted it
+    std::vector<RateSeen> rates;              // at each report
+    std::map<std::string, double> last_held;  // what the optimizers are left with
+
+    template <class Trainer>
+    void SeeRate(Trainer& trainer, int64_t steps, int64_t updates, float reported) {
+        rl::PolicyParts parts;
+        std::string why;
+        Check(trainer.Parts(parts, why), "the optimizers can be read at a report: " + why);
+        rates.push_back({steps, updates, reported, Rates(parts)});
+    }
 };
 
 enum class Cut {
@@ -272,11 +305,15 @@ constexpr int64_t kPpoSteps = 4 * 32 * 10;  // ten updates of four copies
 
 End TrainPpo(const PpoCase& c, Cut cut, PpoLeft* left, PpoLeft* from) {
     rl::PpoConfig config;
-    config.total_timesteps = kPpoSteps;
+    config.total_timesteps = kPpoSteps * g_longer;
     config.n_steps = 32;
     config.batch_size = 64;
     config.n_epochs = 4;
-    config.learning_rate = 1e-3f;
+    config.learning_rate = kRate;
+    if (g_linear) {
+        config.rate_schedule = rl::RateSchedule::Linear;
+        config.final_rate = kFinalRate;
+    }
     config.seed = 11;
     config.normalize_observations = config.normalize_rewards = true;
     auto world = std::make_shared<World>();
@@ -310,6 +347,7 @@ End TrainPpo(const PpoCase& c, Cut cut, PpoLeft* left, PpoLeft* from) {
             end.reports = m.update;
             end.mean_return = m.mean_episode_return;
             end.terms = m.reward_terms;
+            end.SeeRate(trainer, m.timesteps, m.update, m.learning_rate);
             if (m.update < 5) return;
             half = true;
             if (cut == Cut::BetweenUpdates) trainer.Stop();
@@ -319,6 +357,7 @@ End TrainPpo(const PpoCase& c, Cut cut, PpoLeft* left, PpoLeft* from) {
     rl::PolicyParts parts;
     if (!end.ok || !trainer.Parts(parts, end.error)) return end;
     end.weights = Read(parts);
+    end.last_held = Rates(parts);
     // A cut update is not one: the run stays at its fifth (its ninth, cut at the end)
     const int stays = cut == Cut::AtTheEnd ? 9 : 5;
     end.cut_as_meant =
@@ -343,18 +382,24 @@ struct Left {
 };
 
 constexpr int64_t kOffPolicySteps = 1200;
+// TD3 with a rate that goes down also warms its actor up, past the half of the run
+constexpr int kActorWarmup = 60;
 
 template <class Trainer, class Networks, class State, class Config>
 End TrainOffPolicy(Config config, bool choice, bool can_save, Networks networks, Cut cut, Left<State>* left,
                    Left<State>* from, int copies = 4) {
-    config.total_timesteps = kOffPolicySteps;
+    config.total_timesteps = kOffPolicySteps * g_longer;
     config.buffer_size = 400;  // the ring turns over before the half
     config.learning_starts = 200;
     config.batch_size = 32;
     config.train_freq = 4;
     config.gradient_steps = 3;
-    config.report_every = 200;
-    config.learning_rate = 1e-3f;
+    config.report_every = g_report_every;
+    config.learning_rate = kRate;
+    if (g_linear) {
+        config.rate_schedule = rl::RateSchedule::Linear;
+        config.final_rate = kFinalRate;
+    }
     config.normalize_observations = true;
     config.seed = 3;
     auto world = std::make_shared<World>();
@@ -385,6 +430,7 @@ End TrainOffPolicy(Config config, bool choice, bool can_save, Networks networks,
             end.reports = m.report;
             end.mean_return = m.mean_episode_return;
             end.terms = m.reward_terms;
+            end.SeeRate(trainer, m.timesteps, m.updates, m.learning_rate);
             if (m.timesteps < kOffPolicySteps / 2) return;
             half = true;
             if (cut == Cut::BetweenUpdates) trainer.Stop();
@@ -394,6 +440,7 @@ End TrainOffPolicy(Config config, bool choice, bool can_save, Networks networks,
     rl::PolicyParts parts;
     if (!end.ok || !trainer.Parts(parts, end.error)) return end;
     end.weights = Read(parts);
+    end.last_held = Rates(parts);
     const rl::RunProgress& progress = *trainer.Loop().Progress();
     // The half's report is at 600 steps, 150 steps of the copies: the ninth step after it is not one that
     // trains, and the first that trains is the 152nd, whose first gradient step the Stop cuts after
@@ -425,7 +472,9 @@ End TrainSac(Net net, bool can_save, Cut cut, Left<rl::SacTrainedState>* left, L
 End TrainTd3(Net net, bool can_save, Cut cut, Left<rl::Td3TrainedState>* left, Left<rl::Td3TrainedState>* from) {
     SeedCurrentArrayFireRandomEngine(from ? 999 : 5);
     rl::Td3Networks n{Mlp(2, 1, {}, true), Mlp(2, 1, {}, true), Mlp(3, 1, net), Mlp(3, 1, {}), Mlp(3, 1, net), Mlp(3, 1, {})};
-    return TrainOffPolicy<rl::Td3Trainer>(rl::Td3Config{}, false, can_save, std::move(n), cut, left, from);
+    rl::Td3Config config;
+    if (g_linear) config.actor_warmup_updates = kActorWarmup;
+    return TrainOffPolicy<rl::Td3Trainer>(config, false, can_save, std::move(n), cut, left, from);
 }
 
 End TrainDqn(Net net, bool can_save, Cut cut, Left<rl::DqnTrainedState>* left, Left<rl::DqnTrainedState>* from) {
@@ -439,6 +488,35 @@ End TrainDqn(Net net, bool can_save, Cut cut, Left<rl::DqnTrainedState>* left, L
 
 // ---------------------------------------------------------------- the checks
 
+// Each report's rate against the one its last gradient steps are taken with in Stable-Baselines3: PPO's update
+// from the steps its own rollout ends at; the others' training call, every fourth step of the four copies past
+// the first 200 steps, from the steps so far. Before the first it is the rate the run starts with. Every
+// optimizer holds it, TD3's actor the share of it that its warm-up has reached.
+void CheckRates(const std::string& what, const End& end, int64_t total) {
+    Check(!end.rates.empty(), what + ": a run that trains reports its rate");
+    const bool ppo = what.starts_with("PPO");
+    for (const RateSeen& seen : end.rates) {
+        const int64_t trained_at = ppo ? seen.steps : seen.steps <= 200 ? 0 : seen.steps - seen.steps % 16;
+        const double first = kRate, last = kFinalRate;
+        const double want =
+            g_linear ? last + (first - last) * (1.0 - static_cast<double>(trained_at) / static_cast<double>(total)) : first;
+        const std::string at = what + ", at step " + std::to_string(seen.steps) + ": ";
+        Check(seen.reported == static_cast<float>(want),
+              at + "the report's rate is " + std::to_string(seen.reported * 1e3) + "e-3, not " + std::to_string(want * 1e3) + "e-3");
+        for (const auto& [name, held] : seen.held) {
+            const bool warming = g_linear && what.starts_with("TD3") && name == "actor" && seen.updates > 0;
+            const double share = warming ? std::min(1.0, static_cast<double>(seen.updates / 2) / kActorWarmup) : 1.0;
+            Check(held == want * share, at + "the " + name + " optimizer holds " + std::to_string(held * 1e3) + "e-3, not " +
+                                            std::to_string(want * share * 1e3) + "e-3");
+        }
+        Check(seen.held.size() == (ppo ? (what.find("a choice") == std::string::npos ? 3u : 2u)
+                                       : what.starts_with("SAC") ? 4u
+                                       : what.starts_with("TD3") ? 3u
+                                                                 : 1u),
+              at + "every optimizer was looked at");
+    }
+}
+
 // `run(cut, left, from)`: a whole run, one that is cut and leaves, one that goes on from what it left
 template <class LeftState, class Run>
 void CheckGoesOn(const std::string& what, bool can_save, std::initializer_list<Cut> cuts, const Run& run, int64_t total) {
@@ -447,6 +525,7 @@ void CheckGoesOn(const std::string& what, bool can_save, std::initializer_list<C
         whole = run(Cut::Never, nullptr, nullptr);
         Check(whole.ok && whole.timesteps == total, what + ": a whole run trains: " + whole.error);
         if (!whole.ok) return;
+        CheckRates(what, whole, total);
     }
     for (const Cut cut : cuts) {
         const std::string name = what + ", cut " + Name(cut);
@@ -456,10 +535,15 @@ void CheckGoesOn(const std::string& what, bool can_save, std::initializer_list<C
               name + ": it stops after half: " + std::to_string(first.timesteps) + " steps " + first.error);
         if (!first.ok) continue;
         Check(first.cut_as_meant, name + ": the Stop came where the test meant it");
+        CheckRates(name, first, total);
+        Check(first.last_held == first.rates.back().held,
+              name + ": the optimizers are left with the rate of its last report");
         Check(left.progress.copies.has_value() == can_save, name + ": its copies are kept when they can be");
         const End second = run(Cut::Never, nullptr, &left);
         Check(second.ok && second.timesteps == total, name + ": it goes on to the end: " + second.error);
         if (!second.ok) continue;
+        CheckRates(name + ", gone on", second, total);
+        Check(!can_save || second.last_held == whole.last_held, name + ": it ends with the rate of a run that never stopped");
         if (!can_save) {
             Check(second.episodes > first.episodes, name + ": its episodes go on being counted");
             continue;
@@ -494,6 +578,34 @@ void CheckLearner(const std::string& what, const Run& run, int64_t total) {
     CheckGoesOn<LeftState>(what + " (copies not saved)", false, {Cut::BetweenUpdates},
                            [&](Cut cut, LeftState* left, LeftState* from) { return run(Net{}, false, cut, left, from); },
                            total);
+}
+
+// The same with a rate that goes down. Then every update of a run, not each report's alone; and a run that goes
+// on for twice its steps, whose rate moves up to what the longer run has there
+template <class LeftState, class Run>
+void CheckLinearRate(const std::string& what, const Run& run, int64_t total) {
+    g_linear = true;
+    CheckLearner<LeftState>(what + ", linear rate", run, total);
+
+    g_report_every = 16;  // a training call's steps
+    const End every = run(Net{}, true, Cut::Never, nullptr, nullptr);
+    g_report_every = 200;
+    Check(every.ok, what + ": a run that reports every update trains: " + every.error);
+    CheckRates(what + ", every update", every, total);
+    Check(!every.rates.empty() && every.rates.back().reported == kFinalRate,
+          what + ": the run's last update is at the final rate itself");
+
+    LeftState left;
+    const End first = run(Net{}, true, Cut::BetweenUpdates, &left, nullptr);
+    g_longer = 2;
+    const End longer = run(Net{}, true, Cut::Never, nullptr, &left);
+    g_longer = 1;
+    Check(first.ok && longer.ok && longer.timesteps == 2 * total,
+          what + ": a run goes on for twice its steps: " + longer.error);
+    CheckRates(what + ", twice as long", longer, 2 * total);
+    Check(!first.rates.empty() && !longer.rates.empty() && longer.rates.front().reported > first.rates.back().reported,
+          what + ": more total steps raise a rate that goes down");
+    g_linear = false;
 }
 
 void CheckRefusals() {
@@ -623,18 +735,22 @@ void CheckReplayRows() {
 int main() {
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return EXIT_FAILURE;
     CheckReplayRows();
-    for (const bool choice : {false, true})
-        CheckLearner<PpoLeft>(
-            std::string("PPO, ") + (choice ? "a choice" : "a push"),
-            [&](Net net, bool can_save, Cut cut, PpoLeft* left, PpoLeft* from) {
-                return TrainPpo({.choice = choice, .can_save = can_save, .net = net}, cut, left, from);
-            },
-            kPpoSteps);
-    CheckLearner<Left<rl::SacTrainedState>>("SAC", [](Net net, bool can_save, Cut cut, Left<rl::SacTrainedState>* left, Left<rl::SacTrainedState>* from) {
-                                               return TrainSac(net, can_save, cut, left, from);
-                                           }, kOffPolicySteps);
+    for (const bool choice : {false, true}) {
+        const std::string name = std::string("PPO, ") + (choice ? "a choice" : "a push");
+        const auto run = [&](Net net, bool can_save, Cut cut, PpoLeft* left, PpoLeft* from) {
+            return TrainPpo({.choice = choice, .can_save = can_save, .net = net}, cut, left, from);
+        };
+        CheckLearner<PpoLeft>(name, run, kPpoSteps);
+        CheckLinearRate<PpoLeft>(name, run, kPpoSteps);
+    }
+    const auto sac = [](Net net, bool can_save, Cut cut, Left<rl::SacTrainedState>* left,
+                        Left<rl::SacTrainedState>* from) { return TrainSac(net, can_save, cut, left, from); };
+    CheckLearner<Left<rl::SacTrainedState>>("SAC", sac, kOffPolicySteps);
+    CheckLinearRate<Left<rl::SacTrainedState>>("SAC", sac, kOffPolicySteps);
     CheckLearner<Left<rl::Td3TrainedState>>("TD3", TrainTd3, kOffPolicySteps);
+    CheckLinearRate<Left<rl::Td3TrainedState>>("TD3", TrainTd3, kOffPolicySteps);
     CheckLearner<Left<rl::DqnTrainedState>>("DQN", TrainDqn, kOffPolicySteps);
+    CheckLinearRate<Left<rl::DqnTrainedState>>("DQN", TrainDqn, kOffPolicySteps);
     CheckRefusals();
     CheckCopiesRefused<PpoLeft>(
         "PPO", [](bool can_save, Cut cut, PpoLeft* left, PpoLeft* from) { return TrainPpo({.can_save = can_save}, cut, left, from); },

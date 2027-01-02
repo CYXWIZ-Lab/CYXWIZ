@@ -356,8 +356,41 @@ void CheckPlans() {
         const std::string plan = rl::RunPlanJson(saved);
         Check(rl::RunPlanDifferences(plan, plan).empty(), name + ": a plan does not differ from itself");
 
+        // A run saved before a setting existed lacks it: it goes on with a graph that leaves the setting at its
+        // default, whichever setting it is, and the one it lacks is named when the graph changed it
+        const json settings = json::parse(plan).value("settings", json::object());
+        Check(settings.contains("rate_schedule") && settings.contains("final_rate"), name + ": the rate's schedule is in the plan");
+        for (const auto& [key, value] : settings.items()) {
+            json before = json::parse(plan);
+            before["settings"].erase(key);
+            Check(rl::RunPlanDifferences(before.dump(), plan).empty() && rl::RunPlanDifferences(plan, before.dump()).empty(),
+                  name + ": a plan without " + key + " has its default");
+        }
+        RLTrainingConfiguration linear = saved;
+        linear.ppo.rate_schedule = linear.sac.rate_schedule = linear.td3.rate_schedule = linear.dqn.rate_schedule =
+            rl::RateSchedule::Linear;
+        linear.ppo.final_rate = linear.sac.final_rate = linear.td3.final_rate = linear.dqn.final_rate = 0.00001f;
+        json before_schedules = json::parse(plan);
+        before_schedules["settings"].erase("rate_schedule");
+        before_schedules["settings"].erase("final_rate");
+        auto changed = rl::RunPlanDifferences(before_schedules.dump(), rl::RunPlanJson(linear));
+        Check(changed.size() == 2 && changed[0] == name + " final_rate: 0.0 in the saved run, 1e-05 now" &&
+                  changed[1] == name + " rate_schedule: 'constant' in the saved run, 'linear' now",
+              name + ": a run saved before the schedules does not go on with one: " +
+                  (changed.empty() ? std::string("nothing") : changed.back()));
+        linear.ppo.final_rate = linear.sac.final_rate = linear.td3.final_rate = linear.dqn.final_rate = 0.0f;
+        changed = rl::RunPlanDifferences(rl::RunPlanJson(linear), plan);
+        Check(changed.size() == 1 && changed[0] == name + " rate_schedule: 'linear' in the saved run, 'constant' now",
+              name + ": a run with a linear rate does not go on with a constant one: " +
+                  (changed.empty() ? std::string("nothing") : changed[0]));
+        // A setting no default is known of (a later Engine's) stays a difference
+        json later = json::parse(plan);
+        later["settings"]["not_known_here"] = 1;
+        changed = rl::RunPlanDifferences(later.dump(), plan);
+        Check(changed.size() == 1 && changed[0] == name + " not_known_here: 1 in the saved run, nothing now",
+              name + ": a setting not known here is a difference: " + (changed.empty() ? std::string("nothing") : changed[0]));
+
         if (algorithm == RLAlgorithm::TD3) {
-            Check(!Has(plan, "actor_warmup_updates"), "legacy TD3 plans keep their original settings");
             auto ramp = saved;
             ramp.td3.actor_warmup_updates = 64;
             const auto enabled = rl::RunPlanJson(ramp);
@@ -997,6 +1030,9 @@ void CheckOddNamesAndFiles(const fs::path& root) {
 
     NoThrow("a saved plan that holds nonsense differs", [&] {
         const std::string now = rl::RunPlanJson(Config(RLAlgorithm::PPO));
+        json no_settings = json::parse(now);
+        no_settings.erase("settings");
+        Check(!rl::RunPlanDifferences(no_settings.dump(), now).empty(), "a plan without any settings is not one of defaults");
         for (const char* plan : {R"({"learner": 5})", R"({"learner": "PPO", "networks": [1, 2]})",
                                  R"({"learner": "PPO", "settings": 3, "environment": "x", "networks": {"policy": 4}})"}) {
             NoThrow(std::string("the plan ") + plan, [&] {

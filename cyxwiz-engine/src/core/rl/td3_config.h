@@ -6,6 +6,8 @@
 // node fills them, the TD3 trainer reads them. The optional actor LR
 // warm-up is an Engine extension. Zero retains the SB3 schedule. GUI-free.
 
+#include "rate_schedule.h"
+
 #include <cstdint>
 #include <limits>
 
@@ -17,6 +19,8 @@ struct Td3Config {
     int64_t learning_starts = 100;   // uniform random actions before learning
     int batch_size = 256;
     float learning_rate = 1e-3f;     // Adam for the actor and the critics
+    RateSchedule rate_schedule = RateSchedule::Constant;  // how the rate moves (rate_schedule.h)
+    float final_rate = 0.0f;         // where a Linear schedule ends
     float gamma = 0.99f;
     float tau = 0.005f;              // Polyak update of the target actor and critics
     int train_freq = 1;              // environment steps between updates

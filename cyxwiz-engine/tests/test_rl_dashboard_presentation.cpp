@@ -386,6 +386,14 @@ void CheckTimeAndCsv() {
          "1,256,,,-0.0136,13.5,0.69,0.0071,0.1,,,1280,0\n"
          "2,512,23.5,23.5,-0.0136,13.5,0.69,0.0071,0.1,0.25,,1280,1\n",
          "updates CSV");
+    // The learning rate is the last column, when the updates have it
+    u[1].learning_rate = 0.00025;
+    Same(UpdatesCsv(u),
+         "update,steps,mean_return,mean_episode_length,policy_loss,value_loss,entropy,approx_kl,clip_fraction,"
+         "explained_variance,action_std,steps_per_second,reached_target,learning_rate\n"
+         "1,256,,,-0.0136,13.5,0.69,0.0071,0.1,,,1280,0,\n"
+         "2,512,23.5,23.5,-0.0136,13.5,0.69,0.0071,0.1,0.25,,1280,1,0.00025\n",
+         "updates CSV with the learning rate");
     Check(TrainingSeconds(u) > 0.3999 && TrainingSeconds(u) < 0.4001, "training seconds: each update's steps at its speed");
 }
 
@@ -491,6 +499,13 @@ void CheckOffPolicy() {
     actor = FindCard(cards, "##kpi_actor");
     Check(actor && actor->change.empty() && actor->line3.empty(), "no stale warning without a policy update");
     Check(UpdatesCsv(samples, true).find("critic_gap") == std::string::npos, "unchanged legacy export");
+    samples.back().learning_rate = 0.00025;
+    Same(UpdatesCsv(samples, true),
+         "report,steps,gradient_steps,mean_return,mean_episode_length,critic_loss,actor_loss,mean_q,ent_coef,"
+         "exploration_rate,buffer_size,steps_per_second,reached_target,learning_rate\n"
+         "1,1000,0,,,,,,1,,1000,500,0,\n"
+         "2,2000,500,42,42,0.125,-3.5,3.25,0.5,,2000,500,0,0.00025\n",
+         "a report's learning rate is its last column");
 
     // DQN: loss, exploration and mean Q of the chosen actions
     RunFacts dqn = f;

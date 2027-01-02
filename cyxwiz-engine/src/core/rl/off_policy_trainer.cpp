@@ -236,6 +236,8 @@ bool CheckOffPolicySetup(const TrainingEnvironment& environment, const OffPolicy
     else if (s.total_timesteps < 1 || s.buffer_size < 1 || s.learning_starts < 0 || s.batch_size < 1 ||
              s.train_freq < 1 || s.gradient_steps < 1 || s.report_every < 1)
         error = algorithm + "'s counts must each be at least 1 (the random steps first at least 0).";
+    else if (const std::string rate = RateScheduleProblem(s.rate_schedule, s.learning_rate, s.final_rate); !rate.empty())
+        error = rate + ".";
     return error.empty();
 }
 
@@ -376,6 +378,7 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
             const bool on_time = metrics.timesteps - due >= s.report_every || metrics.timesteps >= s.total_timesteps;
             ++metrics.report;
             learner.Report(metrics);
+            metrics.learning_rate = static_cast<float>(learner.LearningRate());
             {
                 // The joint Adam step, also when it was refused before any
                 // provider call; before the first gradient step nothing is known
@@ -429,6 +432,12 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
         };
         // A training call from its gradient step `from` on
         const auto learn = [&](int from) {
+            // A schedule's rate for the whole call, from the steps so far, as
+            // Stable-Baselines3 sets it once a train(). The rest of a call that
+            // a Stop cut has the same steps, and so the same rate
+            if (s.rate_schedule == RateSchedule::Linear)
+                learner.SetLearningRate(LinearRate(s.learning_rate, s.final_rate,
+                                                   ProgressLeft(metrics.timesteps, s.total_timesteps)));
             std::optional<ReplayNormalization> normalization;
             int g = from;
             for (; g < s.gradient_steps && !stop_; ++g) {

@@ -238,6 +238,20 @@ void CheckActorWarmup(const char* argv0) {
     Check(resumed.ImportOptimizers(saved, error), "restore warm-up optimizer state");
     resumed.RestoreCounters(first.Counters());
     for (int step = 5; step <= 12; ++step) check(resumed, step);
+
+    // Under a schedule the actor ramps to the rate the critics have then
+    rl::Td3Learner scheduled(Networks(obs, act, hidden, 1), obs, act, config, 1);
+    for (int step = 1; step <= 12; ++step) {
+        const double rate = 1e-3 * (1.0 - step / 20.0);
+        scheduled.SetLearningRate(rate);
+        const bool moved = scheduled.Step(batch, noise).policy_updated;
+        std::map<std::string, OptimizerState> states;
+        Check(scheduled.ExportOptimizers(states, error), "a scheduled warm-up exports Adam state: " + error);
+        const double share = moved ? std::min(1.0, (step / 3) / 3.0) : 1.0;
+        Check(states.at("q1").learning_rate == rate && states.at("q2").learning_rate == rate &&
+                  states.at("actor").learning_rate == rate * share && scheduled.LearningRate() == rate,
+              "warm-up takes its share of the schedule's rate at step " + std::to_string(step));
+    }
 }
 
 // ------------------------------------------------------- A small task
@@ -439,6 +453,10 @@ void CheckRefusals() {
     rl::Td3Config negative = ReachConfig();
     negative.actor_warmup_updates = -1;
     refused(Reach(1), negative, "actor warm-up");
+    rl::Td3Config rising = ReachConfig();
+    rising.rate_schedule = rl::RateSchedule::Linear;
+    rising.final_rate = 2.0f * rising.learning_rate;
+    refused(Reach(1), rising, "final rate must not be above the learning rate");
     rl::Td3Config no_noise = ReachConfig();
     no_noise.action_noise_std = 0.0f;
     refused(Reach(1), no_noise, "noise std must be above 0");

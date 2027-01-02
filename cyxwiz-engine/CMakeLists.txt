@@ -9173,6 +9173,13 @@ target_link_libraries(test_rl_task_presentation PRIVATE cyxwiz-training-core)
 target_include_directories(test_rl_task_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME rl_task_presentation COMMAND test_rl_task_presentation)
 
+# ===== Test: the learning rate's schedule rules, alone (header only) =====
+add_executable(test_rl_rate_schedule
+    tests/test_rl_rate_schedule.cpp
+)
+target_include_directories(test_rl_rate_schedule PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME rl_rate_schedule COMMAND test_rl_rate_schedule)
+
 # ===== Test: the PPO trainer learns CartPole (and InvertedPendulum with the MuJoCo plugin) (TOFIX195 S4.2) =====
 add_executable(test_ppo_trainer
     tests/test_ppo_trainer.cpp

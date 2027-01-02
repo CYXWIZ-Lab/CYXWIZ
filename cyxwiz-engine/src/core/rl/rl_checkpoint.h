@@ -54,8 +54,9 @@ namespace cyxwiz::rl {
 // on may change (the total steps, the return to stop at, how often it reports).
 std::string RunPlanJson(const RLTrainingConfiguration& config);
 // What of a saved run's plan differs from the plan now, one line each ("PPO
-// batch_size: 64 in the saved run, 128 now"); empty: the run can go on. A plan
-// that cannot be read is one line too.
+// batch_size: 64 in the saved run, 128 now"); empty: the run can go on. A
+// learner's setting that one of them lacks (a run saved before the setting
+// existed) counts as its default. A plan that cannot be read is one line too.
 std::vector<std::string> RunPlanDifferences(const std::string& saved_plan_json, const std::string& plan_json_now);
 
 // ---------------------------------------------------------------- writing

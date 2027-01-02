@@ -206,10 +206,11 @@ Td3StepLosses Td3Learner::Step(const ReplayBuffer::Batch& batch, const Tensor& n
     // An immature critic can drive the actor into tanh saturation before
     // the replay buffer covers both directions. Ramp only Adam's actor step.
     // Count actual policy updates, including those restored from a checkpoint.
+    // It ramps to the critics' rate, which a schedule may be lowering.
     if (config_.actor_warmup_updates > 0) {
         const int64_t step = updates_ / config_.policy_delay;
         const double fraction = std::min(1.0, static_cast<double>(step) / config_.actor_warmup_updates);
-        actor_optimizer_->SetLearningRate(config_.learning_rate * fraction);
+        actor_optimizer_->SetLearningRate(LearningRate() * fraction);
     }
     StepOffPolicyOptimizers({{actor_optimizer_.get(), n.actor.get(), nullptr, &p.grads}}, adam_, "TD3",
                             actor_adam_tensors_);
@@ -255,6 +256,11 @@ void Td3Learner::Report(OffPolicyUpdateMetrics& metrics) {
         metrics.mean_q = FirstValue(q_sum_) / k;
     }
     critic_steps_ = actor_steps_ = 0;
+}
+
+void Td3Learner::SetLearningRate(double rate) {
+    for (Optimizer* optimizer : {actor_optimizer_.get(), q1_optimizer_.get(), q2_optimizer_.get()})
+        optimizer->SetLearningRate(rate);
 }
 
 bool Td3Learner::ExportOptimizers(std::map<std::string, OptimizerState>& out, std::string& error) const {

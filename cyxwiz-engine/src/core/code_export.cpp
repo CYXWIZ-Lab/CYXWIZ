@@ -1524,6 +1524,18 @@ std::string OffPolicyScriptStart(const char* learner, const cyxwiz::RLTrainingCo
     return code;
 }
 
+// A learner's learning_rate= argument: its number, or for a linear schedule
+// the function of the progress left that SB3 calls before each update (its last
+// steps may pass the total, which leaves less than nothing)
+template <class Config>
+std::string PyLearningRate(const Config& c) {
+    const std::string first = PyNumber(c.learning_rate);
+    if (c.rate_schedule == cyxwiz::rl::RateSchedule::Constant) return first;
+    if (c.final_rate == 0.0f) return "lambda left: " + first + " * max(left, 0.0)";
+    const std::string final_rate = PyNumber(c.final_rate);
+    return "lambda left: " + final_rate + " + (" + first + " - " + final_rate + ") * max(left, 0.0)";
+}
+
 // model = <learner>( and the keyword arguments the three share, buffer_size to gradient_steps
 template <class Config>
 std::string OffPolicyModelStart(const char* learner, const Config& c) {
@@ -1532,7 +1544,7 @@ std::string OffPolicyModelStart(const char* learner, const Config& c) {
     code += "    buffer_size=" + std::to_string(c.buffer_size) + ",\n";
     code += "    learning_starts=" + std::to_string(c.learning_starts) + ",\n";
     code += "    batch_size=" + std::to_string(c.batch_size) + ",\n";
-    code += "    learning_rate=" + PyNumber(c.learning_rate) + ",\n";
+    code += "    learning_rate=" + PyLearningRate(c) + ",\n";
     code += "    gamma=" + PyNumber(c.gamma) + ",\n";
     code += "    tau=" + PyNumber(c.tau) + ",\n";
     code += "    train_freq=" + std::to_string(c.train_freq) + ",\n";
@@ -1602,13 +1614,17 @@ std::string Td3Code(const cyxwiz::RLTrainingConfiguration& rl, const std::string
     std::string warmup;
     if (c.actor_warmup_updates > 0) {
         // SB3 resets both rates per train() call. Count actual actor optimizer
-        // steps so gradient_steps and policy_delay cannot change the ramp.
+        // steps so gradient_steps and policy_delay cannot change the ramp. Under
+        // a schedule it ramps to the rate SB3 gave the critics for this call.
+        const std::string rate = c.rate_schedule == cyxwiz::rl::RateSchedule::Constant
+                                     ? "model.learning_rate"
+                                     : "model.critic.optimizer.param_groups[0]['lr']";
         warmup = "actor_warmup_updates = " + std::to_string(c.actor_warmup_updates) + "\n"
                  "def warm_up_actor(optimizer, args, kwargs):\n"
                  "    for group in optimizer.param_groups:\n"
                  "        step = group.get('actor_updates', 0) + 1\n"
                  "        group['actor_updates'] = step\n"
-                 "        group['lr'] = model.learning_rate * min(1.0, step / actor_warmup_updates)\n\n"
+                 "        group['lr'] = " + rate + " * min(1.0, step / actor_warmup_updates)\n\n"
                  "model.actor.optimizer.register_step_pre_hook(warm_up_actor)\n\n";
     }
     return code + OffPolicyModelEnd("td3", rl, c, warmup);
@@ -1685,7 +1701,7 @@ std::string GraphCodeExporter::GenerateRLCode(const std::vector<int>& /*sorted_i
     code += "    n_steps=" + std::to_string(c.n_steps) + ",\n";
     code += "    batch_size=" + std::to_string(c.batch_size) + ",\n";
     code += "    n_epochs=" + std::to_string(c.n_epochs) + ",\n";
-    code += "    learning_rate=" + PyNumber(c.learning_rate) + ",\n";
+    code += "    learning_rate=" + PyLearningRate(c) + ",\n";
     code += "    gamma=" + PyNumber(c.gamma) + ",\n";
     code += "    gae_lambda=" + PyNumber(c.gae_lambda) + ",\n";
     code += "    clip_range=" + PyNumber(c.loss.clip_range) + ",\n";

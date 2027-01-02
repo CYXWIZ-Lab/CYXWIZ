@@ -326,6 +326,8 @@ void CheckReplayNormalization() {
             return Tensor({1, 1}, &zero);
         }
         void Report(rl::OffPolicyUpdateMetrics&) override {}
+        void SetLearningRate(double) override {}
+        double LearningRate() const override { return 0.0; }
         std::vector<Tensor> Weights() const override { return {}; }
         void Learn(const rl::ReplayBuffer::Batch& batch, int gradient, const NextSeed&) override {
             Check(gradient == updates % 3, "each environment step has three replay updates");
@@ -537,6 +539,10 @@ void CheckRefusals() {
     rl::DqnConfig no_clip = PickConfig();
     no_clip.max_grad_norm = 0.0f;
     refused(Pick(1), no_clip, "largest gradient norm must be above 0");
+    rl::DqnConfig rising = PickConfig();
+    rising.rate_schedule = rl::RateSchedule::Linear;
+    rising.final_rate = 2.0f * rising.learning_rate;
+    refused(Pick(1), rising, "final rate must not be above the learning rate");
     rl::DqnConfig huge = PickConfig();
     // The uint32 replay index limit is checked before any device allocation.
     huge.buffer_size = 2'000'000'000'000;  // 40 TB
@@ -556,6 +562,8 @@ struct CountingLearner : rl::OffPolicyLearner {
     float weight = 0.5f;
     int learned = 0;
     mutable int weights_read = 0;
+    double rate = 0.0;
+    std::vector<std::pair<int, double>> rates_given;  // each rate the loop set, and the gradient steps before it
     std::function<void(CountingLearner&)> after_learn;
     rl::OffPolicyLoop* loop = nullptr;  // the loop that runs it (RunShort)
     const rl::NetworkRoute& Route() const override { return route; }
@@ -569,6 +577,11 @@ struct CountingLearner : rl::OffPolicyLearner {
         if (after_learn) after_learn(*this);
     }
     void Report(rl::OffPolicyUpdateMetrics&) override {}
+    void SetLearningRate(double given) override {
+        rate = given;
+        rates_given.push_back({learned, given});
+    }
+    double LearningRate() const override { return rate; }
     std::vector<Tensor> Weights() const override {
         ++weights_read;
         return {Tensor({1}, &weight)};
@@ -657,6 +670,33 @@ Ended RunShort(rl::TrainingEnvironment env, CountingLearner& learner, const rl::
                               std::all_of(stats.var.begin(), stats.var.end(), finite);
     }
     return e;
+}
+
+// A linear schedule's rate is given to the learner once before each training call's gradient steps, from the
+// steps of every copy so far, as Stable-Baselines3 sets it; a constant rate is never set at all
+void CheckRateSchedule() {
+    rl::OffPolicySettings settings = ShortRun();
+    settings.train_freq = 3;
+    settings.gradient_steps = 4;
+    settings.learning_rate = 1e-3f;
+    CountingLearner constant;
+    const Ended c = RunShort(SpoiledPick(2, SpoilAt(0, {})), constant, settings);
+    Check(c.ok && constant.learned == 40 && constant.rates_given.empty(),
+          "a constant rate is never set while a run trains (" + std::to_string(constant.rates_given.size()) + " times): " + c.error);
+
+    settings.rate_schedule = rl::RateSchedule::Linear;
+    settings.final_rate = 1e-4f;
+    CountingLearner linear;
+    const Ended l = RunShort(SpoiledPick(2, SpoilAt(0, {})), linear, settings);
+    // Every third step of the two copies trains, from the third (6 steps) to the run's last (60)
+    std::vector<std::pair<int, double>> want;
+    const double first = 1e-3f, last = 1e-4f;
+    for (int call = 0; call < 10; ++call)
+        want.push_back({4 * call, last + (first - last) * (1.0 - static_cast<double>(6 * (call + 1)) / 60.0)});
+    Check(l.ok && linear.learned == 40 && linear.rates_given == want,
+          "a linear rate is set once before each of the ten training calls (" + std::to_string(linear.rates_given.size()) +
+              " times): " + l.error);
+    Check(linear.rate == last, "the last training call is at the final rate itself");
 }
 
 // A learner's Weights hold every one of its networks: a NaN put into a
@@ -928,6 +968,7 @@ int main(int argc, char** argv) {
         CheckSb3Steps(argv[0]);
         CheckPick();
         CheckRefusals();
+        CheckRateSchedule();
         CheckNumbersThatAreNotFinite();
         CheckProviderPolicy();
         if (argc > 1 && std::strcmp(argv[1], "--cartpole") == 0) CheckCartPole();

@@ -239,6 +239,79 @@ void CheckErrors() {
     }
 }
 
+// The learning rate's schedule on each learner node: read, left at a constant rate when it is not there, and
+// refused when it cannot be; the Python of the graph trains with it, and a recorded curve is offered without it
+void CheckRateSchedule() {
+    using cyxwiz::rl::RateSchedule;
+    struct Learner {
+        NodeType type;
+        std::string name;
+        std::string rate;  // its learning rate, as the script writes it
+    };
+    for (const Learner& learner : {Learner{NodeType::PPO, "PPO", "0.0003"}, Learner{NodeType::SAC, "SAC", "0.0003"},
+                                   Learner{NodeType::TD3, "TD3", "0.001"}, Learner{NodeType::DQN, "DQN", "0.0001"}}) {
+        Ids id{};
+        Graph g = learner.type == NodeType::DQN ? DqnPattern(id) : Pattern(id, 64, NodeType::Tanh, learner.type);
+        if (learner.type == NodeType::SAC || learner.type == NodeType::TD3)
+            g.At(id.env).parameters["environment"] = "test.continuous:InvertedPendulum-v5";
+        auto& parameters = g.At(id.ppo).parameters;
+        const auto read = [&](const cyxwiz::TrainingConfiguration& config) -> std::pair<RateSchedule, float> {
+            const auto& rl = *config.rl;
+            switch (learner.type) {
+                case NodeType::SAC: return {rl.sac.rate_schedule, rl.sac.final_rate};
+                case NodeType::TD3: return {rl.td3.rate_schedule, rl.td3.final_rate};
+                case NodeType::DQN: return {rl.dqn.rate_schedule, rl.dqn.final_rate};
+                default: return {rl.ppo.rate_schedule, rl.ppo.final_rate};
+            }
+        };
+        const auto script = [&] { return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch).code; };
+        const auto compiles = [&](RateSchedule schedule, float final_rate, const std::string& what) {
+            const auto config = Compile(g);
+            Check(config.is_valid && config.rl && read(config) == std::pair(schedule, final_rate),
+                  learner.name + ": " + what + ":" + Issues(config));
+        };
+        const auto refused = [&](const std::string& says) {
+            const auto config = Compile(g);
+            Check(!config.is_valid && HasIssue(config, cyxwiz::IssueLevel::Error, says),
+                  learner.name + ": refused (" + says + "):" + Issues(config));
+        };
+
+        parameters.erase("rate_schedule");
+        parameters.erase("final_rate");
+        compiles(RateSchedule::Constant, 0.0f, "a graph without a schedule keeps its rate");
+        Check(script().find("    learning_rate=" + learner.rate + ",\n") != std::string::npos,
+              learner.name + ": its Python keeps its rate too");
+        parameters["final_rate"] = "-1";
+        compiles(RateSchedule::Constant, 0.0f, "a constant rate has no final rate, whatever is typed for it");
+
+        parameters["rate_schedule"] = "linear";
+        refused("The final rate must be at least 0");
+        parameters["final_rate"] = "1";
+        refused("The final rate must not be above the learning rate");
+        parameters["final_rate"] = "low";
+        refused(learner.name + "'s 'final_rate' is not a number: low");
+        parameters["final_rate"] = "0.00001";
+        compiles(RateSchedule::Linear, 0.00001f, "a linear schedule and its final rate are read");
+        Check(script().find("    learning_rate=lambda left: 1e-05 + (" + learner.rate + " - 1e-05) * max(left, 0.0),\n") !=
+                  std::string::npos,
+              learner.name + ": its Python goes down to the final rate");
+        parameters.erase("final_rate");
+        compiles(RateSchedule::Linear, 0.0f, "a linear schedule ends at 0 unless told");
+        Check(script().find("    learning_rate=lambda left: " + learner.rate + " * max(left, 0.0),\n") != std::string::npos,
+              learner.name + ": its Python goes down to 0");
+        if (learner.type == NodeType::TD3) {
+            parameters["actor_warmup_updates"] = "64";
+            Check(script().find("group['lr'] = model.critic.optimizer.param_groups[0]['lr'] * min(") != std::string::npos,
+                  "TD3: its Python warms the actor up to the schedule's rate");
+            parameters["rate_schedule"] = "constant";
+            Check(script().find("group['lr'] = model.learning_rate * min(") != std::string::npos,
+                  "TD3: its Python warms the actor up to a constant rate");
+        }
+        parameters["rate_schedule"] = "cosine";
+        refused("The rate schedule must be constant or linear, not 'cosine'");
+    }
+}
+
 void CheckPresentation() {
     using namespace cyxwiz::rl_graph;
     const auto facts = EnvironmentFacts(CartPole());
@@ -314,6 +387,10 @@ void CheckReference() {
     Check(!cyxwiz::rl::FindPpoReference(text, "CartPole-v1", 8, other).has_value() &&
               !cyxwiz::rl::FindPpoReference(text, "CartPole-v1", 4, cartpole).has_value(),
           "other settings or copies have no reference");
+    other = cartpole;
+    other.rate_schedule = cyxwiz::rl::RateSchedule::Linear;
+    Check(!cyxwiz::rl::FindPpoReference(text, "CartPole-v1", 8, other).has_value(),
+          "a rate that goes down has no reference: the recorded runs keep theirs");
     cartpole.normalize_observations = true;
     Check(!cyxwiz::rl::FindPpoReference(text, "CartPole-v1", 8, cartpole).has_value(),
           "normalised observations have no reference");
@@ -372,6 +449,10 @@ void CheckSacReference() {
     other.buffer_size = 50000;
     Check(!cyxwiz::rl::FindSacReference(text, "InvertedPendulum-v5", 1, other).has_value(),
           "SAC: another replay buffer size has no reference");
+    other = defaults;
+    other.rate_schedule = cyxwiz::rl::RateSchedule::Linear;
+    Check(!cyxwiz::rl::FindSacReference(text, "InvertedPendulum-v5", 1, other).has_value(),
+          "SAC: a rate that goes down has no reference");
     Check(!cyxwiz::rl::FindSacReference(text, "InvertedPendulum-v5", 2, defaults).has_value(),
           "SAC: other copies have no reference");
 
@@ -430,6 +511,10 @@ void CheckTd3Reference() {
     ramp.actor_warmup_updates = 64;
     Check(!cyxwiz::rl::FindTd3Reference(text, "InvertedPendulum-v5", 1, ramp),
           "a warmed-up actor does not match a constant-rate reference");
+    auto falling = defaults;
+    falling.rate_schedule = cyxwiz::rl::RateSchedule::Linear;
+    Check(!cyxwiz::rl::FindTd3Reference(text, "InvertedPendulum-v5", 1, falling).has_value(),
+          "TD3: a rate that goes down has no reference");
     Check(!cyxwiz::rl::FindTd3Reference(text, "HalfCheetah-v5", 1, defaults).has_value() &&
               cyxwiz::rl::FindTd3Reference(text, "HalfCheetah-v5", 1, cheetah).has_value(),
           "TD3: HalfCheetah's reference is RL Zoo's settings'");
@@ -496,6 +581,10 @@ void CheckDqnReference() {
     other_end.exploration_final_eps = 0.05f;
     auto other_target = tuned;
     other_target.target_update_interval = 100;
+    auto falling = tuned;
+    falling.rate_schedule = cyxwiz::rl::RateSchedule::Linear;
+    Check(!cyxwiz::rl::FindDqnReference(text, "CartPole-v1", 1, falling).has_value(),
+          "DQN: a rate that goes down has no reference");
     Check(!cyxwiz::rl::FindDqnReference(text, "CartPole-v1", 1, other_end).has_value() &&
               !cyxwiz::rl::FindDqnReference(text, "CartPole-v1", 1, other_target).has_value(),
           "DQN: another epsilon end or target interval has no reference");
@@ -1973,6 +2062,7 @@ int main() {
     });
     CheckValid();
     CheckErrors();
+    CheckRateSchedule();
     CheckGraphTask();
     CheckPresentation();
     CheckRulesPage();

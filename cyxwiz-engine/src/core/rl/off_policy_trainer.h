@@ -15,6 +15,7 @@
 #include "episode_terms.h"
 #include "policy_parts.h"
 #include "policy_health.h"
+#include "rate_schedule.h"
 #include "rl_common.h"
 #include "replay_buffer.h"
 #include "run_progress.h"
@@ -44,6 +45,9 @@ struct OffPolicySettings {
     int64_t buffer_size = 1000000;
     int64_t learning_starts = 100;
     int batch_size = 256;
+    float learning_rate = 3e-4f;
+    RateSchedule rate_schedule = RateSchedule::Constant;
+    float final_rate = 0.0f;
     int train_freq = 1;
     int gradient_steps = 1;
     float gamma = 0.99f;  // VecNormalize's reward discount (observations only here)
@@ -61,6 +65,9 @@ OffPolicySettings LoopSettings(const Config& c) {
     s.buffer_size = c.buffer_size;
     s.learning_starts = c.learning_starts;
     s.batch_size = c.batch_size;
+    s.learning_rate = c.learning_rate;
+    s.rate_schedule = c.rate_schedule;
+    s.final_rate = c.final_rate;
     s.train_freq = c.train_freq;
     s.gradient_steps = c.gradient_steps;
     s.gamma = c.gamma;
@@ -82,6 +89,9 @@ struct OffPolicyUpdateMetrics {
     int episodes = 0;
     float mean_episode_return = 0.0f;  // over the last 100 episodes (NaN before the first)
     float mean_episode_length = 0.0f;
+    // The rate the optimizers hold: the last gradient steps', or before the first
+    // the one the run starts with (TD3's actor is below it in its warm-up)
+    float learning_rate = 0.0f;
     float critic_loss = 0.0f;          // the Q networks' loss (DQN: its Huber loss)
     float actor_loss = 0.0f;
     float mean_q = 0.0f;               // the critics' value of the actor's actions (DQN: of the chosen ones)
@@ -139,6 +149,12 @@ public:
     // One gradient step on a replay batch; gradient_step counts within this
     // training call (SB3's train(), whose counters some settings follow)
     virtual void Learn(const ReplayBuffer::Batch& batch, int gradient_step, const NextSeed& next_seed) = 0;
+    // The learning rate of every one of its optimizers, from here on. The loop
+    // sets it before each round of gradient steps when its schedule moves the
+    // rate, and never otherwise.
+    virtual void SetLearningRate(double rate) = 0;
+    // The rate its optimizers hold
+    virtual double LearningRate() const = 0;
     // The losses averaged over the gradient steps since the last report into
     // metrics (left as they are when there were none), then starts again
     virtual void Report(OffPolicyUpdateMetrics& metrics) = 0;
@@ -161,8 +177,8 @@ public:
 
 // The environment and the loop's settings every off-policy learner needs:
 // continuous, bounded actions (choices: a choice of actions, DQN's); counts of
-// at least 1 (the random steps first at least 0). algorithm names it in the
-// reasons ("SAC").
+// at least 1 (the random steps first at least 0); a schedule that can move the
+// learning rate. algorithm names it in the reasons ("SAC").
 bool CheckOffPolicySetup(const TrainingEnvironment& environment, const OffPolicySettings& settings,
                          const std::string& algorithm, std::string& error, bool choices = false);
 

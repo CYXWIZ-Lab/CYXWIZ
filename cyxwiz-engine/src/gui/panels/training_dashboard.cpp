@@ -276,6 +276,7 @@ void TrainingDashboardPanel::AddPpoUpdate(const rl::PpoUpdateMetrics& m) {
     u.steps = steps;
     u.mean_return = m.mean_episode_return;
     u.mean_length = m.mean_episode_length;
+    u.learning_rate = m.learning_rate;
     u.policy_loss = m.policy_loss;
     u.value_loss = m.value_loss;
     u.entropy = -m.entropy_loss;
@@ -314,6 +315,7 @@ void TrainingDashboardPanel::AddOffPolicyReport(const rl::OffPolicyUpdateMetrics
     u.steps = steps;
     u.mean_return = m.mean_episode_return;
     u.mean_length = m.mean_episode_length;
+    u.learning_rate = m.learning_rate;
     u.steps_per_second = m.steps_per_second;
     u.reached_target = m.reached_target;
     u.gradient_steps = static_cast<long long>(m.updates);

@@ -26,6 +26,7 @@ struct Update {
     double steps = 0;  // environment steps so far
     double mean_return = NAN;
     double mean_length = NAN;
+    double learning_rate = NAN;  // the rate its gradient steps were taken with; NaN: recorded without it
     double policy_loss = 0;
     double value_loss = 0;
     double entropy = 0;  // the policy's entropy (minus the entropy loss)
@@ -230,8 +231,9 @@ std::string Duration(double seconds);
 // Every update, one row each: steps, the returns, the losses, speed. Empty
 // cells where an update has no value. off_policy: a SAC, TD3 or DQN run's
 // reports, with their own columns (gradient steps, the Q and actor losses,
-// mean Q, entropy weight, exploration, replay buffer). reward_terms: a last
-// column per term ("reward_forward"), its part of an episode at that update.
+// mean Q, entropy weight, exploration, replay buffer). reward_terms: a
+// column per term after those ("reward_forward"), its part of an episode at
+// that update. Then the learning rate, when the updates have it.
 std::string UpdatesCsv(std::span<const Update> updates, bool off_policy = false,
                        std::span<const RewardTerm> reward_terms = {});
 

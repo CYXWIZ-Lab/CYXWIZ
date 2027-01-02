@@ -194,6 +194,7 @@ json UpdateToJson(const PpoUpdateMetrics& m) {
             {"episodes", m.episodes},
             {"mean_episode_return", number(m.mean_episode_return)},
             {"mean_episode_length", number(m.mean_episode_length)},
+            {"learning_rate", number(m.learning_rate)},
             {"loss", number(m.loss)},
             {"policy_loss", number(m.policy_loss)},
             {"value_loss", number(m.value_loss)},
@@ -216,6 +217,7 @@ PpoUpdateMetrics UpdateFromJson(const json& j) {
     m.episodes = j.value("episodes", 0);
     m.mean_episode_return = number("mean_episode_return");
     m.mean_episode_length = number("mean_episode_length");
+    m.learning_rate = number("learning_rate");
     m.loss = number("loss");
     m.policy_loss = number("policy_loss");
     m.value_loss = number("value_loss");
@@ -238,6 +240,7 @@ json ReportToJson(const OffPolicyUpdateMetrics& m) {
             {"episodes", m.episodes},
             {"mean_episode_return", number(m.mean_episode_return)},
             {"mean_episode_length", number(m.mean_episode_length)},
+            {"learning_rate", number(m.learning_rate)},
             {"critic_loss", number(m.critic_loss)},
             {"actor_loss", number(m.actor_loss)},
             {"ent_coef", number(m.ent_coef)},
@@ -263,6 +266,7 @@ OffPolicyUpdateMetrics ReportFromJson(const json& j) {
     m.episodes = j.value("episodes", 0);
     m.mean_episode_return = number("mean_episode_return");
     m.mean_episode_length = number("mean_episode_length");
+    m.learning_rate = number("learning_rate");
     m.critic_loss = number("critic_loss");
     m.actor_loss = number("actor_loss");
     m.ent_coef = number("ent_coef");

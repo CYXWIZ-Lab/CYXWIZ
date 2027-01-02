@@ -4,6 +4,8 @@
 // names and defaults them; the SAC node fills them, the SAC trainer reads
 // them. GUI-free.
 
+#include "rate_schedule.h"
+
 #include <cstdint>
 #include <limits>
 
@@ -15,6 +17,8 @@ struct SacConfig {
     int64_t learning_starts = 100;   // uniform random actions before learning
     int batch_size = 256;
     float learning_rate = 3e-4f;     // Adam for the actor, the critics and the entropy weight
+    RateSchedule rate_schedule = RateSchedule::Constant;  // how the rate moves (rate_schedule.h)
+    float final_rate = 0.0f;         // where a Linear schedule ends
     float gamma = 0.99f;
     float tau = 0.005f;              // Polyak update of the target critics
     int train_freq = 1;              // environment steps between updates

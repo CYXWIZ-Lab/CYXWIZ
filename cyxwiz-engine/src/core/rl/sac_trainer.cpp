@@ -282,6 +282,12 @@ SacStepLosses SacLearner::Step(const ReplayBuffer::Batch& batch, const Tensor& n
     return losses;
 }
 
+void SacLearner::SetLearningRate(double rate) {
+    for (Optimizer* optimizer :
+         {actor_optimizer_.get(), q1_optimizer_.get(), q2_optimizer_.get(), ent_coef_optimizer_.get()})
+        if (optimizer) optimizer->SetLearningRate(rate);  // a fixed entropy weight has none
+}
+
 bool SacLearner::ExportOptimizers(std::map<std::string, OptimizerState>& out, std::string& error) const {
     std::map<std::string, OptimizerState> states;
     if (!actor_optimizer_->ExportState(states["actor"], error) || !q1_optimizer_->ExportState(states["q1"], error) ||

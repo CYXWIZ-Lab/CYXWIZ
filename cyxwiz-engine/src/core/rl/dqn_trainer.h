@@ -68,6 +68,8 @@ public:
     void AfterStep(int64_t timesteps, int64_t vector_steps) override;
     void Learn(const ReplayBuffer::Batch& batch, int gradient_step, const NextSeed& next_seed) override;
     void Report(OffPolicyUpdateMetrics& metrics) override;
+    void SetLearningRate(double rate) override { optimizer_->SetLearningRate(rate); }
+    double LearningRate() const override { return optimizer_->GetLearningRate(); }
     std::vector<Tensor> Weights() const override { return NetworkWeights(networks_.Named()); }
     const NetworkRoute& Route() const override { return network_route_; }
     const AdamRoute& Adam() const override { return adam_; }

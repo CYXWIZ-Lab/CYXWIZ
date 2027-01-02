@@ -131,10 +131,8 @@ Tensor DqnLearner::Explore(const Tensor& observations, const NextSeed& next_seed
 
 void DqnLearner::AfterStep(int64_t timesteps, int64_t vector_steps) {
     if (vector_steps % target_every_ == 0) UpdateTarget();
-    const double progress_remaining =
-        1.0 - static_cast<double>(timesteps) / static_cast<double>(std::max<int64_t>(config_.total_timesteps, 1));
     epsilon_ = DqnExplorationRate(config_.exploration_initial_eps, config_.exploration_final_eps,
-                                  config_.exploration_fraction, progress_remaining);
+                                  config_.exploration_fraction, ProgressLeft(timesteps, config_.total_timesteps));
 }
 
 void DqnLearner::Learn(const ReplayBuffer::Batch& batch, int /*gradient_step*/, const NextSeed& /*next_seed*/) {

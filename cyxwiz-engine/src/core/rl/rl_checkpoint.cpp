@@ -167,6 +167,8 @@ template <class T>
 json Setting(const T& v) {
     if constexpr (std::is_same_v<T, float>)
         return Shortest(v);
+    else if constexpr (std::is_same_v<T, RateSchedule>)
+        return RateScheduleName(v);
     else
         return v;
 }
@@ -174,17 +176,21 @@ json Setting(const T& v) {
 // Each learner's settings by name. Every member of its struct is named in the
 // binding, so a setting added to the struct does not compile here until it is
 // named too; it then goes into `settings` (a run that goes on must have it
-// unchanged) or into `may_change`.
+// unchanged) or into `may_change`. A setting added later needs nothing for the
+// runs saved before it: RunPlanDifferences reads the one they lack as its
+// default, which is why a new setting's default is what a run did without it.
 #define CYXWIZ_PLAN(name) {#name, Setting(name)}
 void LearnerPlan(const RLTrainingConfiguration& config, json& settings, json& may_change) {
     switch (config.algorithm) {
         case RLAlgorithm::PPO: {
-            const auto& [total_timesteps, n_steps, batch_size, n_epochs, learning_rate, adam_epsilon, gamma,
-                         gae_lambda, max_grad_norm, log_std_init, loss, seed, normalize_observations,
-                         normalize_rewards, clip_observations, clip_rewards, target_return] = config.ppo;
+            const auto& [total_timesteps, n_steps, batch_size, n_epochs, learning_rate, rate_schedule,
+                         final_rate, adam_epsilon, gamma, gae_lambda, max_grad_norm, log_std_init, loss, seed,
+                         normalize_observations, normalize_rewards, clip_observations, clip_rewards,
+                         target_return] = config.ppo;
             const auto& [clip_range, clip_range_vf, ent_coef, vf_coef, normalize_advantage] = loss;
             settings = {CYXWIZ_PLAN(n_steps),        CYXWIZ_PLAN(batch_size),
                         CYXWIZ_PLAN(n_epochs),       CYXWIZ_PLAN(learning_rate),
+                        CYXWIZ_PLAN(rate_schedule),  CYXWIZ_PLAN(final_rate),
                         CYXWIZ_PLAN(adam_epsilon),   CYXWIZ_PLAN(gamma),
                         CYXWIZ_PLAN(gae_lambda),     CYXWIZ_PLAN(max_grad_norm),
                         CYXWIZ_PLAN(log_std_init),   CYXWIZ_PLAN(clip_range),
@@ -197,12 +203,13 @@ void LearnerPlan(const RLTrainingConfiguration& config, json& settings, json& ma
             return;
         }
         case RLAlgorithm::SAC: {
-            const auto& [total_timesteps, buffer_size, learning_starts, batch_size, learning_rate, gamma, tau,
-                         train_freq, gradient_steps, target_update_interval, ent_coef_auto, ent_coef,
-                         target_entropy_auto, target_entropy, seed, normalize_observations, target_return,
-                         report_every] = config.sac;
+            const auto& [total_timesteps, buffer_size, learning_starts, batch_size, learning_rate, rate_schedule,
+                         final_rate, gamma, tau, train_freq, gradient_steps, target_update_interval,
+                         ent_coef_auto, ent_coef, target_entropy_auto, target_entropy, seed,
+                         normalize_observations, target_return, report_every] = config.sac;
             settings = {CYXWIZ_PLAN(buffer_size),         CYXWIZ_PLAN(learning_starts),
                         CYXWIZ_PLAN(batch_size),          CYXWIZ_PLAN(learning_rate),
+                        CYXWIZ_PLAN(rate_schedule),       CYXWIZ_PLAN(final_rate),
                         CYXWIZ_PLAN(gamma),               CYXWIZ_PLAN(tau),
                         CYXWIZ_PLAN(train_freq),          CYXWIZ_PLAN(gradient_steps),
                         CYXWIZ_PLAN(target_update_interval), CYXWIZ_PLAN(ent_coef_auto),
@@ -213,30 +220,30 @@ void LearnerPlan(const RLTrainingConfiguration& config, json& settings, json& ma
             return;
         }
         case RLAlgorithm::TD3: {
-            const auto& [total_timesteps, buffer_size, learning_starts, batch_size, learning_rate, gamma, tau,
-                         train_freq, gradient_steps, policy_delay, action_noise, action_noise_std,
-                         target_policy_noise, target_noise_clip, seed, normalize_observations, target_return,
-                         report_every, actor_warmup_updates] = config.td3;
+            const auto& [total_timesteps, buffer_size, learning_starts, batch_size, learning_rate, rate_schedule,
+                         final_rate, gamma, tau, train_freq, gradient_steps, policy_delay, action_noise,
+                         action_noise_std, target_policy_noise, target_noise_clip, seed, normalize_observations,
+                         target_return, report_every, actor_warmup_updates] = config.td3;
             settings = {CYXWIZ_PLAN(buffer_size),        CYXWIZ_PLAN(learning_starts),
                         CYXWIZ_PLAN(batch_size),         CYXWIZ_PLAN(learning_rate),
+                        CYXWIZ_PLAN(rate_schedule),      CYXWIZ_PLAN(final_rate),
                         CYXWIZ_PLAN(gamma),              CYXWIZ_PLAN(tau),
                         CYXWIZ_PLAN(train_freq),         CYXWIZ_PLAN(gradient_steps),
                         CYXWIZ_PLAN(policy_delay),       CYXWIZ_PLAN(action_noise),
                         CYXWIZ_PLAN(action_noise_std),   CYXWIZ_PLAN(target_policy_noise),
                         CYXWIZ_PLAN(target_noise_clip),  CYXWIZ_PLAN(seed),
-                        CYXWIZ_PLAN(normalize_observations)};
-            // Keep the original plan for checkpoints saved before warm-up existed.
-            if (actor_warmup_updates != 0) settings["actor_warmup_updates"] = actor_warmup_updates;
+                        CYXWIZ_PLAN(normalize_observations), CYXWIZ_PLAN(actor_warmup_updates)};
             may_change = {CYXWIZ_PLAN(total_timesteps), CYXWIZ_PLAN(target_return), CYXWIZ_PLAN(report_every)};
             return;
         }
         case RLAlgorithm::DQN: {
-            const auto& [total_timesteps, buffer_size, learning_starts, batch_size, learning_rate, gamma, tau,
-                         train_freq, gradient_steps, target_update_interval, exploration_fraction,
-                         exploration_initial_eps, exploration_final_eps, max_grad_norm, seed,
+            const auto& [total_timesteps, buffer_size, learning_starts, batch_size, learning_rate, rate_schedule,
+                         final_rate, gamma, tau, train_freq, gradient_steps, target_update_interval,
+                         exploration_fraction, exploration_initial_eps, exploration_final_eps, max_grad_norm, seed,
                          normalize_observations, target_return, report_every] = config.dqn;
             settings = {CYXWIZ_PLAN(buffer_size),             CYXWIZ_PLAN(learning_starts),
                         CYXWIZ_PLAN(batch_size),              CYXWIZ_PLAN(learning_rate),
+                        CYXWIZ_PLAN(rate_schedule),           CYXWIZ_PLAN(final_rate),
                         CYXWIZ_PLAN(gamma),                   CYXWIZ_PLAN(tau),
                         CYXWIZ_PLAN(train_freq),              CYXWIZ_PLAN(gradient_steps),
                         CYXWIZ_PLAN(target_update_interval),  CYXWIZ_PLAN(exploration_fraction),
@@ -249,6 +256,24 @@ void LearnerPlan(const RLTrainingConfiguration& config, json& settings, json& ma
     }
 }
 #undef CYXWIZ_PLAN
+
+// A plan's learner settings, each one it lacks at its default: a plan written
+// before a setting existed goes on with a graph that leaves it alone, and its
+// difference from one that does not is named. A plan without settings, or one
+// of no learner known here, is taken as it is.
+json SettingsWithDefaults(const json& plan) {
+    json settings = plan.value("settings", json::object());
+    if (!plan.contains("settings") || !settings.is_object()) return settings;
+    for (const RLAlgorithm algorithm : {RLAlgorithm::PPO, RLAlgorithm::SAC, RLAlgorithm::TD3, RLAlgorithm::DQN}) {
+        if (plan.value("learner", std::string()) != RLAlgorithmName(algorithm)) continue;
+        RLTrainingConfiguration defaults;
+        defaults.algorithm = algorithm;
+        json its_settings, may_change;
+        LearnerPlan(defaults, its_settings, may_change);
+        settings.insert(its_settings.begin(), its_settings.end());  // leaves the ones it has
+    }
+    return settings;
+}
 
 json PlanJson(const RLTrainingConfiguration& config) {
     const auto& info = config.environment;
@@ -637,7 +662,7 @@ std::vector<std::string> RunPlanDifferences(const std::string& saved_plan_json, 
                           Shown(now.value("learner", json())) + " now");
             return out;  // its settings are another learner's
         }
-        Differences(learner, saved.value("settings", json::object()), now.value("settings", json::object()), out);
+        Differences(learner, SettingsWithDefaults(saved), SettingsWithDefaults(now), out);
         Differences("the environment's", saved.value("environment", json::object()),
                     now.value("environment", json::object()), out);
         const json saved_networks = saved.value("networks", json::object()),

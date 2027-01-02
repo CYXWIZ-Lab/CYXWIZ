@@ -11,6 +11,7 @@
 #include "../../plugin/interfaces/i_environment_provider.h"
 #include "episode_terms.h"
 #include "policy_parts.h"
+#include "rate_schedule.h"
 #include "rl_common.h"
 #include "run_progress.h"
 #include "training_environment.h"
@@ -40,6 +41,8 @@ struct PpoConfig {
     int batch_size = 64;
     int n_epochs = 10;
     float learning_rate = 3e-4f;
+    RateSchedule rate_schedule = RateSchedule::Constant;  // how the rate moves (rate_schedule.h)
+    float final_rate = 0.0f;     // where a Linear schedule ends
     float adam_epsilon = 1e-5f;
     float gamma = 0.99f;
     float gae_lambda = 0.95f;
@@ -63,6 +66,7 @@ struct PpoUpdateMetrics {
     int episodes = 0;                 // finished so far
     float mean_episode_return = 0.0f; // over the last 100 episodes (NaN before the first)
     float mean_episode_length = 0.0f;
+    float learning_rate = 0.0f;       // the rate its gradient steps were taken with
     float loss = 0.0f;
     float policy_loss = 0.0f;
     float value_loss = 0.0f;

@@ -523,7 +523,8 @@ std::string ReportsDiffer(const TrainedPolicy& a, const TrainedPolicy& b) {
         const PpoUpdateMetrics& y = b.updates[i];
         if (x.update != y.update || x.timesteps != y.timesteps || x.episodes != y.episodes ||
             !Same(x.mean_episode_return, y.mean_episode_return) || !Same(x.loss, y.loss) ||
-            !Same(x.policy_loss, y.policy_loss) || !Same(x.value_loss, y.value_loss) || !Same(x.approx_kl, y.approx_kl) ||
+            !Same(x.learning_rate, y.learning_rate) || !Same(x.policy_loss, y.policy_loss) ||
+            !Same(x.value_loss, y.value_loss) || !Same(x.approx_kl, y.approx_kl) ||
             !Same(x.std, y.std))
             return "update " + std::to_string(x.update);
     }
@@ -532,9 +533,9 @@ std::string ReportsDiffer(const TrainedPolicy& a, const TrainedPolicy& b) {
         const OffPolicyUpdateMetrics& y = b.reports[i];
         if (x.report != y.report || x.timesteps != y.timesteps || x.updates != y.updates || x.episodes != y.episodes ||
             x.learning != y.learning || !Same(x.mean_episode_return, y.mean_episode_return) ||
-            !Same(x.critic_loss, y.critic_loss) || !Same(x.actor_loss, y.actor_loss) || !Same(x.mean_q, y.mean_q) ||
-            !Same(x.ent_coef, y.ent_coef) || !Same(x.exploration_rate, y.exploration_rate) ||
-            x.buffer_size != y.buffer_size)
+            !Same(x.learning_rate, y.learning_rate) || !Same(x.critic_loss, y.critic_loss) ||
+            !Same(x.actor_loss, y.actor_loss) || !Same(x.mean_q, y.mean_q) || !Same(x.ent_coef, y.ent_coef) ||
+            !Same(x.exploration_rate, y.exploration_rate) || x.buffer_size != y.buffer_size)
             return "report " + std::to_string(x.report);
     }
     return {};
