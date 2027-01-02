@@ -499,7 +499,7 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             const gui::MLNode* source = NodeById(nodes, config->field_node_id);
             card.details.emplace_back(LossComparesPairs(node->type) ? "Same item" : "Target",
                                       "'" + target->name + "' of '" +
-                                          (source ? source->name : std::string("the Data Input")) + "'" +
+                                          (source ? source->name : std::string("the Data Loader")) + "'" +
                                           (LossTargetsLog1p(node->parameters) ? ", as log(1 + target)" : ""));
         } else if (!config->HasFields() && LearnsItsInput(*config, *loss)) {
             const gui::MLNode* source = NodeById(nodes, config->data_source_node_id);

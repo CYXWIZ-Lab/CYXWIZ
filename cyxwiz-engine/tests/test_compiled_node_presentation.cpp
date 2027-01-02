@@ -161,10 +161,10 @@ void CheckUnknownShape() {
 // A loss on a pin of the Data Loader (TOFIX251 251.14): what it
 // averages over and what it compares with; a table run's loss shows neither.
 void CheckPaddedTargetLossCard() {
-    gui::MLNode speech;
-    speech.id = 1;
-    speech.name = "Speech";
-    speech.type = gui::NodeType::DataInput;
+    gui::MLNode loader;
+    loader.id = 1;
+    loader.name = "Loader";
+    loader.type = gui::NodeType::DataLoader;
     gui::MLNode loss;
     loss.id = 4;
     loss.name = "Durations loss";
@@ -172,7 +172,7 @@ void CheckPaddedTargetLossCard() {
     loss.parameters = {{"reduction", "mean"}, {"targets", "log1p"}};
     cyxwiz::TrainingConfiguration config;
     config.is_valid = true;
-    config.data_source_node_id = 1;
+    config.field_node_id = 1;
     config.loss_node_id = 4;
     cyxwiz::CompiledFieldPin durations;
     durations.name = "durations";
@@ -189,18 +189,18 @@ void CheckPaddedTargetLossCard() {
             if (name == key) return value;
         return std::string("(none)");
     };
-    const auto card = cyxwiz::BuildCompiledNodeCard({speech, loss}, {}, 4, inputs);
+    const auto card = cyxwiz::BuildCompiledNodeCard({loader, loss}, {}, 4, inputs);
     Check(detail(card, "Reduction") == "mean over the real steps of each row",
           "the durations loss averages over real steps: " + detail(card, "Reduction"));
-    Check(detail(card, "Target") == "'durations' of 'Speech', as log(1 + target)",
+    Check(detail(card, "Target") == "'durations' of 'Loader', as log(1 + target)",
           "it compares with log(1 + durations): " + detail(card, "Target"));
 
     config.fields.front().name = "audio";
     config.fields.front().type = cyxwiz::kSoundType;
     loss.parameters = {{"reduction", "sum"}};
-    const auto audio = cyxwiz::BuildCompiledNodeCard({speech, loss}, {}, 4, inputs);
+    const auto audio = cyxwiz::BuildCompiledNodeCard({loader, loss}, {}, 4, inputs);
     Check(detail(audio, "Reduction") == "sum over the real steps of each row" &&
-              detail(audio, "Target") == "'audio' of 'Speech'",
+              detail(audio, "Target") == "'audio' of 'Loader'",
           "the audio loss sums over real steps: " + detail(audio, "Reduction") + ", " + detail(audio, "Target"));
 
     config.fields.front().name = "speaker";
@@ -208,7 +208,7 @@ void CheckPaddedTargetLossCard() {
     config.fields.front().lengths_padded = false;
     loss.type = gui::NodeType::CrossEntropyLoss;
     loss.parameters = {};
-    const auto speaker = cyxwiz::BuildCompiledNodeCard({speech, loss}, {}, 4, inputs);
+    const auto speaker = cyxwiz::BuildCompiledNodeCard({loader, loss}, {}, 4, inputs);
     Check(detail(speaker, "Reduction") == "mean over every row", "the speaker loss averages over every row: " +
                                                                     detail(speaker, "Reduction"));
 
@@ -235,7 +235,7 @@ void CheckPaddedTargetLossCard() {
         made.losses = {compiled};
         cyxwiz::CompiledNodeInputs made_inputs = inputs;
         made_inputs.config = &made;
-        const auto made_card = cyxwiz::BuildCompiledNodeCard({speech, duration_loss, aligner}, {}, 4, made_inputs);
+        const auto made_card = cyxwiz::BuildCompiledNodeCard({loader, duration_loss, aligner}, {}, 4, made_inputs);
         Check(detail(made_card, "Reduction") == "mean over real tokens (the text lengths)",
               "a made target's loss averages over real tokens: " + detail(made_card, "Reduction"));
         Check(detail(made_card, "Target") == "Durations of 'Aligner', found while training, as log(1 + target)",
@@ -248,7 +248,7 @@ void CheckPaddedTargetLossCard() {
         gui::MLNode pitch_loss = duration_loss;
         pitch_loss.parameters = {{"reduction", "mean"}};
         made.losses.front().target_made_by.part = "pitch";
-        const auto pitch_card = cyxwiz::BuildCompiledNodeCard({speech, pitch_loss, average}, {}, 4, made_inputs);
+        const auto pitch_card = cyxwiz::BuildCompiledNodeCard({loader, pitch_loss, average}, {}, 4, made_inputs);
         Check(detail(pitch_card, "Target").rfind("Pitch per character of 'Average'", 0) == 0,
               "the pitch loss compares with the average: " + detail(pitch_card, "Target"));
     }
@@ -258,12 +258,12 @@ void CheckPaddedTargetLossCard() {
         sound.id = 8;
         sound.name = "Sound";
         sound.type = gui::NodeType::MelToAudio;
-        const auto sound_card = cyxwiz::BuildCompiledNodeCard({speech, loss, sound}, {}, 8, inputs);
+        const auto sound_card = cyxwiz::BuildCompiledNodeCard({loader, loss, sound}, {}, 8, inputs);
         Check(sound_card.role == "Speak only", "a Mel to Audio node says where it runs: " + sound_card.role);
     }
 
     config.fields.clear();
-    const auto table = cyxwiz::BuildCompiledNodeCard({speech, loss}, {}, 4, inputs);
+    const auto table = cyxwiz::BuildCompiledNodeCard({loader, loss}, {}, 4, inputs);
     Check(table.details.empty(), "a table run's loss card has no Reduction or Target row");
 
     // Several losses (TOFIX251 251.15): each card names its weight and the
@@ -287,14 +287,14 @@ void CheckPaddedTargetLossCard() {
     into_loss.from_node = 3;
     into_loss.to_node = 4;
     into_loss.to_pin = 41;
-    const auto several = cyxwiz::BuildCompiledNodeCard({speech, head, loss}, {into_loss}, 4, inputs);
+    const auto several = cyxwiz::BuildCompiledNodeCard({loader, head, loss}, {into_loss}, 4, inputs);
     Check(detail(several, "Weight") == "0.1 (the total is each loss times its weight)",
           "with several losses the card names the weight: " + detail(several, "Weight"));
     Check(detail(several, "Prediction") == "'Duration head', [7, 1] a sample",
           "and the head it reads: " + detail(several, "Prediction"));
     // One loss at another weight: the weight row only.
     config.losses = {first};
-    const auto weighted = cyxwiz::BuildCompiledNodeCard({speech, head, loss}, {into_loss}, 4, inputs);
+    const auto weighted = cyxwiz::BuildCompiledNodeCard({loader, head, loss}, {into_loss}, 4, inputs);
     Check(detail(weighted, "Weight") == "0.1 (the run trains and reports weight x loss)" &&
               detail(weighted, "Prediction") == "(none)",
           "one loss at weight 0.1: " + detail(weighted, "Weight"));
