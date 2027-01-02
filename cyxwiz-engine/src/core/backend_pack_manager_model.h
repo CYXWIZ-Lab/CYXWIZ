@@ -6,7 +6,9 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -63,6 +65,11 @@ struct BackendPackManagerRecord {
   std::string plugin_description;
   // When that manifest was generated (signed, UTC): which pack is newest.
   std::string plugin_words_utc;
+  // The plugin ids of the add-ons this plugin pack needs, from its signed
+  // manifest. Ids only: the Engine checks the versions at plugin start.
+  std::vector<std::string> plugin_requires;
+  // The same for the installed pack, which may be another one than pack_id.
+  std::vector<std::string> installed_requires;
   std::string pack_id;
   std::string installed_pack_id;
   std::string package_version;
@@ -135,13 +142,19 @@ struct BackendPackInstallerPlan {
   bool update_base = false;
   std::string base_pack_id;
   std::vector<std::string> pack_ids;
-  // Plugin packs (add-ons) to install or update; installed after the base
-  // and the backend packs, with no route qualification. A base update also
-  // queues the new base's pack of every installed add-on, so none is lost.
+  // Plugin packs (add-ons) to install or update, in install order
+  // (ResolveEffectiveSelection: the ticked ones and those they need);
+  // installed after the base and the backend packs, with no route
+  // qualification. A base update also queues the new base's pack of every
+  // installed add-on, so none is lost.
   std::vector<std::string> plugin_pack_ids;
   // The ones of plugin_pack_ids that are installed and damaged: repaired
   // from their signed pack (the helper's --plugin-pack-id with --repair).
   std::vector<std::string> repair_plugin_pack_ids;
+  // The ones of plugin_pack_ids that are there only because other add-ons
+  // need them: pack id -> the plugin ids of those add-ons
+  // (InstallerSelectedPack::needed_by).
+  std::map<std::string, std::vector<std::string>> needed_plugin_packs;
   std::vector<std::string> remove_pack_ids;
   std::vector<std::string> deactivate_backends;
   std::uint64_t download_size_bytes = 0;
@@ -201,6 +214,81 @@ FindAddOnPackForBase(const std::vector<BackendPackManagerRecord> &records,
                      const std::string &plugin_id,
                      const std::string &base_pack_id);
 
+// An add-on built for another CyxWiz Engine release than this installation's.
+bool IsBuiltForAnotherEngine(const BackendPackManagerRecord &record);
+
+// The pack an add-on's card shows, and its tick installs, when the catalog
+// lists several packs of one add-on: the update, else the installed one, else
+// the first one this installation can take, else the first deliverable one.
+// Packs installed for another CPU base are not offers. nullptr when the
+// catalog and the installation have none.
+const BackendPackManagerRecord *
+OfferedAddOnPack(const std::vector<BackendPackManagerRecord> &records,
+                 const std::string &plugin_id);
+
+// What an add-on's pack needs before the Engine can start it, through the
+// chain (A needs B, B needs C).
+struct AddOnNeeds {
+  // The packs to install with it: the needed add-ons that are not installed,
+  // are damaged, are installed for another CPU base, or have an update (a
+  // pack names no versions, so a needed add-on comes in the version the same
+  // signed catalog offers). One that is installed and loaded adds no pack.
+  std::vector<std::string> pack_ids;
+  // Every add-on it needs, installed or not.
+  std::set<std::string> plugin_ids;
+  // Why a need cannot be met, as the end of a sentence that starts with the
+  // add-on's name: "needs the Robot Worlds add-on, which the current signed
+  // release does not offer". Empty when all can. An add-on that needs itself,
+  // directly or through others, cannot be installed either.
+  std::string blocked;
+};
+
+// base_update: the CPU base update that is installed with it (FindBaseUpdate),
+// so that the needed packs are the new base's; nullptr otherwise.
+AddOnNeeds ResolveAddOnNeeds(
+    const std::vector<BackendPackManagerRecord> &records,
+    const BackendPackManagerRecord &pack,
+    const BackendPackManagerRecord *base_update = nullptr);
+
+// One pack an installation's plan takes.
+struct InstallerSelectedPack {
+  std::string pack_id;
+  // The user ticked it, or the CPU base update reinstalls it. False when only
+  // the need of another add-on selects it.
+  bool chosen = false;
+  // The plugin ids of the chosen add-ons that need it, through the chain:
+  // unticking those frees it.
+  std::vector<std::string> needed_by;
+};
+
+struct EffectiveInstallerSelection {
+  // The compute packs by pack id, then the add-ons in install order: an
+  // add-on after every add-on it needs, and by pack id where no need decides.
+  std::vector<InstallerSelectedPack> packs;
+  // Why a ticked add-on cannot be installed, as a sentence; empty when all can.
+  std::string blocked;
+  // A CPU base update only: the installed add-ons it reinstalls, and those it
+  // loses, because neither they nor an add-on they need has a pack for the
+  // new base (lost_by_need counts the second kind).
+  std::size_t kept_add_ons = 0;
+  std::size_t lost_add_ons = 0;
+  std::size_t lost_by_need = 0;
+
+  const InstallerSelectedPack *Find(const std::string &pack_id) const;
+};
+
+// What the user's own ticks install: those packs, the add-ons they need, and
+// with a CPU base update the installed add-ons' packs for the new base. The
+// one place that decides it: the plan, the cards and the summary all ask here,
+// so a tick is only ever stored as the user's own and an add-on stops being
+// selected with the add-on that needed it.
+EffectiveInstallerSelection ResolveEffectiveSelection(
+    const std::vector<BackendPackManagerRecord> &records,
+    const std::set<std::string> &ticked_pack_ids,
+    const BackendPackManagerRecord *base_update = nullptr);
+
+// selection.pack_ids are the user's own ticks; the plan takes what they
+// install (ResolveEffectiveSelection).
 BackendPackInstallerPlan BuildBackendPackInstallerPlan(
     const BackendPackInstallerSelection &selection,
     const std::vector<BackendPackManagerRecord> &catalog_records,

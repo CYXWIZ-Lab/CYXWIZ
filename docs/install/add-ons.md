@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: install
-last_reviewed: 2026-12-03
+last_reviewed: 2027-01-02
 related:
   - gpu-packs.md
   - update-and-uninstall.md
@@ -36,6 +36,9 @@ heading sits below the compute cards.
    appears in the installation summary. Packs the profile already included
    stay selected.
 2. Choose **Review & install**, then **Apply changes**.
+
+An add-on that needs another one selects it too: see
+[Add-ons that need another add-on](#add-ons-that-need-another-add-on).
 
 Neither **Recommended** nor **CPU only** installs an add-on: you choose it.
 **CPU only** never removes an installed add-on.
@@ -66,14 +69,15 @@ without them passes nothing, and the installer uses its own catalog.
 | After the Engine update | Not installed while a CPU Engine update is pending: install the update first, then add it |
 | Needs Engine update | It is built for another CyxWiz Engine release: update the CPU Engine first, then add it |
 | Needs reinstall | It was installed for another CyxWiz Engine release, so the Engine no longer loads it. Tick it to install the version for this release, or uninstall it |
-| Unavailable | Its signed details could not be verified, or the release does not offer it |
+| Unavailable | Its signed details could not be verified, the release does not offer it, or an add-on it needs cannot be installed. The card says which |
 | Not published | No signed package for this platform and release (macOS and Linux today) |
 
-The card shows the version, the download size, and the third-party licences
-the package includes (for MuJoCo: MuJoCo by Google DeepMind, Apache-2.0, and
-the Gymnasium task models, MIT). Third parties the installer has no wording
-for are counted, the first three by the name the signed package gives them.
-The licence files are in the package's
+The card shows the version, the download size, what the add-on requires (the
+CPU Engine, then any other add-on by name), and the third-party licences the
+package includes (for MuJoCo: MuJoCo by Google DeepMind, Apache-2.0, and the
+Gymnasium task models, MIT). Third parties the installer has no wording for
+are counted, the first three by the name the signed package gives them. The
+licence files are in the package's
 `THIRD_PARTY_LICENSES` folder; the package's `LICENSE` file is the add-on's
 own licence (for Simulation (MuJoCo): Apache-2.0). In the Engine, **Details** lists the pack id,
 the plugin id, the CPU Engine it is built for and the licence files.
@@ -85,6 +89,39 @@ loads the add-on). In the Engine this runs in the background: the card says
 **Details** lists **Files** and **Checked**. When the trust file cannot be read
 the card says so and the add-on is not called damaged.
 
+## Add-ons that need another add-on
+
+An add-on can need another one to work. The **Requires** part of its card
+names it, after the CPU Engine. In the examples here, an add-on called World
+Editor needs one called Robot Worlds.
+
+When you tick World Editor:
+
+- Robot Worlds is selected with it, and so is any add-on that Robot Worlds
+  needs in turn. The card says *Installs together with Robot Worlds, which it
+  needs.*
+- The box of Robot Worlds is held: it is ticked and faded, and you cannot
+  untick it. Its card says *Selected because World Editor needs it. To leave
+  it out, untick World Editor first.*
+- The installation summary lists *Robot Worlds (needed by World Editor)*. The
+  list is in install order: a needed add-on installs first, and if it fails,
+  the add-on that needs it is not installed.
+
+When you untick World Editor, Robot Worlds is unticked with it, unless you
+ticked Robot Worlds yourself.
+
+A needed add-on that is installed already is not downloaded again. When it is
+damaged, has an update, or was installed for another CyxWiz Engine release,
+it is repaired, updated or reinstalled in the same run.
+
+When a needed add-on cannot be installed, the add-on that needs it cannot be
+ticked either. Its card names the missing one and says why, for example that
+the current signed release does not offer it.
+
+A package names the add-ons it needs, not their versions. The Engine checks
+the versions when it starts: an add-on whose need is not met does not start,
+and the [Plugin Manager](../main-window/plugin-manager.md) shows the reason.
+
 ## When the CPU Engine is updated
 
 An add-on is built for one CPU Engine release. An update of the CPU Engine
@@ -94,6 +131,11 @@ card reads **Comes with the Engine update**. When the new release has no
 version of an add-on yet, a warning at the top of the summary and on its card
 says the Engine will stop loading it; after the update its card shows
 **Needs reinstall** and keeps **Uninstall add-on**.
+
+When the new version of an installed add-on needs one you do not have, the
+update installs that one too. When an add-on it needs has no version for the
+new release yet, the update does not reinstall it either, and the warning
+counts it.
 
 An add-on that is not installed cannot be added in the same run as a CPU
 Engine update: its card reads **After the Engine update** and cannot be

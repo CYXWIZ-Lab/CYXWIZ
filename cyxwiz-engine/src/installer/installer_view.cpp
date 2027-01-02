@@ -7,6 +7,7 @@
 #include "gui/pack_tone_colour.h"
 #include "gui/ui_buttons.h"
 #include "gui/ui_tokens.h"
+#include "gui/ui_widgets.h"
 
 #include <imgui.h>
 
@@ -136,8 +137,11 @@ void EnterCustomSelection(InstallerViewState &state,
 // theme's field fill is a step off the canvas, about the card's own tone, so
 // the box takes the button fills of the card (theme tokens) and reads as a
 // box. One that cannot change keeps its whole box and shows its mark in the
-// muted text colour instead of fading out.
-bool CardCheckbox(bool *value, bool enabled) {
+// muted text colour instead of fading out. One that another add-on holds
+// (held) fades as a whole, its mark in its own colour: it is selected, and
+// another box decides it.
+bool CardCheckbox(bool *value, bool enabled, bool held = false) {
+  constexpr float kHeldAlpha = 0.55f;
   const auto &t = cyxwiz::ui::CurrentTokens();
   ImVec4 fill, hover, active;
   cyxwiz::ui::ButtonFills(ImGui::GetStyleColorVec4(ImGuiCol_ChildBg), &fill,
@@ -145,14 +149,15 @@ bool CardCheckbox(bool *value, bool enabled) {
   ImGui::PushStyleColor(ImGuiCol_FrameBg, fill);
   ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, enabled ? hover : fill);
   ImGui::PushStyleColor(ImGuiCol_FrameBgActive, enabled ? active : fill);
-  if (!enabled)
+  const bool muted = !enabled && !held;
+  if (muted)
     ImGui::PushStyleColor(ImGuiCol_CheckMark, t.text_dim);
-  ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, held ? kHeldAlpha : 1.0f);
   ImGui::BeginDisabled(!enabled);
   const bool changed = ImGui::Checkbox("##selected", value);
   ImGui::EndDisabled();
   ImGui::PopStyleVar();
-  ImGui::PopStyleColor(enabled ? 3 : 4);
+  ImGui::PopStyleColor(muted ? 4 : 3);
   return changed;
 }
 
@@ -264,13 +269,17 @@ void RenderWorkloads(InstallerViewState &state,
   }
   ImGui::Dummy(ImVec2(0.0f, 14.0f));
   ImGui::Text("What will be installed");
+  // The user's ticks with the add-ons those need, as the plan has them.
+  const auto selected =
+      state.choice == BackendPackInstallChoice::Custom
+          ? ResolveEffectiveSelection(catalog.records, state.custom_selection)
+          : EffectiveInstallerSelection{};
   for (const auto &record : catalog.records) {
     const bool included =
         record.backend == "cpu" ||
         (state.choice == BackendPackInstallChoice::Recommended &&
          IsBackendPackRecommended(record)) ||
-        (state.choice == BackendPackInstallChoice::Custom &&
-         state.custom_selection.contains(record.pack_id));
+        selected.Find(record.pack_id) != nullptr;
     if (!included)
       continue;
     if (IsAddOn(record)) {
@@ -301,7 +310,9 @@ void RenderAddOnCard(InstallerViewState &state,
                         ImGuiChildFlags_AlwaysUseWindowPadding,
                     ImGuiWindowFlags_NoScrollbar);
   bool checked = card.checked;
-  if (CardCheckbox(&checked, card.can_select && !operation_running)) {
+  // Only the user's own ticks are stored: what they bring along follows them.
+  if (CardCheckbox(&checked, card.can_select && !operation_running,
+                   card.held)) {
     EnterCustomSelection(state, catalog);
     if (checked)
       state.custom_selection.insert(card.pack_id);
@@ -309,6 +320,7 @@ void RenderAddOnCard(InstallerViewState &state,
       state.custom_selection.erase(card.pack_id);
   }
   const float indent = ImGui::GetItemRectSize().x + style.ItemSpacing.x;
+  cyxwiz::ui::Tooltip(card.box_tooltip.c_str());
   ImGui::SameLine();
   ImGui::TextColored(t.accent_text, "%s", ICON_FA_CUBE);
   ImGui::SameLine();
@@ -330,6 +342,10 @@ void RenderAddOnCard(InstallerViewState &state,
     ImGui::TextDisabled("%s", card.description.c_str());
   if (!card.facts.empty())
     ImGui::TextDisabled("%s", card.facts.c_str());
+  for (const auto *note : {&card.held_note, &card.needs_note}) {
+    if (!note->empty())
+      ImGui::TextColored(t.accent_text, "%s", note->c_str());
+  }
   if (!card.explanation.empty()) {
     const bool warn = card.status == AddOnCardStatus::NeedsEngineUpdate ||
                       card.status == AddOnCardStatus::NeedsReinstall ||

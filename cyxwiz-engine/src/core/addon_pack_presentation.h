@@ -41,9 +41,13 @@ struct AddOnCardView {
     std::string title;               // "Simulation (MuJoCo)"
     std::string description;
     std::string facts;               // "Version 1  |  3.2 MiB  |  Requires: ..."
+    // Why its box is held, and what ticking it brings along; both empty for
+    // an add-on that none needs and that needs none.
+    std::string held_note;           // "Selected because World Editor needs it. ..."
+    std::string needs_note;          // "Installs together with Robot Worlds, which it needs."
     std::string explanation;         // what happens next, in words
     std::string licence;             // third-party licences in the pack
-    std::string action_hint;         // a warning line (an update to select, a loss)
+    std::string action_hint;         // a warning line (an update to select, a loss, an unmet need)
     std::string error;               // why signed metadata could not be read
     std::string files_note;          // muted: its files are being checked, or could not be
     AddOnCardStatus status = AddOnCardStatus::Optional;
@@ -51,9 +55,15 @@ struct AddOnCardView {
     InstallerPackPresentationTone tone = InstallerPackPresentationTone::Neutral;
     bool checked = false;            // the card's checkbox
     bool can_select = false;         // the checkbox can change
+    // A ticked add-on needs this one: its box is drawn ticked, faded, and
+    // cannot change.
+    bool held = false;
     // Why the checkbox cannot change, shown on the card in muted text; empty
-    // when the explanation already says why.
+    // when another line of the card already says why.
     std::string select_disabled_reason;
+    // The checkbox's hover text: why it is held or unavailable, or what
+    // ticking it brings along.
+    std::string box_tooltip;
     bool can_install = false;        // Engine: Install add-on... (opens the installer)
     bool can_repair = false;         // Engine: Repair add-on... (opens the installer, ticked)
     bool can_uninstall = false;      // Uninstall add-on
@@ -66,27 +76,31 @@ struct AddOnCardView {
 enum class AddOnCardContext { Installer, EngineManager };
 
 // Cards for the known add-ons (in order), then for any other plugin pack the
-// catalog or the installation holds. selected_pack_ids are the packs ticked
-// for installation. mode is the installation's (the Engine, which runs from
-// an installation, passes Maintenance): only Maintenance updates the CPU base.
+// catalog or the installation holds. ticked_pack_ids are the packs the user
+// ticked for installation; the cards show what that installs, with the add-ons
+// those need (ResolveEffectiveSelection). mode is the installation's (the
+// Engine, which runs from an installation, passes Maintenance): only
+// Maintenance updates the CPU base.
 std::vector<AddOnCardView> BuildAddOnCards(
     const std::vector<BackendPackManagerRecord>& records,
-    const std::set<std::string>& selected_pack_ids, AddOnCardContext context,
+    const std::set<std::string>& ticked_pack_ids, AddOnCardContext context,
     CyxWizInstallerMode mode);
 
 // The installer summary's lines for the add-ons a plan installs: each one's
-// name, and what happens to it when it is installed already ("Simulation
-// (MuJoCo), reinstalled for the new CPU Engine", "..., repaired"). Plan order.
+// name, what happens to it when it is installed already ("Simulation
+// (MuJoCo), reinstalled for the new CPU Engine", "..., repaired"), and who
+// needs it when nothing else selected it ("Robot Worlds (needed by World
+// Editor)"). Plan order, which is the install order.
 std::vector<std::string> PlannedAddOnLines(
     const BackendPackInstallerPlan& plan,
     const std::vector<BackendPackManagerRecord>& records);
 
 // The summary's add-on lines: the plan's (PlannedAddOnLines) when it is
-// valid; when the plan is refused, the ticked add-ons by name, so the summary
-// still shows what was asked for. Selection order.
+// valid; when the plan is refused, the ticked add-ons and those they need by
+// name, so the summary still shows what was asked for. Install order.
 std::vector<std::string> SummaryAddOnLines(
     const BackendPackInstallerPlan& plan,
-    const std::vector<std::string>& selected_pack_ids,
+    const std::vector<std::string>& ticked_pack_ids,
     const std::vector<BackendPackManagerRecord>& records);
 
 // The pack the installer ticks for `--select <id>`: an add-on named by its

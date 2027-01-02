@@ -2,6 +2,7 @@
 #include "join_words.h"
 
 #include <algorithm>
+#include <cctype>
 #include <string_view>
 
 namespace cyxwiz {
@@ -91,25 +92,36 @@ bool IsAddOn(const BackendPackManagerRecord& record) {
     return record.pack_kind == BackendPackRecordKind::Plugin;
 }
 
-// The record a card shows when the catalog lists several packs of one add-on:
-// the update, else the installed one, else the first one this installation
-// can take, else the first deliverable one.
-const BackendPackManagerRecord* PickRecord(
-    const std::vector<const BackendPackManagerRecord*>& candidates) {
-    if (candidates.empty()) return nullptr;
-    for (const auto* record : candidates) {
-        if (record->update_available) return record;
+// Add-ons by plugin id, as every screen names them.
+std::vector<std::string> Titles(
+    const std::vector<BackendPackManagerRecord>& records,
+    const std::vector<std::string>& plugin_ids) {
+    std::vector<std::string> titles;
+    for (const auto& plugin_id : plugin_ids) {
+        titles.push_back(AddOnWordsFor(records, plugin_id).title);
     }
-    for (const auto* record : candidates) {
-        if (record->installed && record->active) return record;
-    }
-    for (const auto* record : candidates) {
-        if (IsBackendPackSelectableForInstaller(*record)) return record;
-    }
-    for (const auto* record : candidates) {
-        if (record->delivery_metadata_available) return record;
-    }
-    return candidates.front();
+    return titles;
+}
+
+// "A needs X", "A and B need X".
+std::string NeedWords(const std::vector<std::string>& needing,
+                      const std::string& needed) {
+    return JoinWords(needing) + (needing.size() == 1 ? " needs " : " need ") +
+           needed;
+}
+
+// A reason that ResolveAddOnNeeds gives without its subject, as a sentence of
+// its own on the add-on's card.
+std::string BlockedSentence(std::string blocked) {
+    blocked.front() = static_cast<char>(
+        std::toupper(static_cast<unsigned char>(blocked.front())));
+    return blocked + ".";
+}
+
+// " (needed by A)": why an add-on nobody ticked is in the list.
+std::string NeededBy(const std::vector<BackendPackManagerRecord>& records,
+                     const std::vector<std::string>& plugin_ids) {
+    return " (needed by " + JoinWords(Titles(records, plugin_ids)) + ")";
 }
 
 void AddDetail(std::vector<AddOnDetail>& details, std::string key,
@@ -117,30 +129,26 @@ void AddDetail(std::vector<AddOnDetail>& details, std::string key,
     if (!value.empty()) details.emplace_back(std::move(key), std::move(value));
 }
 
-// Version, size and the Engine it needs: this release, or the CPU Engine
-// update the plan installs with it.
-std::string Facts(const BackendPackManagerRecord& record, bool for_base_update) {
+// Version, size and what it needs: the Engine (this release, or the CPU
+// Engine update the plan installs with it), then the add-ons by name.
+std::string Facts(const BackendPackManagerRecord& record, bool for_base_update,
+                  const std::vector<BackendPackManagerRecord>& records) {
     std::string facts = "Version " + (record.package_version.empty()
                                           ? std::string("unavailable")
                                           : record.package_version);
     if (record.download_size_bytes > 0) {
         facts += "  |  " + FormatBackendPackByteSize(record.download_size_bytes);
     }
+    std::vector<std::string> required;
     if (!record.companion_base_id.empty()) {
-        facts += for_base_update ? "  |  Requires: the CPU Engine update"
-                                 : "  |  Requires: CPU Engine (this release)";
+        required.emplace_back(for_base_update ? "the CPU Engine update"
+                                              : "CPU Engine (this release)");
     }
+    for (auto& title : Titles(records, record.plugin_requires)) {
+        required.push_back(std::move(title));
+    }
+    if (!required.empty()) facts += "  |  Requires: " + Join(required, ", ");
     return facts;
-}
-
-bool BuiltForAnotherEngine(const BackendPackManagerRecord& record) {
-    return record.compatibility &&
-           record.compatibility->eligibility ==
-               runtime::BackendPackEligibility::Incompatible &&
-           (record.compatibility->rule ==
-                runtime::BackendPackCompatibilityRule::CompanionBase ||
-            record.compatibility->rule ==
-                runtime::BackendPackCompatibilityRule::RuntimeSet);
 }
 
 // The installed add-on against the catalog's pack, in add-on words (the
@@ -160,7 +168,7 @@ std::string AddOnUpdateWords(const BackendPackManagerRecord& record) {
         case Disposition::Unknown:
             break;
     }
-    if (BuiltForAnotherEngine(record)) {
+    if (IsBuiltForAnotherEngine(record)) {
         return "The catalog's version is built for a different CyxWiz Engine "
                "release, so the installed version stays until the CPU Engine "
                "is updated.";
@@ -184,8 +192,7 @@ void Status(AddOnCardView& card, AddOnCardStatus status, std::string text,
 // and always Uninstall add-on for the old pack.
 void BuildReinstallCard(AddOnCardView& card,
                         const BackendPackManagerRecord& record,
-                        const BackendPackManagerRecord& stale,
-                        const std::set<std::string>& selected_pack_ids) {
+                        const BackendPackManagerRecord& stale, bool picked) {
     card.can_uninstall = true;
     card.checked = false;
     card.can_select = false;
@@ -198,7 +205,7 @@ void BuildReinstallCard(AddOnCardView& card,
     }
     const bool reinstallable = !own_record &&
                                IsBackendPackSelectableForInstaller(record) &&
-                               !BuiltForAnotherEngine(record);
+                               !IsBuiltForAnotherEngine(record);
     if (!reinstallable) {
         Status(card, AddOnCardStatus::NeedsReinstall, "Needs reinstall",
                InstallerPackPresentationTone::Warning);
@@ -210,7 +217,6 @@ void BuildReinstallCard(AddOnCardView& card,
             "Uninstall add-on removes its files.";
         return;
     }
-    const bool picked = selected_pack_ids.contains(record.pack_id);
     Status(card, AddOnCardStatus::NeedsReinstall,
            picked ? "Reinstall selected" : "Needs reinstall",
            picked ? InstallerPackPresentationTone::Accent
@@ -249,6 +255,28 @@ void BuildBaseUpdateCard(AddOnCardView& card, AddOnCardContext context) {
     card.can_select = false;
     card.can_install = false;
     card.can_uninstall = true;
+}
+
+// An add-on that is not installed, which the CPU base update brings along
+// because an installed one needs it from the new base on.
+void BuildNeededByBaseUpdateCard(AddOnCardView& card, AddOnCardContext context,
+                                 const std::vector<std::string>& needing) {
+    const std::string who =
+        JoinWords(needing) + (needing.size() == 1 ? " needs it." : " need it.");
+    if (context == AddOnCardContext::Installer) {
+        Status(card, AddOnCardStatus::WithEngineUpdate,
+               "Comes with the Engine update",
+               InstallerPackPresentationTone::Accent);
+        card.explanation = "Installed with the CPU Engine update because " + who;
+    } else {
+        Status(card, AddOnCardStatus::WithEngineUpdate,
+               "CPU Engine update available",
+               InstallerPackPresentationTone::Accent);
+        card.explanation =
+            "A CPU Engine update is available. The CyxWiz Installer installs "
+            "this add-on with it, because " + who;
+    }
+    card.checked = true;
 }
 
 // An add-on not installed while a CPU base update is pending: the plan
@@ -350,14 +378,77 @@ void BuildInstalledCard(AddOnCardView& card) {
     card.can_uninstall = true;
 }
 
+// What an add-on that can be ticked has to do with others: a need that cannot
+// be met makes its box unavailable, a ticked add-on that needs it holds the
+// box, and its own needs are installed with it. selected: its place in what
+// the ticks install, or nullptr.
+void ApplyNeeds(AddOnCardView& card, const BackendPackManagerRecord& record,
+                const InstallerSelectedPack* selected,
+                const std::vector<BackendPackManagerRecord>& records,
+                AddOnCardContext context) {
+    const auto needs = ResolveAddOnNeeds(records, record);
+    if (!needs.blocked.empty()) {
+        card.box_tooltip = BlockedSentence(needs.blocked);
+        card.action_hint.clear();
+        card.can_install = false;
+        card.can_repair = false;
+        // A tick that was possible before the catalog changed can be taken
+        // back: the plan is refused while it stands.
+        card.can_select = selected != nullptr;
+        if (card.status == AddOnCardStatus::Optional ||
+            card.status == AddOnCardStatus::Selected) {
+            Status(card, AddOnCardStatus::Unavailable, "Unavailable",
+                   InstallerPackPresentationTone::Danger);
+            card.explanation = card.box_tooltip;
+            return;
+        }
+        if (card.status == AddOnCardStatus::NeedsReinstall) {
+            card.explanation =
+                "Installed for another CyxWiz Engine release, so the Engine no "
+                "longer loads it.";
+        }
+        card.action_hint = card.box_tooltip;
+        return;
+    }
+    if (selected && !selected->needed_by.empty()) {
+        const auto needing = Titles(records, selected->needed_by);
+        const std::string untick = "untick " + JoinWords(needing) + " first.";
+        card.held = true;
+        card.can_select = false;
+        card.held_note = "Selected because " + JoinWords(needing) +
+                         (needing.size() == 1 ? " needs" : " need") +
+                         " it. To leave it out, " + untick;
+        card.box_tooltip =
+            NeedWords(needing, card.title) + ". U" + untick.substr(1);
+    }
+    if (needs.pack_ids.empty()) return;
+    std::vector<std::string> plugin_ids;
+    for (const auto& pack_id : needs.pack_ids) {
+        const auto needed = std::find_if(
+            records.begin(), records.end(), [&](const auto& candidate) {
+                return IsAddOn(candidate) && candidate.pack_id == pack_id;
+            });
+        plugin_ids.push_back(needed->plugin_id);
+    }
+    const std::string names = JoinWords(Titles(records, plugin_ids));
+    const std::string add_ons =
+        names + (plugin_ids.size() == 1 ? " add-on" : " add-ons");
+    card.needs_note =
+        selected ? "Installs together with " + names + ", which it needs."
+        : context == AddOnCardContext::Installer
+            ? "Needs the " + add_ons + ": ticking this also selects " + names + "."
+            : "Needs the " + add_ons + ": the CyxWiz Installer selects " + names +
+                  " with it.";
+}
+
 // base_update: the CPU base update the plan applies (the Installer) or that
-// is available (the Engine), or nullptr.
+// is available (the Engine), or nullptr. selection: what the ticks install.
 AddOnCardView BuildCard(const std::string& plugin_id,
                         const BackendPackManagerRecord* record,
                         const BackendPackManagerRecord* stale,
                         const BackendPackManagerRecord* base_update,
                         const std::vector<BackendPackManagerRecord>& records,
-                        const std::set<std::string>& selected_pack_ids,
+                        const EffectiveInstallerSelection& selection,
                         AddOnCardContext context) {
     AddOnCardView card;
     card.key = plugin_id;
@@ -383,18 +474,24 @@ AddOnCardView BuildCard(const std::string& plugin_id,
     }
 
     // The installed pack, and the add-on's pack for the new base of a CPU
-    // base update: the card then shows that one.
+    // base update: the card then shows that one. An installed add-on whose
+    // needs the new base cannot meet is not reinstalled, as if it had none.
     const BackendPackManagerRecord* installed =
         stale ? stale : (record->installed ? record : nullptr);
     const BackendPackManagerRecord* next =
         base_update
             ? FindAddOnPackForBase(records, plugin_id, base_update->pack_id)
             : nullptr;
+    std::string next_blocked;
+    if (next && installed) {
+        next_blocked = ResolveAddOnNeeds(records, *next, base_update).blocked;
+        if (!next_blocked.empty()) next = nullptr;
+    }
     if (next) record = next;
 
     card.pack_id = record->pack_id;
     if (installed) card.installed_pack_id = installed->installed_pack_id;
-    card.facts = Facts(*record, next != nullptr);
+    card.facts = Facts(*record, next != nullptr, records);
     card.licence = LicenceLine(record->licenses);
     card.error = record->delivery_metadata_error;
     AddDetail(card.details, "Pack", record->pack_id);
@@ -446,12 +543,21 @@ AddOnCardView BuildCard(const std::string& plugin_id,
         return card;
     }
     // The plan refuses an add-on for the old base during a base update.
+    const auto* selected = selection.Find(record->pack_id);
     if (base_update && !installed) {
-        BuildAfterBaseUpdateCard(card, context, next != nullptr);
+        if (next && selected && !selected->needed_by.empty()) {
+            BuildNeededByBaseUpdateCard(card, context,
+                                        Titles(records, selected->needed_by));
+        } else {
+            BuildAfterBaseUpdateCard(card, context, next != nullptr);
+        }
         return card;
     }
     if (stale) {
-        BuildReinstallCard(card, *record, *stale, selected_pack_ids);
+        BuildReinstallCard(card, *record, *stale, selected != nullptr);
+        if (!base_update && card.can_select) {
+            ApplyNeeds(card, *record, selected, records, context);
+        }
         return card;
     }
     // The base update has no pack of this add-on for the new base.
@@ -465,16 +571,21 @@ AddOnCardView BuildCard(const std::string& plugin_id,
                 : "A CPU Engine update is available. Once it is installed, "
                   "the Engine stops loading this add-on until a version for "
                   "the new Engine is published. You can uninstall it.";
+        if (!next_blocked.empty()) {
+            card.action_hint =
+                BlockedSentence(next_blocked) + " " + card.action_hint;
+        }
         return card;
     }
 
     const bool selectable = IsBackendPackSelectableForInstaller(*record);
-    const bool picked = selected_pack_ids.contains(record->pack_id);
+    const bool picked = selected != nullptr;
 
     // Damaged: the installed pack itself (not an update to another pack).
     if (record->installed && record->active && !record->update_available &&
         IsDamagedAddOn(*record)) {
         BuildDamagedCard(card, *record, picked, selectable, context);
+        if (selectable) ApplyNeeds(card, *record, selected, records, context);
         return card;
     }
 
@@ -507,13 +618,14 @@ AddOnCardView BuildCard(const std::string& plugin_id,
             card.action_hint =
                 "Select this add-on to review and install its signed update.";
         }
+        if (selectable) ApplyNeeds(card, *record, selected, records, context);
         return card;
     }
     if (record->installed) {
         BuildInstalledCard(card);
         return card;
     }
-    if (BuiltForAnotherEngine(*record)) {
+    if (IsBuiltForAnotherEngine(*record)) {
         Status(card, AddOnCardStatus::NeedsEngineUpdate, "Needs Engine update",
                InstallerPackPresentationTone::Warning);
         card.facts.clear();
@@ -552,6 +664,7 @@ AddOnCardView BuildCard(const std::string& plugin_id,
     card.checked = picked;
     card.can_select = true;
     card.can_install = true;
+    ApplyNeeds(card, *record, selected, records, context);
     return card;
 }
 
@@ -559,7 +672,7 @@ AddOnCardView BuildCard(const std::string& plugin_id,
 
 std::vector<AddOnCardView> BuildAddOnCards(
     const std::vector<BackendPackManagerRecord>& records,
-    const std::set<std::string>& selected_pack_ids, AddOnCardContext context,
+    const std::set<std::string>& ticked_pack_ids, AddOnCardContext context,
     CyxWizInstallerMode mode) {
     std::vector<std::string> plugin_ids = KnownAddOnPluginIds();
     for (const auto& record : records) {
@@ -570,24 +683,28 @@ std::vector<AddOnCardView> BuildAddOnCards(
         }
     }
     const auto* base_update = FindBaseUpdate(records, mode);
+    const auto selection =
+        ResolveEffectiveSelection(records, ticked_pack_ids, base_update);
     std::vector<AddOnCardView> cards;
     cards.reserve(plugin_ids.size());
     for (const auto& plugin_id : plugin_ids) {
         // A pack installed for another base is kept apart: the card shows
         // this base's pack and offers to uninstall the old one.
-        std::vector<const BackendPackManagerRecord*> candidates;
-        const BackendPackManagerRecord* stale = nullptr;
-        for (const auto& record : records) {
-            if (!IsAddOn(record) || record.plugin_id != plugin_id) continue;
-            if (record.installed_for_other_base) {
-                stale = &record;
-            } else {
-                candidates.push_back(&record);
-            }
+        const auto stale = std::find_if(
+            records.begin(), records.end(), [&](const auto& record) {
+                return IsAddOn(record) && record.plugin_id == plugin_id &&
+                       record.installed_for_other_base;
+            });
+        auto& card = cards.emplace_back(
+            BuildCard(plugin_id, OfferedAddOnPack(records, plugin_id),
+                      stale == records.end() ? nullptr : &*stale, base_update,
+                      records, selection, context));
+        if (card.box_tooltip.empty()) {
+            card.box_tooltip = card.can_select ? card.needs_note
+                               : !card.select_disabled_reason.empty()
+                                   ? card.select_disabled_reason
+                                   : card.explanation;
         }
-        cards.push_back(BuildCard(plugin_id, PickRecord(candidates), stale,
-                                  base_update, records, selected_pack_ids,
-                                  context));
     }
     return cards;
 }
@@ -624,6 +741,10 @@ std::vector<std::string> PlannedAddOnLines(
                         ? ", reinstalled for this CPU Engine"
                         : ", updated";
         }
+        const auto needed = plan.needed_plugin_packs.find(pack_id);
+        if (needed != plan.needed_plugin_packs.end()) {
+            line += NeededBy(records, needed->second);
+        }
         lines.push_back(std::move(line));
     }
     return lines;
@@ -631,18 +752,21 @@ std::vector<std::string> PlannedAddOnLines(
 
 std::vector<std::string> SummaryAddOnLines(
     const BackendPackInstallerPlan& plan,
-    const std::vector<std::string>& selected_pack_ids,
+    const std::vector<std::string>& ticked_pack_ids,
     const std::vector<BackendPackManagerRecord>& records) {
     if (plan.valid) return PlannedAddOnLines(plan, records);
     std::vector<std::string> lines;
-    for (const auto& pack_id : selected_pack_ids) {
+    const auto selection = ResolveEffectiveSelection(
+        records, {ticked_pack_ids.begin(), ticked_pack_ids.end()});
+    for (const auto& selected : selection.packs) {
         const auto record = std::find_if(
             records.begin(), records.end(), [&](const auto& candidate) {
-                return IsAddOn(candidate) && candidate.pack_id == pack_id;
+                return IsAddOn(candidate) && candidate.pack_id == selected.pack_id;
             });
-        if (record != records.end()) {
-            lines.push_back(AddOnWordsFor(records, record->plugin_id).title);
-        }
+        if (record == records.end()) continue;
+        lines.push_back(AddOnWordsFor(records, record->plugin_id).title +
+                        (selected.chosen ? std::string{}
+                                         : NeededBy(records, selected.needed_by)));
     }
     return lines;
 }

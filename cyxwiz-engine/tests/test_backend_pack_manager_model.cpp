@@ -1191,6 +1191,58 @@ void TestInstallerAddOnExecution() {
         "A damaged add-on goes to the helper's repair, the others to install");
 }
 
+// The plan installs a needed add-on before the one that needs it, and stops
+// before the second when the first fails.
+void TestPlanInstallsByNeed() {
+  const auto add_on = [](const std::string &name,
+                         std::vector<std::string> needs) {
+    cyxwiz::BackendPackManagerRecord record;
+    record.pack_kind = cyxwiz::BackendPackRecordKind::Plugin;
+    record.plugin_id = "com.example." + name;
+    record.pack_id = name + "-v1";
+    record.plugin_requires = std::move(needs);
+    record.catalog_support = cyxwiz::BackendPackCatalogSupport::Supported;
+    record.delivery_metadata_available = true;
+    record.download_size_bytes = 10;
+    record.compatibility.emplace();
+    record.compatibility->eligibility =
+        cyxwiz::runtime::BackendPackEligibility::Compatible;
+    record.compatibility->install_recommendation = cyxwiz::runtime::
+        BackendPackInstallRecommendation::AvailableAfterVerification;
+    return record;
+  };
+  // The list is in no helpful order, and neither are the pack ids
+  std::vector records{add_on("a-tools", {"com.example.m-editor"}),
+                      add_on("b-alone", {}),
+                      add_on("m-editor", {"com.example.z-worlds"}),
+                      add_on("z-worlds", {})};
+  cyxwiz::BackendPackInstallerSelection selection;
+  selection.valid = true;
+  selection.pack_ids = {"a-tools-v1", "b-alone-v1"};
+  const std::vector<std::string> expected{"b-alone-v1", "z-worlds-v1",
+                                          "m-editor-v1", "a-tools-v1"};
+  const auto plan = cyxwiz::BuildBackendPackInstallerPlan(selection, records);
+  Check(plan.valid && plan.plugin_pack_ids == expected &&
+            plan.download_size_bytes == 40 &&
+            plan.needed_plugin_packs.size() == 2 &&
+            plan.needed_plugin_packs.at("z-worlds-v1") ==
+                std::vector<std::string>{"com.example.a-tools"},
+        "Needed add-ons come first, the rest by pack id: " + plan.message);
+  std::reverse(records.begin(), records.end());
+  std::reverse(selection.pack_ids.begin(), selection.pack_ids.end());
+  Check(cyxwiz::BuildBackendPackInstallerPlan(selection, records)
+                .plugin_pack_ids == expected,
+        "The order does not follow the list");
+
+  RecordingInstallerPlatform failing;
+  failing.failing_id = "z-worlds-v1";
+  const auto failed = cyxwiz::installer::ExecuteInstallerPlan(failing, plan);
+  Check(!failed.succeeded &&
+            failing.calls == std::vector<std::string>{"plugin:b-alone-v1",
+                                                      "plugin:z-worlds-v1"},
+        "An add-on is not installed when the one it needs failed");
+}
+
 // An installed add-on is damaged when its check found a file that differs.
 // (The repair plan is tested on real catalog records in
 // test_addon_pack_presentation.)
@@ -1409,6 +1461,7 @@ int main(int argc, char** argv) {
   TestInstallerPlanExecution();
   TestInstallerBaseUpdateExecution();
   TestInstallerAddOnExecution();
+  TestPlanInstallsByNeed();
   TestDamagedAddOnRecord();
   std::cout << "Backend pack manager model tests passed\n";
   return 0;

@@ -111,6 +111,25 @@ void ApplyInstalledManifest(BackendPackManagerRecord& record,
     record.runtime_set_id = manifest->runtime_set_id;
     record.companion_base_id = manifest->companion_base_id;
     record.licenses = manifest->licenses;
+    record.plugin_requires = manifest->plugin_requires;
+}
+
+// The add-ons an installed add-on needs, from the signed manifest kept when
+// it was installed (the catalog may offer another pack of it by now).
+void ApplyInstalledNeeds(std::vector<BackendPackManagerRecord>& records,
+    const runtime::VerifiedBackendPackCatalogSnapshot& snapshot) {
+    for (auto& record : records) {
+        if (record.pack_kind != BackendPackRecordKind::Plugin || !record.installed) continue;
+        const auto manifest = std::find_if(snapshot.installed_manifests.begin(),
+            snapshot.installed_manifests.end(), [&](const auto& candidate) {
+                return candidate.pack_id == record.installed_pack_id;
+            });
+        if (manifest != snapshot.installed_manifests.end()) {
+            record.installed_requires = manifest->plugin_requires;
+        } else if (record.installed_pack_id == record.pack_id) {
+            record.installed_requires = record.plugin_requires;
+        }
+    }
 }
 
 runtime::BackendPackCompatibilityContext BuildDefaultCompatibilityContext(
@@ -210,6 +229,7 @@ std::vector<BackendPackManagerRecord> BuildBackendPackCatalogRecords(
             record.plugin_name = manifest.plugin_name;
             record.plugin_description = manifest.plugin_description;
             record.plugin_words_utc = manifest.generated_utc;
+            record.plugin_requires = manifest.plugin_requires;
             record.compatibility = runtime::EvaluateBackendPackCompatibility(
                 manifest, compatibility_context);
             record.package_version = manifest.package_version;
@@ -350,6 +370,7 @@ std::vector<BackendPackManagerRecord> BuildBackendPackCatalogRecords(
             records.push_back(std::move(record));
         }
     }
+    ApplyInstalledNeeds(records, catalog);
     return records;
 }
 
