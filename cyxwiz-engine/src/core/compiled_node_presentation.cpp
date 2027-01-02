@@ -322,7 +322,9 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
     }
     // A data-only graph (a data recipe: no model layers, loss or optimizer)
     // has nothing to train; the training compile rejecting it is not a fault.
-    const bool no_model = config->layers.empty() && config->loss_node_id < 0 && config->optimizer_node_id < 0;
+    // One with a loss is a training graph that was refused before its layers were read.
+    const bool no_model = config->layers.empty() && config->loss_node_id < 0 && config->optimizer_node_id < 0 &&
+                          std::none_of(nodes.begin(), nodes.end(), [](const gui::MLNode& n) { return IsBuiltInLossNodeType(n.type); });
     if (!config->is_valid && no_model) {
         // Its training-graph complaints (an output nothing consumes, ...)
         // stay in the Compile popup; they are not faults of a data step.

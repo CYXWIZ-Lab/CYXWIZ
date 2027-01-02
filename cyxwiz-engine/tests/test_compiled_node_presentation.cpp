@@ -491,6 +491,19 @@ void CheckDataOnlyGraph() {
           "a data step in a data-only graph is not shown as a failed compile: " + card.status);
     Check(card.issues.empty() && card.no_shapes_text.find("rejected") == std::string::npos,
           "training-graph complaints are not listed as the data step's errors");
+
+    // A training graph that was refused before its layers were read is a
+    // failed compile, not a data recipe.
+    nodes.emplace_back();
+    nodes.back().id = 3;
+    nodes.back().type = gui::NodeType::CrossEntropyLoss;
+    nodes.back().name = "Loss";
+    cyxwiz::TrainingConfiguration refused;
+    refused.is_valid = false;
+    inputs.config = &refused;
+    const auto failed = cyxwiz::BuildCompiledNodeCard(nodes, links, 2, inputs);
+    Check(failed.status == "Compile failed" && failed.kind == cyxwiz::CompiledStatusKind::Failed,
+          "a refused graph with a loss is a failed compile: " + failed.status);
 }
 
 // The Data Split's card on an image graph (TOFIX178 1.5): the parts by class.
