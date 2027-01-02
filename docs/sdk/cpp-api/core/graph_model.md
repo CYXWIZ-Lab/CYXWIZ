@@ -88,6 +88,7 @@ Node category for organization and UI display.
 **Other members**
 
 - `Plugin`: Plugin-defined custom nodes.
+- `LanguageTraining`: Language policy and reward training.
 - `Unknown`: Fallback.
 
 ## NodeType
@@ -883,6 +884,17 @@ Node types for ML model building.
 - `ASGD`
 - `Rprop`
 - `LARS`
+- `LanguagePrompts`: Built-in language training workflows. Append only.
+- `LanguagePolicy`
+- `LanguageReference`
+- `LanguageScorer`
+- `LanguageRollouts`
+- `LanguageAdam`
+- `LanguagePPO`
+- `LanguageGRPO`
+- `LanguagePairs`
+- `LanguageFitReward`
+- `LanguageOutput`
 
 **Appended matching pairs**
 
@@ -1028,6 +1040,7 @@ Subgraph data for encapsulated node groups.
 
 In `gui`:
 
+- `constexpr bool IsLanguageTrainingNode(NodeType type)`
 - `int TaskNodeGroup(NodeType type)`: The task nodes, in the order of the Environment node's task pins (and of the task document's groups); -1: not a task node.
 - `bool IsDecoderBlockNode(NodeType type)`: The decoder-only transformer block nodes: Transformer Decoder and Cyx Transformer Decoder (the same block plus repeat and step_signal).
 - `const char* PinTypeName(PinType type)`: What a pin carries, in words: the canvas pin tooltip, the Info panel and the Nodes panel's tooltip say the same thing.
