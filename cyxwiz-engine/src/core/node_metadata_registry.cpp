@@ -2340,7 +2340,7 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
         {"image", "quality", "blur", "brightness", "contrast", "duplicate", "filter", "clean"}, 0, false,
         "Leave blurry, too dark or bright, flat and near-duplicate images out of training",
         "Open the node and click Analyze: every image is decoded at the Resize size, as the model "
-        "sees it, and measured once on the GPU. Blur is the variance of the Laplacian of the "
+        "sees it, and measured once on the selected device. Blur is the variance of the Laplacian of the "
         "luminance (low = blurry), brightness its mean (0 to 255), contrast its standard deviation "
         "/ 255, and near-duplicates share a 64-bit difference hash within 4 bits (the first one "
         "stays). The dialog shows what the checks leave out, with examples. Training leaves those "

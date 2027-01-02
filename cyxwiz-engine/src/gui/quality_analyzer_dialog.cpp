@@ -349,7 +349,7 @@ void QualityAnalyzerDialog::RenderNotAnalyzed() {
     }
     const std::string count = entry_ ? Count(entry_->num_images) + " images" : "the images";
     const std::string text = "Analyze measures all " + count +
-                             " once on the GPU and shows which ones the checks would leave out, with examples. "
+                             " once on the selected device and shows which ones the checks would leave out, with examples. "
                              "Training refuses to start until this node has a current analysis.";
     centred(column);
     ImGui::BeginGroup();
@@ -398,7 +398,7 @@ void QualityAnalyzerDialog::RenderAnalyzing() {
     ImGui::PopStyleColor();
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
     ImGui::PushStyleColor(ImGuiCol_Text, t.text_faint);
-    ImGui::TextUnformatted("Images are decoded on the CPU in batches and measured on the GPU. This runs in Task "
+    ImGui::TextUnformatted("Images are decoded on the CPU in batches and measured on the selected device. This runs in Task "
                            "View too, so you can close the dialog and keep working.");
     ImGui::PopStyleColor();
     ImGui::PopTextWrapPos();

@@ -5,6 +5,7 @@
 #include "graph_executable_model.h"
 #include "captured_node_name.h"
 #include "layer_capture.h"
+#include "image_quality_analysis.h"
 #include "normalize_from_training.h"
 #include "rl/engine_terms.h"
 #include "weight_start.h"
@@ -236,6 +237,13 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
         HashGraph(nodes, links) ^ (ExtensionNodeRegistry::Instance().Generation() * 0x9E3779B97F4A7C15ULL) ^
         (rl::EngineTermRegistry::Instance().Changes() * 0xD6E8FEB86659FD93ULL) ^
         (invalidations_ * 0xC2B2AE3D27D4EB4FULL) ^ (ColumnCheckSourcesGeneration() * 0x165667B19E3779F9ULL);
+    // Reanalyzing can restore a missing file under the same analysis_key.
+    const auto generation = ImageQualityAnalysisGeneration();
+    if (generation && std::any_of(nodes.begin(), nodes.end(), [](const auto& node) {
+            return node.type == gui::NodeType::QualityAnalyzer;
+        })) {
+        Mix(revision, generation);
+    }
     // A different project can resolve the same relative weights to a different file.
     Mix(revision, project_root);
     if (!seen_any_ || revision != seen_revision_) {

@@ -75,6 +75,8 @@ std::optional<ImageQualityAnalysis> AnalyzeImageQuality(const DataRegistry::Imag
                                                         const std::atomic<bool>* cancel);
 
 bool SaveImageQualityAnalysis(const ImageQualityAnalysis& analysis, std::string* error);
+// A cache entry can be restored without changing the graph's saved key.
+uint64_t ImageQualityAnalysisGeneration();
 // The cached analysis for key, or null. Shared and remembered, so repeated
 // compiles do not re-read the file.
 std::shared_ptr<const ImageQualityAnalysis> LoadImageQualityAnalysis(const std::string& key);

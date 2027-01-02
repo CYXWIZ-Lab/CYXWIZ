@@ -20,6 +20,7 @@
 #include "../src/core/image_index.h"
 #include "../src/core/image_split_counts.h"
 #include "../src/core/image_quality_analysis.h"
+#include "../src/core/live_graph_compile.h"
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/normalize_statistics.h"
 #include "../src/gui/loaders/data_loader.h"
@@ -823,10 +824,22 @@ void CheckQualityAnalyzer() {
     fs::remove(cyxwiz::ImageQualityCacheDir() / (first_key + ".json"), ec);
     CheckRefused({quality, resize16}, "Quality", "not analyzed yet", "training without an analysis", ce, "quality_graph");
 
+    const Step analyzed{gui::NodeType::QualityAnalyzer, "Quality", {{"analysis_key", first_key}}};
+    CheckRefused({analyzed, resize16}, "Quality", "missing or unreadable", "same key without cache", ce, "quality_graph");
+    gui::MLNode analyzer;
+    analyzer.id = 1;
+    analyzer.type = gui::NodeType::QualityAnalyzer;
+    analyzer.parameters["analysis_key"] = first_key;
+    cyxwiz::LiveGraphCompile live;
+    const auto now = cyxwiz::LiveGraphCompile::Clock::now();
+    live.Update({analyzer}, {}, false, now);
+    const auto before = live.GraphRevision();
     const auto analysis = cyxwiz::AnalyzeImageQuality(entry, side, side, nullptr, nullptr);
     Check(analysis && analysis->files.size() == 8 && analysis->key == first_key, "all 8 images measured");
     std::string error;
     Check(cyxwiz::SaveImageQualityAnalysis(*analysis, &error), "analysis saved: " + error);
+    live.Update({analyzer}, {}, false, now);
+    Check(live.GraphRevision() != before, "restoring a missing analysis invalidates the unchanged live graph");
     const auto loaded = cyxwiz::LoadImageQualityAnalysis(first_key);
     Check(loaded && loaded->metrics.size() == 8 && loaded->metrics[3].hash == analysis->metrics[3].hash,
           "the saved analysis reads back");
@@ -867,7 +880,6 @@ void CheckQualityAnalyzer() {
                  "Quality", "leave out all 8 images", "checks that leave nothing", ce, "quality_graph");
 
     // Another Resize size, or another image: the analysis is stale.
-    const Step analyzed{gui::NodeType::QualityAnalyzer, "Quality", {{"analysis_key", first_key}}};
     CheckRefused({analyzed, {gui::NodeType::Resize, "Resize 12", {{"width", "12"}, {"height", "12"}, {"mode", "exact"}}}},
                  "Quality", "changed since the analysis", "a new Resize size", ce, "quality_graph");
     WriteBmp(root / "a" / "new.bmp", side, [](int r, int c) { return Texture(99, r, c); });

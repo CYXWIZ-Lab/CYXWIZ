@@ -27,6 +27,7 @@ namespace {
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
+std::atomic<uint64_t> analysis_generation{0};
 
 constexpr size_t kAnalysisBatch = 256;
 
@@ -273,7 +274,12 @@ bool SaveImageQualityAnalysis(const ImageQualityAnalysis& analysis, std::string*
         if (error) *error = "could not save " + path.string() + ": " + ec.message();
         return false;
     }
+    analysis_generation.fetch_add(1, std::memory_order_release);
     return true;
+}
+
+uint64_t ImageQualityAnalysisGeneration() {
+    return analysis_generation.load(std::memory_order_acquire);
 }
 
 std::shared_ptr<const ImageQualityAnalysis> LoadImageQualityAnalysis(const std::string& key) {
@@ -422,9 +428,14 @@ GraphImageQualityResult ResolveImageQuality(const std::string& dataset_name, int
                                                 previous == parameters.end() ? "" : previous->second);
         const auto analysis = LoadImageQualityAnalysis(key);
         if (!analysis) {
-            result.error = previous != parameters.end() && !previous->second.empty()
-                ? "the images or the Resize size changed since the analysis: open Quality Analyzer and click Analyze"
-                : "the images are not analyzed yet: open Quality Analyzer and click Analyze";
+            if (previous == parameters.end() || previous->second.empty()) {
+                result.error = "the images are not analyzed yet";
+            } else if (previous->second == key) {
+                result.error = "the saved image analysis is missing or unreadable";
+            } else {
+                result.error = "the images or the Resize size changed since the analysis";
+            }
+            result.error += ": open Quality Analyzer and click Analyze";
             return result;
         }
         const auto verdict = JudgeImageQualityAnalysis(*analysis, checks);

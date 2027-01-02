@@ -2632,7 +2632,7 @@ void NodeDocumentationManager::InitializeDocumentation() {
     docs_[NodeType::QualityAnalyzer] = {
         "Quality Analyzer",
         "Leaves blurry, too dark or bright, low-contrast and near-duplicate images out of training.",
-        "Open the node and click Analyze: each image is measured once on the GPU at the Resize size. "
+        "Open the node and click Analyze: each image is measured once on the selected device at the Resize size. "
         "Blur is the variance of the Laplacian (low = blurry), brightness the mean luminance (0 to 255), "
         "contrast the luminance standard deviation / 255; near-duplicates share a difference hash within "
         "4 bits and the first one stays. Training leaves the rejected files out and refuses to start "
