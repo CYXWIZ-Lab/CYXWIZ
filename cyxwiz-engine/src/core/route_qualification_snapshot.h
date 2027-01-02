@@ -284,6 +284,15 @@ bool SaveRouteQualificationSnapshotAtomic(
     const std::filesystem::path& path,
     const RouteQualificationSnapshot& snapshot,
     std::string& error);
+// The same text without a file, for a process that trains for this one.
+// Empty, with `error`, for a snapshot that no file could hold either.
+std::string RouteQualificationSnapshotJson(
+    const RouteQualificationSnapshot& snapshot,
+    std::string& error);
+bool ParseRouteQualificationSnapshotJson(
+    std::string_view text,
+    RouteQualificationSnapshot& snapshot,
+    std::string& error);
 void InstallRouteQualificationSnapshot(RouteQualificationSnapshot snapshot);
 void ClearRouteQualificationSnapshot();
 std::optional<RouteQualificationSnapshot> GetRouteQualificationSnapshot();

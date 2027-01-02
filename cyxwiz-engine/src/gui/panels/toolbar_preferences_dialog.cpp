@@ -800,15 +800,14 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                 cyxwiz::GetComputeRuntimeConfigPath(),
                                 policy,
                                 persistence_error)) {
-                            device_selection_error_ =
-                                "stage=commit reason=" + persistence_error;
+                            device_inventory_notice_ = "The execution policy could not be saved. " + persistence_error;
                             spdlog::error(
                                 "Compute execution policy was not saved: {}",
                                 persistence_error);
                             return;
                         }
                         cyxwiz::SetSessionExecutionPolicy(policy);
-                        device_selection_error_.clear();
+                        device_inventory_notice_.clear();
                         spdlog::info("Saved {} as the machine default",
                                      description);
                     };
@@ -1003,16 +1002,19 @@ void ToolbarPanel::RenderPreferencesDialog() {
                     if (cached_devices_.empty()) {
                         ImGui::TextColored(t.error, "No compute devices found!");
                     } else {
-                        auto* active_device = cyxwiz::Device::GetCurrentDevice();
+                        auto* active_device = has_run_bound_device ? nullptr : cyxwiz::Device::GetCurrentDevice();
                         const auto pending_selection =
                             cyxwiz::GetPendingExecutionDeviceSelection();
                         const auto saved_selection =
                             cyxwiz::GetSavedExecutionDeviceSelection();
+                        const int pending_card = DeviceCardForSelection(cached_devices_, pending_selection);
+                        const int saved_card = DeviceCardForSelection(cached_devices_, saved_selection);
                         auto matches_active_run =
                             [&](const CachedDevice& candidate) {
                                 if (!has_run_bound_device ||
-                                    active_run_trace.effective_device_id !=
-                                        candidate.device_id) {
+                                    !MatchesRecordedDevice(candidate, static_cast<DeviceType>(candidate.type),
+                                                           active_run_trace.effective_device_id,
+                                                           active_run_trace.physical_fingerprint)) {
                                     return false;
                                 }
                                 switch (static_cast<cyxwiz::DeviceType>(
@@ -1034,55 +1036,24 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                 }
                             };
                         if (!device_selection_dirty_) {
-                            selected_device_index_ = -1;
-                        if (pending_selection.has_value()) {
-                            for (size_t i = 0; i < cached_devices_.size(); ++i) {
-                                const auto& candidate = cached_devices_[i];
-                                if (pending_selection->type ==
-                                        static_cast<cyxwiz::DeviceType>(candidate.type) &&
-                                    pending_selection->device_id == candidate.device_id) {
-                                    selected_device_index_ = static_cast<int>(i);
-                                    break;
+                            selected_device_index_ = pending_selection ? pending_card : saved_card;
+                            if (!pending_selection && !saved_selection) {
+                                for (size_t i = 0; i < cached_devices_.size(); ++i) {
+                                    const auto& card = cached_devices_[i];
+                                    if (has_run_bound_device ? matches_active_run(card)
+                                                           : active_device &&
+                                                                 active_device->GetType() == static_cast<DeviceType>(card.type) &&
+                                                                 active_device->GetDeviceId() == card.device_id) {
+                                        selected_device_index_ = static_cast<int>(i);
+                                        break;
+                                    }
                                 }
                             }
-                        } else if (saved_selection.has_value()) {
-                            for (size_t i = 0; i < cached_devices_.size(); ++i) {
-                                const auto& candidate = cached_devices_[i];
-                                if (saved_selection->type ==
-                                        static_cast<cyxwiz::DeviceType>(candidate.type) &&
-                                    saved_selection->device_id ==
-                                        candidate.device_id) {
-                                    selected_device_index_ = static_cast<int>(i);
-                                    break;
-                                }
+                            selected_backend_type_ = selected_device_index_ >= 0
+                                ? cached_devices_[selected_device_index_].type : -1;
+                            if ((pending_selection || saved_selection) && selected_device_index_ < 0) {
+                                ImGui::TextWrapped("The requested device is missing or ambiguous. Refresh devices or select a new one.");
                             }
-                        } else if (has_run_bound_device) {
-                            for (size_t i = 0; i < cached_devices_.size(); ++i) {
-                                if (matches_active_run(cached_devices_[i])) {
-                                    selected_device_index_ = static_cast<int>(i);
-                                    break;
-                                }
-                            }
-                        } else if (active_device) {
-                            for (size_t i = 0; i < cached_devices_.size(); ++i) {
-                                const auto& candidate = cached_devices_[i];
-                                if (active_device->GetType() ==
-                                        static_cast<cyxwiz::DeviceType>(candidate.type) &&
-                                    active_device->GetDeviceId() == candidate.device_id) {
-                                    selected_device_index_ = static_cast<int>(i);
-                                    break;
-                                }
-                            }
-                        }
-
-                        if (selected_device_index_ < 0 && !cached_devices_.empty()) {
-                            selected_device_index_ = 0;
-                        }
-                        if (selected_device_index_ >= 0 &&
-                            selected_backend_type_ < 0) {
-                            selected_backend_type_ =
-                                cached_devices_[selected_device_index_].type;
-                        }
                         }
 
                         const auto select_candidate = [&](size_t index) {
@@ -1130,19 +1101,11 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                 : (active_device && active_device->GetType() == type &&
                                    active_device->GetDeviceId() == dev.device_id);
                         };
-                        cards_context.is_pending = [&](size_t index) {
-                            const auto& dev = cached_devices_[index];
-                            return pending_selection.has_value() &&
-                                pending_selection->type ==
-                                    static_cast<cyxwiz::DeviceType>(dev.type) &&
-                                pending_selection->device_id == dev.device_id;
+                        cards_context.is_pending = [pending_card](size_t index) {
+                            return pending_card >= 0 && index == static_cast<size_t>(pending_card);
                         };
-                        cards_context.is_saved = [&](size_t index) {
-                            const auto& dev = cached_devices_[index];
-                            return saved_selection.has_value() &&
-                                saved_selection->type ==
-                                    static_cast<cyxwiz::DeviceType>(dev.type) &&
-                                saved_selection->device_id == dev.device_id;
+                        cards_context.is_saved = [saved_card](size_t index) {
+                            return saved_card >= 0 && index == static_cast<size_t>(saved_card);
                         };
                         cards_context.request_device = [&](size_t index) {
                             try {
@@ -1280,8 +1243,10 @@ void ToolbarPanel::RenderPreferencesDialog() {
                     const auto begin_verification =
                         [&](std::vector<cyxwiz::DeviceInfo> routes,
                             bool selected_only) {
-                            if (routes.empty() || qualification_running ||
-                                training_active) {
+                            if (qualification_running || training_active) return;
+                            verification_start_error_.clear();
+                            if (routes.empty()) {
+                                verification_start_error_ = "No matching routes are available. Refresh devices and try again.";
                                 return;
                             }
                             std::string options_error;
@@ -1292,26 +1257,25 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                         .parent_path(),
                                     options_error);
                             if (!installed_options) {
-                                device_selection_error_ = options_error;
+                                verification_start_error_ = options_error;
                                 return;
                             }
                             cyxwiz::RouteQualificationOptions options =
                                 std::move(*installed_options);
                             const bool verify_all = !selected_only;
                             options.benchmark_verified_routes = verify_all;
-                            const bool with_recovery =
+                            const bool multiple_pack_routes =
                                 selected_only && routes.size() > 1;
                             const auto service =
                                 route_qualification_service_;
                             const auto evidence_pending =
                                 compute_path_evidence_pending_;
-                            device_selection_error_.clear();
                             route_qualification_task_ =
                                 std::make_shared<cyxwiz::LambdaTask>(
                                     verify_all
                                         ? "Verify all compute routes"
-                                        : with_recovery
-                                            ? "Verify compute route and CPU recovery"
+                                        : multiple_pack_routes
+                                            ? "Verify backend pack routes"
                                             : "Verify compute route",
                                     [service, evidence_pending,
                                      routes = std::move(routes),
@@ -1386,28 +1350,31 @@ void ToolbarPanel::RenderPreferencesDialog() {
                         pending_route_verify_index_ = -1;
                         backend_pack_verify_backend_.clear();
                         auto inventory = cyxwiz::Device::GetAvailableDevices();
-                        inventory.erase(
-                            std::remove_if(
-                                inventory.begin(), inventory.end(),
-                                [&](const auto& route) {
-                                    if (route_index >= 0 &&
-                                        route_index <
-                                            static_cast<int>(cached_devices_.size())) {
-                                        const auto& wanted = cached_devices_[route_index];
-                                        return !(static_cast<int>(route.type) ==
-                                                     wanted.type &&
-                                                 route.device_id == wanted.device_id);
-                                    }
-                                    const char* key =
-                                        route.type == cyxwiz::DeviceType::CPU ? "cpu"
-                                        : route.type == cyxwiz::DeviceType::CUDA ? "cuda"
-                                        : route.type == cyxwiz::DeviceType::OPENCL ? "opencl"
-                                        : route.type == cyxwiz::DeviceType::ONEAPI ? "oneapi"
-                                        : "";
-                                    return pack_backend != key;
-                                }),
-                            inventory.end());
-                        begin_verification(std::move(inventory), true);
+                        if (route_index >= 0) {
+                            const int match = VerificationDeviceIndex(cached_devices_, route_index, inventory);
+                            if (match < 0) {
+                                verification_start_error_ =
+                                    "The selected device changed or is missing. Review the refreshed list before verifying.";
+                                cyxwiz::RefreshExecutionRouteResolution(std::move(inventory));
+                                reuse_verified_inventory_ = true;
+                                devices_initialized_ = false;
+                            } else {
+                                if (match != 0) inventory.front() = std::move(inventory[match]);
+                                inventory.resize(1);
+                                begin_verification(std::move(inventory), true);
+                            }
+                        } else {
+                            inventory.erase(std::remove_if(inventory.begin(), inventory.end(), [&](const auto& route) {
+                                const char* key =
+                                    route.type == cyxwiz::DeviceType::CPU ? "cpu"
+                                    : route.type == cyxwiz::DeviceType::CUDA ? "cuda"
+                                    : route.type == cyxwiz::DeviceType::OPENCL ? "opencl"
+                                    : route.type == cyxwiz::DeviceType::ONEAPI ? "oneapi"
+                                    : "";
+                                return pack_backend != key;
+                            }), inventory.end());
+                            begin_verification(std::move(inventory), true);
+                        }
                     }
 
                     if (qualification_running) {
@@ -1440,15 +1407,15 @@ void ToolbarPanel::RenderPreferencesDialog() {
                         const bool task_failed =
                             qualification_task &&
                             qualification_task->GetState() == cyxwiz::TaskState::Failed;
-                        if (task_failed || !device_selection_error_.empty()) {
+                        if (task_failed || !verification_start_error_.empty()) {
                             ImGui::PushTextWrapPos(0.0f);
                             ImGui::TextColored(
                                 t.caution,
                                 "%s Verification did not complete: %s",
                                 ICON_FA_TRIANGLE_EXCLAMATION,
-                                task_failed
+                                verification_start_error_.empty()
                                     ? qualification_task->GetErrorMessage().c_str()
-                                    : device_selection_error_.c_str());
+                                    : verification_start_error_.c_str());
                             ImGui::TextDisabled(
                                 "Saved results were not changed. Fix the cause and verify again.");
                             ImGui::PopTextWrapPos();

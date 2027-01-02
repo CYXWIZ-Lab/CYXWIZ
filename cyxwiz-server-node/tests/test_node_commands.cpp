@@ -16,46 +16,48 @@
 #include <mutex>
 #include <random>
 #include <sstream>
+#include <string>
+#include <thread>
 
-namespace daemon = cyxwiz::daemon;
+namespace wire = cyxwiz::daemon;
 using namespace cyxwiz::servernode;
 namespace fs = std::filesystem;
 
 namespace {
 
-struct Node final : daemon::DaemonService::Service {
-    daemon::GetStatusResponse status;
-    daemon::GetDevicesResponse devices;
-    daemon::ListJobsResponse jobs;
-    std::vector<daemon::LogEntry> log, later;
+struct Node final : wire::DaemonService::Service {
+    wire::GetStatusResponse status;
+    wire::GetDevicesResponse devices;
+    wire::ListJobsResponse jobs;
+    std::vector<wire::LogEntry> log, later;
     bool stops = false;        // after the last line of `later`
     std::string refusal;       // of whatever is asked next
-    daemon::GetConfigResponse config;
-    daemon::SetConfigRequest settings;  // of the last change
+    wire::GetConfigResponse config;
+    wire::SetConfigRequest settings;  // of the last change
     std::string settings_problem;
     std::uint64_t path_has_mb = 8128;  // of the card's memory
     int checks_left = 0;       // answers until the device check is over
-    daemon::SetAllocationsRequest lent;
-    daemon::DisconnectFromCentralRequest leaving;
-    daemon::SignInRequest sign_in;
-    daemon::ListJobsRequest jobs_asked;
-    daemon::GetLogsRequest log_asked;
+    wire::SetAllocationsRequest lent;
+    wire::DisconnectFromCentralRequest leaving;
+    wire::SignInRequest sign_in;
+    wire::ListJobsRequest jobs_asked;
+    wire::GetLogsRequest log_asked;
     std::string stopped_job, stopped_model;
-    daemon::ListModelsResponse models;
-    std::vector<daemon::SignInWithCodeUpdate> code_way;  // what it says to a sign-in with a code
+    wire::ListModelsResponse models;
+    std::vector<wire::SignInWithCodeUpdate> code_way;  // what it says to a sign-in with a code
     int left = 0, signed_out = 0, check_stopped = 0;
     std::atomic<bool> gone{false};
     std::string address;
     std::unique_ptr<grpc::Server> server;
 
     Node() {
-        status.mutable_node()->set_state(daemon::NODE_STATE_ONLINE);
+        status.mutable_node()->set_state(wire::NODE_STATE_ONLINE);
         status.mutable_node()->set_title("Online and free");
         status.mutable_node()->set_text("Ready for the next job.");
         status.set_central_server("https://cloud.example.com:443");
-        status.set_central_server_status(daemon::CONNECTION_STATUS_CONNECTED);
-        Add(true, "Intel(R) Iris(R) Xe Graphics", true, 8128, 6048, daemon::DEVICE_CHECK_PASSED, "OpenCL", 4333.4);
-        Add(false, "11th Gen Intel(R) Core(TM) i5-1135G7", false, 8, 6, daemon::DEVICE_CHECK_NOT_CHECKED, "", 0);
+        status.set_central_server_status(wire::CONNECTION_STATUS_CONNECTED);
+        Add(true, "Intel(R) Iris(R) Xe Graphics", true, 8128, 6048, wire::DEVICE_CHECK_PASSED, "OpenCL", 4333.4);
+        Add(false, "11th Gen Intel(R) Core(TM) i5-1135G7", false, 8, 6, wire::DEVICE_CHECK_NOT_CHECKED, "", 0);
         int port = 0;
         grpc::ServerBuilder builder;
         builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
@@ -74,11 +76,11 @@ struct Node final : daemon::DaemonService::Service {
         end->set_no_codes(true);
         end->set_error_message("This CyxWiz service has no codes to sign in with.");
     }
-    void Add(bool gpu, const std::string& name, bool enabled, int total, int given, daemon::DeviceCheckResult check,
+    void Add(bool gpu, const std::string& name, bool enabled, int total, int given, wire::DeviceCheckResult check,
              const std::string& path, double speed) {
         auto* device = devices.add_devices();
         auto* choice = device->mutable_choice();
-        choice->set_device_type(gpu ? daemon::DEVICE_TYPE_GPU : daemon::DEVICE_TYPE_CPU);
+        choice->set_device_type(gpu ? wire::DEVICE_TYPE_GPU : wire::DEVICE_TYPE_CPU);
         choice->set_device_name(name);
         choice->set_is_enabled(enabled);
         gpu ? choice->set_vram_total_mb(static_cast<std::uint64_t>(total)) : choice->set_cores_total(total);
@@ -88,7 +90,7 @@ struct Node final : daemon::DaemonService::Service {
         device->set_path(path);
         device->set_tokens_per_second(speed);
     }
-    daemon::JobInfo& AddJob(const std::string& name, daemon::JobStatus how, const std::string& reason = "") {
+    wire::JobInfo& AddJob(const std::string& name, wire::JobStatus how, const std::string& reason = "") {
         auto* job = jobs.add_jobs();
         job->set_id("job-" + std::to_string(jobs.jobs_size()));
         job->set_model_name(name);
@@ -99,7 +101,7 @@ struct Node final : daemon::DaemonService::Service {
         const auto now = static_cast<std::int64_t>(std::time(nullptr));
         job->set_received_at(now - 1900);
         job->set_started_at(now - 1860);
-        if (how != daemon::JOB_STATUS_RUNNING) job->set_ended_at(now);
+        if (how != wire::JOB_STATUS_RUNNING) job->set_ended_at(now);
         return *job;
     }
     template <typename Response>
@@ -108,39 +110,39 @@ struct Node final : daemon::DaemonService::Service {
         response->set_error_message(refusal);
         return grpc::Status::OK;
     }
-    grpc::Status GetStatus(grpc::ServerContext*, const daemon::GetStatusRequest*, daemon::GetStatusResponse* out) override {
+    grpc::Status GetStatus(grpc::ServerContext*, const wire::GetStatusRequest*, wire::GetStatusResponse* out) override {
         if (gone) return {grpc::StatusCode::UNAVAILABLE, "gone"};
         *out = status;
         return grpc::Status::OK;
     }
-    grpc::Status GetDevices(grpc::ServerContext*, const daemon::GetDevicesRequest*, daemon::GetDevicesResponse* out) override {
+    grpc::Status GetDevices(grpc::ServerContext*, const wire::GetDevicesRequest*, wire::GetDevicesResponse* out) override {
         *out = devices;
         if (checks_left > 0) {
             out->set_checking(true);
             out->set_check_step("Card (OpenCL): " + std::to_string(24 - checks_left) + " of 23 checks");
-            if (--checks_left == 0) devices.mutable_devices(1)->set_check(daemon::DEVICE_CHECK_PASSED);
+            if (--checks_left == 0) devices.mutable_devices(1)->set_check(wire::DEVICE_CHECK_PASSED);
         }
         return grpc::Status::OK;
     }
-    grpc::Status CheckDevices(grpc::ServerContext*, const daemon::CheckDevicesRequest* in, daemon::CheckDevicesResponse* out) override {
+    grpc::Status CheckDevices(grpc::ServerContext*, const wire::CheckDevicesRequest* in, wire::CheckDevicesResponse* out) override {
         check_stopped += in->stop();
         return Answer(out);
     }
-    grpc::Status SetOffline(grpc::ServerContext*, const daemon::SetOfflineRequest* in, daemon::SetOfflineResponse* out) override {
+    grpc::Status SetOffline(grpc::ServerContext*, const wire::SetOfflineRequest* in, wire::SetOfflineResponse* out) override {
         if (refusal.empty()) status.mutable_node()->set_title(in->offline() ? "Offline, by your choice" : "Online and free");
         return Answer(out);
     }
-    grpc::Status GetConfig(grpc::ServerContext*, const daemon::GetConfigRequest*, daemon::GetConfigResponse* out) override {
+    grpc::Status GetConfig(grpc::ServerContext*, const wire::GetConfigRequest*, wire::GetConfigResponse* out) override {
         *out = config;
         return grpc::Status::OK;
     }
-    grpc::Status SetConfig(grpc::ServerContext*, const daemon::SetConfigRequest* in, daemon::SetConfigResponse* out) override {
+    grpc::Status SetConfig(grpc::ServerContext*, const wire::SetConfigRequest* in, wire::SetConfigResponse* out) override {
         settings = *in;
         out->set_problem(settings_problem);
         return Answer(out);
     }
-    grpc::Status SetAllocations(grpc::ServerContext*, const daemon::SetAllocationsRequest* in,
-                                daemon::SetAllocationsResponse* out) override {
+    grpc::Status SetAllocations(grpc::ServerContext*, const wire::SetAllocationsRequest* in,
+                                wire::SetAllocationsResponse* out) override {
         lent = *in;
         for (int i = 0; refusal.empty() && i < in->allocations_size(); ++i) {
             auto* device = devices.mutable_devices(i);
@@ -150,13 +152,13 @@ struct Node final : daemon::DaemonService::Service {
         out->set_connected_to_central(true);
         return Answer(out);
     }
-    grpc::Status DisconnectFromCentral(grpc::ServerContext*, const daemon::DisconnectFromCentralRequest* in,
-                                       daemon::DisconnectFromCentralResponse* out) override {
+    grpc::Status DisconnectFromCentral(grpc::ServerContext*, const wire::DisconnectFromCentralRequest* in,
+                                       wire::DisconnectFromCentralResponse* out) override {
         ++left;
         leaving = *in;
         return Answer(out);
     }
-    grpc::Status ListJobs(grpc::ServerContext*, const daemon::ListJobsRequest* in, daemon::ListJobsResponse* out) override {
+    grpc::Status ListJobs(grpc::ServerContext*, const wire::ListJobsRequest* in, wire::ListJobsResponse* out) override {
         jobs_asked = *in;
         for (const auto& job : jobs.jobs()) {
             if (!in->include_completed() && job.ended_at() > 0) continue;
@@ -164,45 +166,45 @@ struct Node final : daemon::DaemonService::Service {
         }
         return grpc::Status::OK;
     }
-    grpc::Status CancelJob(grpc::ServerContext*, const daemon::CancelJobRequest* in, daemon::CancelJobResponse* out) override {
+    grpc::Status CancelJob(grpc::ServerContext*, const wire::CancelJobRequest* in, wire::CancelJobResponse* out) override {
         stopped_job = in->job_id();
         return Answer(out);
     }
-    grpc::Status ListModels(grpc::ServerContext*, const daemon::ListModelsRequest*, daemon::ListModelsResponse* out) override {
+    grpc::Status ListModels(grpc::ServerContext*, const wire::ListModelsRequest*, wire::ListModelsResponse* out) override {
         *out = models;
         return grpc::Status::OK;
     }
-    grpc::Status StopModel(grpc::ServerContext*, const daemon::StopModelRequest* in, daemon::StopModelResponse* out) override {
+    grpc::Status StopModel(grpc::ServerContext*, const wire::StopModelRequest* in, wire::StopModelResponse* out) override {
         stopped_model = in->model();
         out->set_memory_bytes(412ull << 20);
         return Answer(out);
     }
-    grpc::Status GetLogs(grpc::ServerContext*, const daemon::GetLogsRequest* in, daemon::GetLogsResponse* out) override {
+    grpc::Status GetLogs(grpc::ServerContext*, const wire::GetLogsRequest* in, wire::GetLogsResponse* out) override {
         log_asked = *in;
         for (const auto& line : log) *out->add_entries() = line;
         return grpc::Status::OK;
     }
-    grpc::Status StreamLogs(grpc::ServerContext* context, const daemon::StreamLogsRequest*,
-                            grpc::ServerWriter<daemon::LogEntry>* writer) override {
+    grpc::Status StreamLogs(grpc::ServerContext* context, const wire::StreamLogsRequest*,
+                            grpc::ServerWriter<wire::LogEntry>* writer) override {
         for (const auto& line : later) writer->Write(line);
         while (!stops && !context->IsCancelled()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         return grpc::Status::OK;
     }
-    grpc::Status SignIn(grpc::ServerContext*, const daemon::SignInRequest* in, daemon::SignInResponse* out) override {
+    grpc::Status SignIn(grpc::ServerContext*, const wire::SignInRequest* in, wire::SignInResponse* out) override {
         sign_in = *in;
         return Answer(out);
     }
-    grpc::Status SignInWithCode(grpc::ServerContext*, const daemon::SignInWithCodeRequest*,
-                                grpc::ServerWriter<daemon::SignInWithCodeUpdate>* writer) override {
+    grpc::Status SignInWithCode(grpc::ServerContext*, const wire::SignInWithCodeRequest*,
+                                grpc::ServerWriter<wire::SignInWithCodeUpdate>* writer) override {
         for (const auto& update : code_way) writer->Write(update);
         return gone ? grpc::Status(grpc::StatusCode::UNAVAILABLE, "gone") : grpc::Status::OK;
     }
-    grpc::Status SignOut(grpc::ServerContext*, const daemon::SignOutRequest*, daemon::SignOutResponse* out) override {
+    grpc::Status SignOut(grpc::ServerContext*, const wire::SignOutRequest*, wire::SignOutResponse* out) override {
         ++signed_out;
         out->set_problem(refusal);
         return grpc::Status::OK;
     }
-    grpc::Status Shutdown(grpc::ServerContext*, const daemon::ShutdownRequest*, daemon::ShutdownResponse* out) override {
+    grpc::Status Shutdown(grpc::ServerContext*, const wire::ShutdownRequest*, wire::ShutdownResponse* out) override {
         gone = true;
         return Answer(out);
     }
@@ -265,7 +267,7 @@ bool Has(const std::string& text, const std::string& part) {
 
 TEST_CASE("status says what the window says, and what is lent", "[commands]") {
     Node node;
-    node.AddJob("Flowers", daemon::JOB_STATUS_COMPLETED);
+    node.AddJob("Flowers", wire::JOB_STATUS_COMPLETED);
     const auto shown = Ran(&node, {"status"});
     CHECK(shown.code == cli::kDone);
     Has(shown.out, "Online and free\n  Ready for the next job.\n");
@@ -285,15 +287,15 @@ TEST_CASE("status says what the window says, and what is lent", "[commands]") {
     Has(Ran(&node, {"status"}).out, "  Blender uses 46% of the graphics card.\n  Sign in again.\n");
     node.status.mutable_node()->clear_notice();
 
-    node.status.set_central_server_status(daemon::CONNECTION_STATUS_REFUSED);
+    node.status.set_central_server_status(wire::CONNECTION_STATUS_REFUSED);
     Has(Ran(&node, {"status"}).out, "cloud.example.com, refuses this node\n");
-    node.status.set_central_server_status(daemon::CONNECTION_STATUS_CONNECTING);
+    node.status.set_central_server_status(wire::CONNECTION_STATUS_CONNECTING);
     Has(Ran(&node, {"status"}).out, "cloud.example.com, does not answer\n");
 
     // Signed out: the choice stays for the next sign-in, and nobody has the use of it
-    node.status.mutable_node()->set_state(daemon::NODE_STATE_SIGNED_OUT);
+    node.status.mutable_node()->set_state(wire::NODE_STATE_SIGNED_OUT);
     node.status.mutable_node()->set_next_step("Sign in with your CyxWiz account.");
-    node.status.mutable_node()->set_step(daemon::NODE_STEP_SIGN_IN);
+    node.status.mutable_node()->set_step(wire::NODE_STEP_SIGN_IN);
     node.devices.mutable_devices(0)->mutable_choice()->set_is_enabled(true);
     const auto out = Ran(&node, {"status"});
     Has(out.out, "  Sign in with your CyxWiz account: cyxwiz-node sign-in\n");
@@ -302,7 +304,7 @@ TEST_CASE("status says what the window says, and what is lent", "[commands]") {
 
 TEST_CASE("--json is the node's whole answer", "[commands]") {
     Node node;
-    node.AddJob("Flowers", daemon::JOB_STATUS_FAILED, "The device ran out of memory.");
+    node.AddJob("Flowers", wire::JOB_STATUS_FAILED, "The device ran out of memory.");
     const auto status = nlohmann::json::parse(Ran(&node, {"status", "--json"}).out);
     CHECK(status["node"]["title"] == "Online and free");
     CHECK(status["node"]["state"] == "NODE_STATE_ONLINE");
@@ -319,7 +321,7 @@ TEST_CASE("devices lists each with its check, its speed and what is lent", "[com
     Has(shown.out, "1   Intel(R) Iris(R) Xe Graphics           Checked (OpenCL)   4,333 tokens/s   6,048 MB\n");
     Has(shown.out, "2   11th Gen Intel(R) Core(TM) i5-1135G7   Not checked        -                no\n");
 
-    node.devices.mutable_devices(0)->set_check(daemon::DEVICE_CHECK_FAILED);
+    node.devices.mutable_devices(0)->set_check(wire::DEVICE_CHECK_FAILED);
     node.devices.mutable_devices(0)->set_problem("The result of MatMul was wrong.");
     const auto failed = Ran(&node, {"devices"});
     Has(failed.out, "Failed its check");
@@ -391,6 +393,70 @@ TEST_CASE("lend changes one device and sends the whole choice", "[commands]") {
     }
 }
 
+TEST_CASE("A device that does not work closed in is lent by its owner's word only", "[commands][closed_in]") {
+    Node node;
+    auto& card = *node.devices.mutable_devices(0);
+    card.mutable_choice()->set_is_enabled(false);
+    SECTION("no path of it works") {
+        card.clear_path();
+        card.set_open_path("CUDA");
+        card.set_open_because("no card");
+        const auto shown = Ran(&node, {"devices"});
+        Has(shown.out, "Checked, does not work closed in");
+        Has(shown.out, "  Intel(R) Iris(R) Xe Graphics: CUDA does not work closed in: no card\n");
+        const auto refused = Ran(&node, {"lend", "gpu"});
+        CHECK(refused.code == cli::kRefused);
+        Has(refused.err, "Intel(R) Iris(R) Xe Graphics passed its check, but does not work closed in: no card\n");
+        Has(refused.err, "runs with all the rights of your Windows account.");
+        Has(refused.err, "If so: cyxwiz-node lend DEVICE --not-closed-in\n");
+        CHECK(node.lent.allocations().empty());
+
+        const auto done = Ran(&node, {"lend", "gpu", "--not-closed-in"});
+        CHECK(done.code == cli::kDone);
+        REQUIRE(node.lent.allocations_size() == 2);
+        CHECK(node.lent.allocations(0).is_enabled());
+        CHECK(node.lent.allocations(0).not_closed_in());
+        CHECK_FALSE(node.lent.allocations(1).not_closed_in());
+        Has(done.out, "Jobs on Intel(R) Iris(R) Xe Graphics are not closed in: they have all the rights of your Windows account.\n");
+        card.set_path("CUDA");
+        const auto now = Ran(&node, {"devices"});
+        Has(now.out, "Checked (CUDA), not closed in");
+        Has(now.out, "  Jobs on Intel(R) Iris(R) Xe Graphics are not closed in");
+        // Whatever else is lent
+        Has(Ran(&node, {"lend", "cpu"}).out, "Jobs on Intel(R) Iris(R) Xe Graphics are not closed in");
+        CHECK(node.lent.allocations(0).not_closed_in());
+        const auto still = Ran(&node, {"lend", "gpu"});
+        CHECK(still.code == cli::kRefused);
+        Has(still.err, "It stays lent as it is. Jobs on Intel(R) Iris(R) Xe Graphics are not closed in");
+        Has(still.err, "To lend it no more: cyxwiz-node lend DEVICE off\n");
+    }
+    SECTION("another path works: closed in again without the word") {
+        card.set_closed_in_path("OpenCL");
+        card.set_open_path("CUDA");
+        card.mutable_choice()->set_not_closed_in(true);
+        CHECK(Ran(&node, {"lend", "gpu", "--memory", "4000"}).code == cli::kDone);
+        CHECK_FALSE(node.lent.allocations(0).not_closed_in());
+        Has(Ran(&node, {"devices"}).out, "Checked (OpenCL) ");
+        card.set_closed_in_tried(true);
+        Has(Ran(&node, {"devices"}).out, "Checked (OpenCL, closed in)");
+        CHECK(Ran(&node, {"lend", "gpu", "--not-closed-in"}).code == cli::kDone);
+        CHECK(node.lent.allocations(0).not_closed_in());
+    }
+    SECTION("nobody needs the word") {
+        card.set_closed_in_path("OpenCL");
+        card.set_closed_in_tried(true);
+        const auto refused = Ran(&node, {"lend", "gpu", "--not-closed-in"});
+        CHECK(refused.code == cli::kRefused);
+        Has(refused.err, "Jobs on Intel(R) Iris(R) Xe Graphics are closed in, through OpenCL.");
+        card.set_closed_in_tried(false);
+        Has(Ran(&node, {"lend", "gpu", "--not-closed-in"}).err, "Nothing is known against closing jobs in on Intel(R) Iris(R)");
+        card.clear_closed_in_path();
+        Has(Ran(&node, {"lend", "gpu", "--not-closed-in"}).err, "This node closes no jobs in, so Intel(R) Iris(R)");
+        CHECK(node.lent.allocations().empty());
+        CHECK(Ran(&node, {"lend", "gpu", "off", "--not-closed-in"}).code == cli::kWrongUse);
+    }
+}
+
 TEST_CASE("Where threads cannot be limited, the processor is lent with all of them", "[commands]") {
     Node node;
     node.devices.set_uses_all_threads(true);
@@ -409,7 +475,7 @@ TEST_CASE("Where threads cannot be limited, the processor is lent with all of th
 
 TEST_CASE("A mistake is said, asks the node for nothing, and ends with 2", "[commands]") {
     Node node;
-    node.Add(true, "Intel(R) UHD Graphics 630", false, 4096, 3072, daemon::DEVICE_CHECK_PASSED, "OpenCL", 0);
+    node.Add(true, "Intel(R) UHD Graphics 630", false, 4096, 3072, wire::DEVICE_CHECK_PASSED, "OpenCL", 0);
     const std::vector<std::pair<std::vector<std::string>, std::string>> mistakes = {
         {{"lend"}, "Which device?"},
         {{"lend", "gpu"}, "Several devices fit"},
@@ -451,9 +517,9 @@ TEST_CASE("A mistake is said, asks the node for nothing, and ends with 2", "[com
 
 TEST_CASE("jobs says how each one ended, and why", "[commands]") {
     Node node;
-    node.AddJob("Digits", daemon::JOB_STATUS_RUNNING);
-    node.AddJob("Speech commands", daemon::JOB_STATUS_CANCELLED, "The reservation ended.");
-    node.AddJob("", daemon::JOB_STATUS_FAILED, "It needs 9.2 GB, you lend 5.9 GB.").set_started_at(0);
+    node.AddJob("Digits", wire::JOB_STATUS_RUNNING);
+    node.AddJob("Speech commands", wire::JOB_STATUS_CANCELLED, "The reservation ended.");
+    node.AddJob("", wire::JOB_STATUS_FAILED, "It needs 9.2 GB, you lend 5.9 GB.").set_started_at(0);
     const auto shown = Ran(&node, {"jobs", "--last", "3"});
     CHECK(node.jobs_asked.limit() == 3);
     CHECK(node.jobs_asked.include_completed());
@@ -478,7 +544,7 @@ TEST_CASE("models lists what the node serves, and stops one", "[commands]") {
     auto& flowers = *node.models.add_models();
     flowers.set_id("model-1");
     flowers.set_name("Flowers, image classifier");
-    flowers.set_state(daemon::MODEL_STATE_ANSWERS);
+    flowers.set_state(wire::MODEL_STATE_ANSWERS);
     flowers.set_since(now);
     flowers.set_runs_on("Intel Iris Xe Graphics");
     flowers.set_memory_bytes(412ull << 20);
@@ -487,7 +553,7 @@ TEST_CASE("models lists what the node serves, and stops one", "[commands]") {
     flowers.set_average_ms(8.3);
     auto& houses = *node.models.add_models();
     houses.set_name("House prices");
-    houses.set_state(daemon::MODEL_STATE_FAILED);
+    houses.set_state(wire::MODEL_STATE_FAILED);
     houses.set_problem("It uses a plugin node that this node does not have. Serve it from the Engine instead.");
 
     const auto list = Ran(&node, {"models"});
@@ -518,7 +584,7 @@ TEST_CASE("models lists what the node serves, and stops one", "[commands]") {
 
 TEST_CASE("logs prints the last lines, and follows until Ctrl+C", "[commands]") {
     Node node;
-    daemon::LogEntry line;
+    wire::LogEntry line;
     line.set_timestamp(std::time(nullptr));
     line.set_level("warning");
     line.set_message("The disk is nearly full");
@@ -546,7 +612,7 @@ TEST_CASE("logs prints the last lines, and follows until Ctrl+C", "[commands]") 
 
 TEST_CASE("logs --follow says when the node has stopped", "[commands]") {
     Node node;
-    daemon::LogEntry line;
+    wire::LogEntry line;
     line.set_level("info");
     line.set_message("The node stops");
     node.later = {line};
@@ -558,7 +624,7 @@ TEST_CASE("logs --follow says when the node has stopped", "[commands]") {
 
 TEST_CASE("Ctrl+C ends logs --follow also after a line that cannot be read", "[commands]") {
     Node node;
-    daemon::LogEntry line;
+    wire::LogEntry line;
     line.set_message("caf\xE9.log");  // no UTF-8, so no message for whoever reads it
     node.later = {line};
     const auto start = std::chrono::steady_clock::now();
@@ -590,7 +656,7 @@ TEST_CASE("set changes one setting and leaves the others", "[commands]") {
     const auto shown = Ran(&node, {"set", "offer-while-in-use", "yes"});
     CHECK(shown.code == cli::kDone);
     CHECK(shown.out == "Saved. This machine is offered to others while you use its graphics card too.\n");
-    daemon::SetConfigRequest expected;
+    wire::SetConfigRequest expected;
     expected.set_node_name("Laptop");
     expected.set_central_server_address("localhost:50051");
     expected.set_max_concurrent_jobs(3);
@@ -717,8 +783,8 @@ TEST_CASE("sign-out says when the sign-in is still on the disk", "[commands]") {
 TEST_CASE("stop-job takes the one that runs, and asks when there are two", "[commands]") {
     Node node;
     CHECK(Ran(&node, {"stop-job"}).err == "No job runs here.\n");
-    node.AddJob("Earlier", daemon::JOB_STATUS_COMPLETED);
-    node.AddJob("Digits", daemon::JOB_STATUS_RUNNING);
+    node.AddJob("Earlier", wire::JOB_STATUS_COMPLETED);
+    node.AddJob("Digits", wire::JOB_STATUS_RUNNING);
     const auto refused = Ran(&node, {"stop-job"});
     CHECK(refused.code == cli::kRefused);
     Has(refused.err, "Stopping somebody's job lowers this machine's reputation score");
@@ -726,7 +792,7 @@ TEST_CASE("stop-job takes the one that runs, and asks when there are two", "[com
     CHECK(node.stopped_job.empty());
     CHECK(Ran(&node, {"stop-job", "--now"}).code == cli::kDone);
     CHECK(node.stopped_job == "job-2");
-    node.AddJob("Second", daemon::JOB_STATUS_RUNNING);
+    node.AddJob("Second", wire::JOB_STATUS_RUNNING);
     node.stopped_job.clear();
     const auto which = Ran(&node, {"stop-job"});
     CHECK(which.code == cli::kWrongUse);
@@ -738,7 +804,7 @@ TEST_CASE("stop-job takes the one that runs, and asks when there are two", "[com
 
 TEST_CASE("Nobody loses the machine by a command without --now", "[commands]") {
     Node node;
-    node.status.mutable_node()->set_state(daemon::NODE_STATE_TRAINING);
+    node.status.mutable_node()->set_state(wire::NODE_STATE_TRAINING);
     node.status.mutable_node()->set_text("This machine is reserved until 21:40.");
     const std::vector<std::vector<std::string>> all{{"stop"}, {"sign-out"}, {"lend", "gpu", "off"}};
     for (auto command : all) {
@@ -866,10 +932,10 @@ TEST_CASE("service on: the entry starts the node as the one that runs", "[comman
     CHECK(Ran(&node, {"service", "on"}, {}, kNobody, &entry).code == cli::kDone);
     CHECK(entry.entry.start.arguments.size() == 1);
 
-    node.status.mutable_node()->set_state(daemon::NODE_STATE_SIGNED_OUT);
+    node.status.mutable_node()->set_state(wire::NODE_STATE_SIGNED_OUT);
     node.status.mutable_node()->set_title("Signed out");
     node.status.mutable_node()->set_next_step("Sign in with your CyxWiz account.");
-    node.status.mutable_node()->set_step(daemon::NODE_STEP_SIGN_IN);
+    node.status.mutable_node()->set_step(wire::NODE_STEP_SIGN_IN);
     Has(Ran(&node, {"service", "on"}, {}, kNobody, &entry).out,
         "\n  Signed out. Sign in with your CyxWiz account: cyxwiz-node sign-in\n");
 

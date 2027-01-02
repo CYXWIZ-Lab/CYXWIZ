@@ -20,6 +20,7 @@ struct NodeJobLimits {
     // Nobody new is offered the machine then, unless its owner wants that. Who has it stays.
     std::atomic<std::int64_t> own_work_since{0};
     std::atomic<bool> offered_while_in_use{false};  // training.offered_while_in_use
+    std::atomic<bool> jobs_are_open{false};  // where they could be closed in, and jobs.closed_in says no
 
     bool BusyWithOwnWork() const { return own_work_since > 0 && !offered_while_in_use; }
 };

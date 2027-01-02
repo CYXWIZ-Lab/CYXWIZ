@@ -27,30 +27,31 @@ ResultsView::ResultsView() {
         view->single_test = [this] { return test_.LatestScore(); };
 }
 
-void ResultsView::RefreshRuns() {
+void ResultsView::RefreshRuns(PreviewRunRefresh::Demand demand) {
     const double now = ImGui::GetTime();
     const auto& project = ProjectManager::Instance().GetProjectRoot();
-    if (runs_project_ != project) {
+    if (run_refresh_.SetProject(project)) {
         run_scan_.Reset();
-        runs_project_ = project;
-        runs_time_ = -1.0;
-        runs_.clear();
+        std::vector<GenerationPreviewRun>().swap(runs_);
         run_ = 0;
         preview_view_.SetFolder({});
     }
     if (project.empty() || run_scan_.Running()) return;
     if (auto result = run_scan_.TakeAnswer(project)) {
         // Keep the user's most recent choice, including changes during a scan.
-        const auto current = runs_.empty() ? std::filesystem::path{} : runs_[static_cast<size_t>(run_)].folder;
+        const auto current = runs_.empty() ? std::filesystem::path{} : std::move(runs_[run_].folder);
         runs_ = std::move(result->runs);
         run_ = 0;
-        for (size_t i = 0; i < runs_.size(); ++i)
-            if (runs_[i].folder == current) run_ = static_cast<int>(i);
+        for (size_t i = 0; i < runs_.size(); ++i) {
+            if (runs_[i].folder == current) {
+                run_ = i;
+                break;
+            }
+        }
         if (runs_.empty()) preview_view_.SetFolder({});
-        runs_time_ = now;
     }
-    if (runs_time_ >= 0.0 && now - runs_time_ < 5.0) return;
-    runs_time_ = now;
+    run_refresh_.ObserveIdle(now);
+    if (!run_refresh_.Start(demand, now)) return;
     run_scan_.Reset();
     const auto root = ProjectManager::Instance().GetCheckpointsPath();
     run_scan_.Ask("Finding generation previews", project, [root](LambdaTask&) {
@@ -65,7 +66,7 @@ void ResultsView::RefreshRuns() {
 }
 
 void ResultsView::Render() {
-    RefreshRuns();
+    RefreshRuns(view_ == View::Generations ? PreviewRunRefresh::Demand::Generations : PreviewRunRefresh::Demand::Results);
     // A language model's project opens on its previews, any other on Test.
     if (!view_chosen_) view_ = !runs_.empty() && !test_.HasResults() ? View::Generations : View::Test;
     static const struct {
@@ -111,7 +112,7 @@ void ResultsView::RenderPreviews() {
         ImGui::PopTextWrapPos();
         return;
     }
-    const auto& run = runs_[static_cast<size_t>(run_)];
+    const auto& run = runs_[run_];
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(t.text_dim, "Run");
     ImGui::SameLine();
@@ -121,19 +122,19 @@ void ResultsView::RenderPreviews() {
         for (size_t i = 0; i < runs_.size(); ++i) {
             const std::string label = runs_[i].graph + " \xC2\xB7 " + runs_[i].run_id + "  (" +
                                       std::to_string(runs_[i].files) + (runs_[i].files == 1 ? " pass)" : " passes)");
-            ImGui::PushID(static_cast<int>(i));
-            if (ImGui::Selectable(label.c_str(), static_cast<int>(i) == run_)) run_ = static_cast<int>(i);
+            ImGui::PushID(&runs_[i]);
+            if (ImGui::Selectable(label.c_str(), i == run_)) run_ = i;
             ImGui::PopID();
         }
         ImGui::EndCombo();
     }
-    preview_view_.SetFolder(runs_[static_cast<size_t>(run_)].folder);
+    preview_view_.SetFolder(runs_[run_].folder);
     ImGui::Spacing();
     preview_view_.Render();
 }
 
 size_t ResultsView::PreviewRunCount() {
-    RefreshRuns();
+    RefreshRuns(PreviewRunRefresh::Demand::Caption);
     return runs_.size();
 }
 

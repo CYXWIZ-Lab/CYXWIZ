@@ -4,6 +4,7 @@
 #include "auth/account_service.h"
 #include "common/server_address_view.h"
 #include "common/server_ca_view.h"
+#include "core/closed_in.h"
 #include "core/node_devices.h"
 #include "core/node_jobs.h"
 #include "core/node_memory.h"
@@ -43,11 +44,20 @@
 #include <climits>
 #include <cmath>
 #include <ctime>
+#include <set>
 #include <thread>
 #include <tuple>
 #include <functional>
 
 namespace cyxwiz::servernode::ipc {
+
+namespace {
+
+// Where the system can do it, and the settings do not say otherwise
+bool ClosesJobsIn() { return core::kClosesJobsIn && !JobLimits().jobs_are_open; }
+bool CanTryPaths() { return ClosesJobsIn() && core::JobProgramProblem().why.empty(); }
+
+}  // namespace
 
 using namespace cyxwiz::daemon;
 
@@ -224,8 +234,18 @@ core::NodeStatus DaemonServiceImpl::Status() const {
         if (facts.device.empty()) facts.device = cyxwiz::ExecutionDeviceSelectionBackendName(route->type);
         facts.device_verified = JobRouteVerified(*route);
     }
-    if (memory_.Get().takes_part) {  // else nobody wants it lent
+    if (const auto memory = memory_.Get(); memory.takes_part) {  // else nobody wants it lent
         facts.devices_problem = core::LentProblem();
+        const auto paths = core::GetLentPaths();
+        for (size_t i = 0; ClosesJobsIn() && paths && i < memory.devices.size(); ++i) {
+            const auto path = std::find_if(paths->begin(), paths->end(), [&](const auto& one) { return one.device == i; });
+            auto& which = path == paths->end() ? facts.left_out : facts.open_devices;
+            if (memory.devices[i].lent && (path == paths->end() || path->open)) which.push_back(memory.devices[i].name);
+        }
+        const auto program = core::JobProgramProblem();
+        facts.program_problem = program.why;
+        facts.program_next_step = program.next_step;
+        facts.jobs_are_open = JobLimits().jobs_are_open;
         facts.disk_problem = DiskKeepsItOffOffer();
     }
     facts.jobs = static_cast<int>(core::JobsOfThisNode().NotEnded());
@@ -241,6 +261,7 @@ core::NodeStatus DaemonServiceImpl::Status() const {
     if (device_check_) {
         const auto check = device_check_->Now();
         facts.checking = check.running;
+        facts.trying = check.alone;
         facts.check_step = check.now;
     }
     {
@@ -872,6 +893,95 @@ std::vector<core::ChosenDevice> DaemonServiceImpl::FindDevices() const {
     return found;
 }
 
+std::optional<cyxwiz::RouteQualificationRecord> DaemonServiceImpl::PathToTry(bool next_job) {
+    const auto lent = core::GetLentPaths();
+    const auto memory = memory_.Get();
+    if (!lent || !memory.takes_part || !CanTryPaths()) return std::nullopt;
+    // The one that jobs take, and of each lent device the best
+    std::vector<cyxwiz::ProcessDeviceSelection> taken;
+    if (const auto route = NodeJobRoute()) taken.push_back(*route);
+    std::set<std::size_t> devices;
+    for (const auto& path : *lent) {
+        if (!next_job && devices.insert(path.device).second) taken.push_back({path.type, path.device_id});
+    }
+    const auto machine = Capability();
+    const auto trials = core::TrialsOf(*machine, memory.trials);
+    for (const auto& path : taken) {
+        if (core::LentOpen(path.type, path.device_id) || core::TrialOf(trials, path.type, path.device_id)) continue;
+        for (const auto& known : machine->routes) {
+            if (known.route.type == path.type && known.route.device_id == path.device_id) return known.route;
+        }
+    }
+    return std::nullopt;
+}
+
+void DaemonServiceImpl::TryPaths(bool all, const TryPath& try_path) {
+    bool known = true;
+    const auto try_one = [&](const cyxwiz::RouteQualificationRecord& path) {
+        const auto why = try_path(path);
+        if (!why) {
+            known = false;  // what was known stays
+            return;
+        }
+        const auto machine = Capability();
+        memory_.Change([&](core::NodeMemory& memory) { core::Remember(memory.trials, *machine, path, core::Utf8(*why)); });
+    };
+    if (all && CanTryPaths()) {
+        {
+            std::lock_guard<std::mutex> lock(capability_mutex_);
+            capability_.reset();
+        }
+        for (const auto& path : core::PathsForJobs(*Capability())) {
+            // oneAPI is for an owner who prefers it, and then it is among those below
+            if (path.certified && cyxwiz::SuggestedForTraining(path.type)) try_one(path);
+        }
+    }
+    GoOn();
+    while (known) {
+        const auto path = PathToTry(HeldUntil(false) > static_cast<std::int64_t>(std::time(nullptr)));  // it is the renter's time
+        if (!path) break;
+        try_one(*path);
+        GoOn();  // without it jobs take another one, perhaps
+    }
+}
+
+void DaemonServiceImpl::TryPathsWhenDue(const std::optional<cyxwiz::ProcessDeviceSelection>& refused,
+                                        std::chrono::steady_clock::time_point now) {
+    using namespace std::chrono_literals;
+    if (refused) {
+        memory_.Change([&](core::NodeMemory& memory) { core::Forget(memory.trials, refused->type, refused->device_id); });
+        next_try_ = {};
+        job_was_refused_ = true;  // the renter's next one could not begin either
+    }
+    if (!device_check_ || ending_) return;
+    if (!PathToTry()) {
+        next_try_ = {};
+        try_wait_ = 0min;
+        job_was_refused_ = false;
+        return;
+    }
+    if (device_check_->Now().running) {
+        next_try_ = std::max(next_try_, now + try_wait_);  // it counts from the end
+    } else if (now >= next_try_ && WhoHasIt(job_was_refused_, false).empty() &&  // without keeping jobs out yet
+               device_check_->Start([this] { return WhoHasIt(job_was_refused_); }, false).empty()) {
+        try_wait_ = std::clamp<std::chrono::minutes>(2 * try_wait_, 10min, 2h);
+        next_try_ = now + try_wait_;
+        job_was_refused_ = false;
+        if (node_client_) node_client_->BeatNow();
+    }
+}
+
+std::string DaemonServiceImpl::WhoHasIt(bool also_reserved, bool wait) const {
+    if (NodeInGroup()) return "This machine trains in a group. Check the devices when the group has ended.";
+    // First: a job that got in just before jobs were kept out is on the list after it
+    const auto until = HeldUntil(wait);
+    if (core::JobsOfThisNode().NotEnded() > 0) return "A job is on this machine. Check the devices when it has ended.";
+    if (const auto now = static_cast<std::int64_t>(std::time(nullptr)); until > now && !also_reserved) {
+        return "This machine is reserved until " + core::ClockTime(until, now) + ". Check the devices after that.";
+    }
+    return {};
+}
+
 std::shared_ptr<const cyxwiz::MachineCapability> DaemonServiceImpl::Capability() {
     std::error_code ignored;  // no file: nothing was measured
     const auto measured = std::filesystem::last_write_time(cyxwiz::GetTrainingBenchmarkCachePath(), ignored);
@@ -886,8 +996,11 @@ std::shared_ptr<const cyxwiz::MachineCapability> DaemonServiceImpl::Capability()
 grpc::Status DaemonServiceImpl::GetDevices(grpc::ServerContext* /*context*/, const GetDevicesRequest* /*request*/,
                                            GetDevicesResponse* response) {
     response->set_uses_all_threads(!core::CanLimitThreads());
-    for (const auto& device : core::DescribeDevices(FindDevices(), core::ProcessorThreads(), memory_.Get().devices,
-                                                    *Capability())) {
+    const auto memory = memory_.Get();
+    const auto machine = Capability();
+    const auto trials = core::TrialsOf(*machine, memory.trials);
+    for (const auto& device : core::DescribeDevices(FindDevices(), core::ProcessorThreads(), memory.devices, *machine,
+                                                    ClosesJobsIn() ? &trials : nullptr)) {
         auto* message = response->add_devices();
         auto* choice = message->mutable_choice();
         choice->set_device_type(device.choice.gpu ? DEVICE_TYPE_GPU : DEVICE_TYPE_CPU);
@@ -900,11 +1013,16 @@ grpc::Status DaemonServiceImpl::GetDevices(grpc::ServerContext* /*context*/, con
         // Remembered from another system it can be a part, which this one would refuse
         choice->set_cores_allocated(core::CanLimitThreads() ? device.choice.cores_lent : device.threads_total);
         choice->set_priority(static_cast<AllocationPriority>(device.choice.priority));
+        choice->set_not_closed_in(device.choice.not_closed_in);
         message->set_check(static_cast<DeviceCheckResult>(device.check));
         message->set_problem(core::Utf8(device.problem));
         message->set_path(device.path);
         message->set_tokens_per_second(device.tokens_per_second);
         message->set_memory_for_jobs_mb(device.memory_for_jobs_mb);
+        message->set_closed_in_path(device.closed_in_path);
+        message->set_closed_in_tried(device.closed_in_tried);
+        message->set_open_path(device.open_path);
+        message->set_open_because(device.open_because);
     }
     if (device_check_) {
         const auto check = device_check_->Now();
@@ -929,19 +1047,7 @@ grpc::Status DaemonServiceImpl::CheckDevices(grpc::ServerContext* /*context*/, c
     } else if (ending_) {
         refusal = kNodeStopsRefusal;
     } else {
-        refusal = device_check_->Start([this]() -> std::string {
-            if (NodeInGroup()) return "This machine trains in a group. Check the devices when the group has ended.";
-            // First: a job that got in just before jobs were kept out is on the list after it
-            const auto until = HeldUntil(true);
-            if (core::JobsOfThisNode().NotEnded() > 0) {
-                return "A job is on this machine. Check the devices when it has ended.";
-            }
-            if (const auto now = static_cast<std::int64_t>(std::time(nullptr)); until > now) {
-                return "This machine is reserved until " + core::ClockTime(until, now) +
-                       ". Check the devices after that.";
-            }
-            return {};
-        });
+        refusal = device_check_->Start([this] { return WhoHasIt(false); });
         if (refusal.empty() && node_client_) node_client_->BeatNow();
     }
     response->set_success(refusal.empty());
@@ -993,16 +1099,35 @@ grpc::Status DaemonServiceImpl::AskServer(grpc::ServerContext* /*context*/, cons
     return grpc::Status::OK;
 }
 
-std::string DaemonServiceImpl::Lend(const std::vector<core::ChosenDevice>& chosen,
-                                    std::vector<DeviceAllocation>& in_service, std::string* next_step) {
+std::string DaemonServiceImpl::Lend(std::vector<core::ChosenDevice>& chosen,
+                                    std::vector<DeviceAllocation>& in_service, std::string* next_step, bool as_before) {
     std::vector<core::OfferedDevice> offered;
     for (const auto& device : chosen) {
-        offered.push_back({device.gpu, device.name, device.lent, device.memory_total_mb, device.memory_lent_mb});
+        offered.push_back({device.gpu, device.name, device.lent, device.memory_total_mb, device.memory_lent_mb,
+                           device.not_closed_in});
     }
-    const auto choice = core::ResolveLentDevices(offered, core::PathsForJobs(*Capability()));
+    const auto machine = Capability();
+    const auto routes = core::PathsForJobs(*machine);
+    const auto trials = ClosesJobsIn() ? core::TrialsOf(*machine, memory_.Get().trials) : core::PathTrials{};
+    auto choice = core::ResolveLentDevices(offered, routes, trials);
+    if (as_before && !choice.refusal.empty()) {
+        for (size_t i = 0; i < offered.size(); ++i) {
+            if (!offered[i].lent || offered[i].not_closed_in || !choice.only_open[i]) continue;
+            spdlog::warn("{} is not lent any more: it does not work closed in", offered[i].name);
+            offered[i].lent = false;
+        }
+        if (std::any_of(offered.begin(), offered.end(), [](const auto& one) { return one.lent; })) {
+            choice = core::ResolveLentDevices(offered, routes, trials);
+        }
+    }
     if (!choice.refusal.empty()) {
         if (next_step) *next_step = " " + choice.next_step;
         return choice.refusal;
+    }
+    for (size_t i = 0; i < chosen.size(); ++i) {
+        const auto& path = choice.best[i];
+        const auto* trial = path ? core::TrialOf(trials, path->type, path->device_id) : nullptr;
+        if (trial && trial->why.empty()) chosen[i].not_closed_in = false;  // else it would count when that changes
     }
     const auto processor = std::find_if(chosen.begin(), chosen.end(), [](const auto& one) { return !one.gpu && one.lent; });
     const int threads = processor == chosen.end() ? 0 : processor->cores_lent;
@@ -1048,15 +1173,20 @@ void DaemonServiceImpl::GoOn() {
     std::lock_guard<std::mutex> lock(account_mutex_);
     if (ending_) return;
     OfflineAsRemembered();
-    const auto before = memory_.Get();
+    auto before = memory_.Get();
     if (std::none_of(before.devices.begin(), before.devices.end(), [](const auto& device) { return device.lent; })) return;
     std::vector<DeviceAllocation> in_service;
-    if (const auto problem = Lend(before.devices, in_service); !problem.empty()) {
+    if (const auto problem = Lend(before.devices, in_service, nullptr, true); !problem.empty()) {
         spdlog::error("This node cannot lend what it lent before: {}", problem);
         core::SetLentProblem(problem);
-    } else if (before.takes_part && node_client_) {
-        node_client_->OfferDevices(in_service);
+        return;
     }
+    memory_.Change([&](core::NodeMemory& memory) {
+        for (size_t i = 0; i < std::min(memory.devices.size(), before.devices.size()); ++i) {
+            if (!before.devices[i].not_closed_in) memory.devices[i].not_closed_in = false;
+        }
+    });
+    if (before.takes_part && node_client_) node_client_->OfferDevices(in_service);
 }
 
 namespace {
@@ -1066,7 +1196,7 @@ std::vector<core::ChosenDevice> Chosen(const google::protobuf::RepeatedPtrField<
     for (const auto& alloc : allocations) {
         chosen.push_back({alloc.device_type() == daemon::DEVICE_TYPE_GPU, alloc.device_id(), alloc.device_name(),
                           alloc.is_enabled(), alloc.vram_total_mb(), alloc.vram_allocated_mb(), alloc.cores_allocated(),
-                          static_cast<int>(alloc.priority())});
+                          static_cast<int>(alloc.priority()), alloc.is_enabled() && alloc.not_closed_in()});
     }
     return chosen;
 }

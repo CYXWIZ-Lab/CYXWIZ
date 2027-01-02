@@ -255,7 +255,7 @@ echo.
 if /i "%BUILD_TARGET%"=="all" (
     cmake --build "%BUILD_DIR%" --config %BUILD_TYPE% -j %PARALLEL_JOBS%
 ) else if /i "%BUILD_TARGET%"=="server-node" (
-    cmake --build "%BUILD_DIR%" --config %BUILD_TYPE% --target cyxwiz-server-daemon cyxwiz-server-gui cyxwiz-node cyxwiz-node-starter -j %PARALLEL_JOBS%
+    cmake --build "%BUILD_DIR%" --config %BUILD_TYPE% --target cyxwiz-server-daemon cyxwiz-server-gui cyxwiz-node cyxwiz-node-job cyxwiz-node-starter -j %PARALLEL_JOBS%
 ) else (
     cmake --build "%BUILD_DIR%" --config %BUILD_TYPE% --target cyxwiz-engine -j %PARALLEL_JOBS%
 )

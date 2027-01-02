@@ -377,6 +377,11 @@ TEST_CASE("The account sees what is lent now", "[machine_account]") {
     core::SetNodeDeviceMemory({{cyxwiz::DeviceType::OPENCL, 0, std::uint64_t{3000} << 20, "Graphics card", true}});
     core::SetLentPaths({{cyxwiz::DeviceType::OPENCL, 0, true, 4096}});
     CHECK(Within(seconds(10), [&] { return lent().size() == 1 && lent()[0]["vram_allocated_mb"] == 3000; }));
+    // Left out, since it does not work closed in: others get only the processor
+    core::SetLentPaths({{cyxwiz::DeviceType::CPU, 0, false, 0, 1}});
+    CHECK(Within(seconds(10), [&] { return lent() == nlohmann::json::array(); }));
+    core::SetLentProblem("Graphics card has not passed its check");  // then nothing is settled
+    CHECK(Within(seconds(10), [&] { return lent().size() == 1; }));
     core::SetLentPaths({});
     core::SetNodeDeviceMemory({});
     CHECK(Within(seconds(10), [&] { return lent().size() == 1 && lent()[0]["vram_allocated_mb"] == 4096; }));

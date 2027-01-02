@@ -129,6 +129,8 @@ set(DAEMON_SOURCES
     ${SERVING_SOURCES}
     ${MODEL_SERVICE_SOURCES}
     src/daemon_main.cpp
+    src/node_data_dir.cpp
+    src/core/closed_in.cpp
     src/core/end_requests.cpp
     src/core/folder_use.cpp
     src/core/node_log.cpp
@@ -139,6 +141,7 @@ set(DAEMON_SOURCES
     src/node_client.cpp
     src/job_execution_service.cpp
     src/job_executor.cpp
+    src/job_program.cpp
     src/remote_dataset_fetcher.cpp
     src/cloud_dataset_fetcher.cpp
     src/group_worker.cpp
@@ -318,6 +321,27 @@ if(CYXWIZ_BUILD_DAEMON)
 
     install(TARGETS cyxwiz-server-daemon RUNTIME DESTINATION bin)
     message(STATUS "Building cyxwiz-server-daemon (headless service)")
+
+    # What the daemon starts for each training job: it trains that one, without a window,
+    # a console or a port. The Task Manager lists it by its description.
+    add_executable(cyxwiz-node-job WIN32 src/node_job_main.cpp)
+    target_include_directories(cyxwiz-node-job PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(cyxwiz-node-job PRIVATE cyxwiz-training-core cyxwiz-backend cyxwiz-protocol
+        protobuf::libprotobuf nlohmann_json::nlohmann_json spdlog::spdlog fmt::fmt Threads::Threads)
+    if(WIN32)
+        cyxwiz_windows_resources(cyxwiz-node-job DESCRIPTION "CyxWiz Server Node (training job)" ICON)
+        target_compile_definitions(cyxwiz-node-job PRIVATE
+            NOMINMAX WIN32_LEAN_AND_MEAN NOGDI PROTOBUF_USE_DLLS GOOGLE_PROTOBUF_NO_THREADLOCAL)
+    endif()
+    target_compile_features(cyxwiz-node-job PRIVATE cxx_std_20)
+    add_dependencies(cyxwiz-server-daemon cyxwiz-node-job)  # without it no job trains
+    if(MSVC)
+        target_compile_options(cyxwiz-node-job PRIVATE /W4)
+        target_link_options(cyxwiz-node-job PRIVATE /ENTRY:mainCRTStartup)
+    else()
+        target_compile_options(cyxwiz-node-job PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    install(TARGETS cyxwiz-node-job RUNTIME DESTINATION bin)
 
     # Its commands for a terminal and for scripts: a small program that asks the
     # daemon, without the compute libraries
@@ -500,6 +524,7 @@ if(CYXWIZ_BUILD_TESTS)
     add_executable(test_job_execution_service
         tests/test_job_execution_service.cpp
         ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/network/dataset_file_server.cpp
+        src/core/closed_in.cpp
         src/core/folder_use.cpp
         src/core/lent_devices.cpp
         src/core/lent_memory.cpp
@@ -507,6 +532,9 @@ if(CYXWIZ_BUILD_TESTS)
         src/core/node_words.cpp
         src/job_execution_service.cpp
         src/job_executor.cpp
+        src/job_program.cpp
+        src/node_data_dir.cpp
+        ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/child_process.cpp
         src/remote_dataset_fetcher.cpp
     src/cloud_dataset_fetcher.cpp
         src/core/node_status.cpp
@@ -545,7 +573,22 @@ if(CYXWIZ_BUILD_TESTS)
 
     target_compile_definitions(test_job_execution_service PRIVATE
         CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
+        CYXWIZ_NODE_JOB="$<TARGET_FILE:cyxwiz-node-job>"
+        CYXWIZ_MISBEHAVING_NODE_JOB="$<TARGET_FILE:misbehaving-node-job>"
+        CYXWIZ_THIS_TEST="$<TARGET_FILE:test_job_execution_service>"
     )
+    add_dependencies(test_job_execution_service cyxwiz-node-job misbehaving-node-job)
+
+    # In the place of cyxwiz-node-job: one that does what no honest one does
+    add_executable(misbehaving-node-job tests/misbehaving_node_job.cpp)
+    target_include_directories(misbehaving-node-job PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/../cyxwiz-engine/src)
+    target_link_libraries(misbehaving-node-job PRIVATE cyxwiz-protocol protobuf::libprotobuf)
+    target_compile_features(misbehaving-node-job PRIVATE cxx_std_20)
+    if(WIN32)
+        target_compile_definitions(misbehaving-node-job PRIVATE
+            NOMINMAX WIN32_LEAN_AND_MEAN NOGDI PROTOBUF_USE_DLLS GOOGLE_PROTOBUF_NO_THREADLOCAL)
+    endif()
 
     if(WIN32)
         target_compile_definitions(test_job_execution_service PRIVATE

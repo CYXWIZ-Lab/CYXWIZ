@@ -38,7 +38,7 @@ int main() {
     cyxwiz::TrainingBenchmarkOptions options;
     options.warmup_steps = 1;
     options.measured_steps = 3;
-    options.work_dir = root / "work";
+    options.work_dir = root / u8"J\u00f6rg \u5de5\u4f5c";  // a user's folder, whose letters no one code page has
     const auto result = cyxwiz::RunTrainingBenchmark(options);
     if (!result.ok) std::cout << "  error: " << result.error << "\n";
     Check(result.ok, "the benchmark trains on its synthetic windows");

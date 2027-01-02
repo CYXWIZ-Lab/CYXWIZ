@@ -5,9 +5,15 @@
 // shell and, on Windows, no console window: a GUI app that went through
 // system() or _popen() flashed a cmd.exe window for each call.
 
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -20,16 +26,33 @@ namespace cyxwiz::core {
 // Returns the program's exit code, or -1 when it could not start.
 int RunHidden(const std::vector<std::string>& args, std::string* output = nullptr);
 
+// What closes a program in, on Windows: an AppContainer. It gets to the files and folders that were
+// opened to the container or to the capability, and to those that Windows opens to every container.
+// It starts no program, and gets to no network, no clipboard and no window of others.
+struct ClosedIn {
+    std::string container;     // the SID of a container that is registered, as text
+    std::string capability;    // the SID of a capability that the program has, as text
+    std::uint64_t memory = 0;  // the bytes that it may take
+};
+
 struct ChildProgramStart {
     std::filesystem::path program;           // a full path: PATH is not searched
     std::vector<std::string> arguments;      // UTF-8, one argument each, without the program
     // Added to this process's environment; a name already there is replaced.
     std::vector<std::pair<std::string, std::string>> environment;
+    // Which of this process's variables it gets too, by name. Empty: all of them.
+    std::function<bool(std::string_view name)> passes_on;
     std::filesystem::path working_directory; // must exist; empty: this process's
     std::filesystem::path output_file;       // stdout and stderr, replaced; empty: discarded
+    // True: Write reaches its stdin and Read its stdout; output_file takes its stderr only.
+    // One that ends with its parent then does so on Linux too when this process is killed:
+    // there it ends with the thread that starts it, so that one has to stay.
+    bool pipes = false;
     // True: a helper that ends with this process (on Windows also when it
     // crashes). False: an application of its own that stays open.
     bool ends_with_parent = true;
+    // Only for one that ends with its parent. Where it cannot be closed in it does not start.
+    std::optional<ClosedIn> closed_in;
 };
 
 // A program started without waiting for it. It inherits its output file and
@@ -48,13 +71,25 @@ public:
     // when a signal ended it.
     bool Running();
     int ExitCode();
+    // The signal that ended it; 0: none (Windows has none).
+    int Signal();
+    std::uint32_t Id() const;
+
+    // Only with pipes. Both wait at most `limit`, so one thread can talk and listen.
+    // False: the program did not take all of it in that time, or closed its end.
+    bool Write(const void* data, std::size_t size, std::chrono::milliseconds limit);
+    // How many bytes came, `size` at most; 0: none in that time; -1: the program closed
+    // its end, and all it wrote before has been read.
+    std::ptrdiff_t Read(void* data, std::size_t size, std::chrono::milliseconds limit);
+
     // Brings its main window to the front. False when it has no window yet,
     // or where the platform has no way to do this (Windows only for now).
     bool Show();
     // Asks it to close as its window's X does (a signal elsewhere): it may
     // ask the user to save first, or refuse. False when there was no one to ask.
     bool AskToClose();
-    // Ends it now, with the programs it started when it ends with its parent.
+    // Ends it now, with the programs it started when it ends with its parent; those also
+    // when it has ended itself.
     void End();
 
 private:

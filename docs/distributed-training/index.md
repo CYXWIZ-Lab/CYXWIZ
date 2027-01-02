@@ -18,8 +18,8 @@ related:
 
 > **Experimental, not generally available.** Remote training works between
 > machines you control, but it is not ready for the public: compute nodes
-> accept some jobs without checking who sent them and run every job without
-> a sandbox, and payments are not live. Read [Limits](limits.md) first.
+> accept some jobs without checking who sent them, only those on Windows run
+> jobs closed in, and payments are not live. Read [Limits](limits.md) first.
 
 The Engine trains on your own computer. Remote training sends a graph to
 **one** other machine, a CyxWiz [server node](../server-and-cloud/server-node/index.md),

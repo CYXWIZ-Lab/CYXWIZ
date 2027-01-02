@@ -1,4 +1,5 @@
 #include "core/card_use.h"
+#include "core/own_programs.h"
 
 #include <algorithm>
 #include <cctype>
@@ -33,7 +34,7 @@ bool ForGraphicsOrComputing(std::string_view type) {
 
 }  // namespace
 
-CardUse UseOf(const std::vector<EngineUse>& lines, const std::string& card, std::uint32_t node) {
+CardUse UseOf(const std::vector<EngineUse>& lines, const std::string& card, const std::vector<std::uint32_t>& node) {
     struct Engine {
         double all = 0.0, node = 0.0, others = 0.0;
         bool counts = false;
@@ -53,8 +54,9 @@ CardUse UseOf(const std::vector<EngineUse>& lines, const std::string& card, std:
         auto& engine = engines[name.substr(luid)];
         engine.counts = ForGraphicsOrComputing(name.substr(type + 8));
         engine.all += percent;
-        (process == node ? engine.node : engine.others) += percent;
-        if (engine.counts && process != node) programs[process] += percent;
+        const bool ours = std::find(node.begin(), node.end(), process) != node.end();
+        (ours ? engine.node : engine.others) += percent;
+        if (engine.counts && !ours) programs[process] += percent;
     }
     CardUse use;
     const auto more = [](float& most, double percent) { most = std::max(most, static_cast<float>(std::min(percent / 100.0, 1.0))); };
@@ -121,7 +123,9 @@ void CardCounters::Read() {
 
 std::optional<CardUse> CardCounters::Of(const std::string& card) const {
     if (state_->reads < 2 || card.empty()) return std::nullopt;
-    return UseOf(state_->lines, card, GetCurrentProcessId());
+    auto node = OwnPrograms();
+    node.push_back(GetCurrentProcessId());
+    return UseOf(state_->lines, card, node);
 }
 
 namespace {

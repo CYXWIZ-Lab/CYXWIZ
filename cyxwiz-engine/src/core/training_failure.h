@@ -20,6 +20,7 @@ enum class TrainingFailureKind {
     OutOfMemory,  // the device or host ran out of memory
     Cancelled,    // stopped on request
     ReservationEnded,  // the node's reservation ran out; a checkpoint was kept (TOFIX118 gap 6)
+    Crashed,      // the program that trained it on a node broke off, or made no sense any more
     Internal,     // anything else: a CyxWiz fault to report
 };
 
@@ -33,6 +34,7 @@ inline const char* TrainingFailureCode(TrainingFailureKind kind) {
         case TrainingFailureKind::OutOfMemory: return "OUT_OF_MEMORY";
         case TrainingFailureKind::Cancelled: return "CANCELLED";
         case TrainingFailureKind::ReservationEnded: return "RESERVATION_ENDED";
+        case TrainingFailureKind::Crashed: return "CRASHED";
         case TrainingFailureKind::Internal: return "INTERNAL";
     }
     return "INTERNAL";
@@ -47,6 +49,7 @@ inline const char* TrainingFailureLabel(std::string_view code) {
     if (code == "OUT_OF_MEMORY") return "Out of memory";
     if (code == "CANCELLED") return "Cancelled";
     if (code == "RESERVATION_ENDED") return "Reservation ended";
+    if (code == "CRASHED") return "Crashed";
     if (code == "INTERNAL") return "Internal error";
     return "Training failed";
 }
@@ -62,7 +65,7 @@ inline TrainingFailureKind ClassifyTrainingFailure(const std::string& reason) {
     // not the graph or the device. First: the refusal names its columns, and a
     // column called "is_cancelled" must not make it a cancellation.
     if (has("the data has missing values")) return TrainingFailureKind::DataError;
-    if (has("out of memory") || has("af_err_no_mem") || has("bad_alloc") || has("memory allocation failed") ||
+    if (has("out of memory") || has("af_err_no_mem") || has("bad_alloc") || has("bad allocation") || has("memory allocation failed") ||
         has("cl_mem_object_allocation_failure") || has("cuda_error_out_of_memory")) {
         return TrainingFailureKind::OutOfMemory;
     }

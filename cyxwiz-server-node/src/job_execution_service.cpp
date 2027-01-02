@@ -5,7 +5,6 @@
 #include "node_data_dir.h"
 #include "node_job_timing.h"
 #include "node_job_route.h"
-#include "core/checkpoint_manifest.h"
 #include "core/execution_device_preferences.h"
 #include "core/path_text.h"
 #include "core/route_qualification_snapshot.h"
@@ -40,6 +39,7 @@ using cyxwiz::servernode::NodeJobCheckpointDir;
 using cyxwiz::servernode::NodeJobDataDir;
 using cyxwiz::servernode::NodeJobModelDir;
 using cyxwiz::servernode::NodeJobPhases;
+using cyxwiz::servernode::DeleteOfJob;
 using cyxwiz::servernode::UseJobCheckpoints;
 
 namespace {
@@ -347,18 +347,30 @@ JobExecutionServiceImpl::JobsHere JobExecutionServiceImpl::Jobs(Moment moment, c
 }
 
 bool JobExecutionServiceImpl::WaitForEarlierRuns(JobSession& session, const std::string& job_id) {
-    constexpr auto kLongest = std::chrono::minutes(1);
+    // What was told to stop may first write the checkpoint of a large model
+    const auto until = std::chrono::steady_clock::now() + (job_executor_ ? job_executor_->LongestStop() : std::chrono::minutes(1));
+    const auto wait = [&](const auto& ended_within) {
+        while (!ended_within(std::chrono::milliseconds(200))) {
+            if (std::chrono::steady_clock::now() >= until || session.should_stop || session.replaced ||
+                session.reservation_expired || !session.engine_connected) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto wait_for_run = [&](const std::string& run) {
+        return !job_executor_ || wait([&](auto limit) { return job_executor_->WaitUntilEnded(run, limit); });
+    };
     std::shared_ptr<JobSession> earlier;
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         earlier = std::move(session.earlier);
     }
     while (earlier) {
-        bool ended = false;
-        {
+        const bool ended = wait([&](auto limit) {
             std::unique_lock<std::mutex> lock(earlier->end_mutex);
-            ended = earlier->end_cv.wait_for(lock, kLongest, [&] { return earlier->stream_context == nullptr; });
-        }
+            return earlier->end_cv.wait_for(lock, limit, [&] { return earlier->stream_context == nullptr; });
+        });
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         if (!ended) {
             session.earlier = std::move(earlier);  // the next try waits for it too
@@ -366,7 +378,7 @@ bool JobExecutionServiceImpl::WaitForEarlierRuns(JobSession& session, const std:
         }
         earlier = std::shared_ptr<JobSession>(std::move(earlier->earlier));
     }
-    if (job_executor_ && !job_executor_->WaitUntilEnded(job_id, kLongest)) return false;
+    if (!wait_for_run(job_id)) return false;
 
     std::vector<std::string> runs;
     {
@@ -374,9 +386,8 @@ bool JobExecutionServiceImpl::WaitForEarlierRuns(JobSession& session, const std:
         runs = session.earlier_runs;
     }
     for (const auto& run : runs) {
-        if (job_executor_ && !job_executor_->WaitUntilEnded(run, kLongest)) return false;
-        std::error_code ec;
-        if (run != job_id) std::filesystem::remove_all(NodeJobDataDir(run), ec);
+        if (!wait_for_run(run)) return false;
+        if (run != job_id) DeleteOfJob(NodeJobDataDir(run));
     }
     std::lock_guard<std::mutex> lock(jobs_mutex_);
     session.earlier_runs.clear();
@@ -416,6 +427,9 @@ JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwi
         if (const auto problem = cyxwiz::servernode::core::LentProblem(); !problem.empty()) {
             return refuse("This node cannot train now: " + problem);
         }
+        if (const auto problem = cyxwiz::servernode::core::JobProgramProblem().why; !problem.empty()) {
+            return refuse("This node cannot train now: " + problem + ".");
+        }
         // What fills the disk can be this reservation's own data, which goes with its earlier job
         if (const auto problem = has_its_place ? "" : cyxwiz::servernode::DiskProblem(); !problem.empty()) {
             return refuse("This node cannot train now: " + problem + ".");
@@ -445,8 +459,8 @@ JobExecutionServiceImpl::Refusal JobExecutionServiceImpl::RefusalNow(const cyxwi
 }
 
 // What a job says it needs is its sender's word, and the jobs beside it and the owner's models
-// rely on it. So the node counts for itself once it has compiled the graph, before the model
-// takes any memory.
+// rely on it. So the job's program counts once it has compiled the graph, before the model
+// takes any memory, and the node decides.
 cyxwiz::AdmissionDecision JobExecutionServiceImpl::CountMemory(JobSession& session, const std::string& job_id,
                                                                 std::uint64_t bytes) {
     std::lock_guard<std::mutex> lock(jobs_mutex_);
@@ -480,7 +494,8 @@ cyxwiz::protocol::JobEnd WhoseFailure(cyxwiz::TrainingFailureKind failure, bool 
     // What the job said it needs fitted when the node took it: out of memory
     // before it ran, its owner lends less now; while it ran, it needs more.
     const bool too_large = failure == Kind::OutOfMemory && ran;
-    return failure == Kind::Refused || failure == Kind::DataError || too_large
+    // Crashed: its program had the device, and was at work on the graph and the data
+    return failure == Kind::Refused || failure == Kind::DataError || failure == Kind::Crashed || too_large
                ? cyxwiz::protocol::JOB_END_JOB_AT_FAULT
                : cyxwiz::protocol::JOB_END_NODE_AT_FAULT;
 }
@@ -987,6 +1002,12 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         std::queue<cyxwiz::protocol::TrainingUpdate> update_queue;
         std::mutex queue_mutex;
         std::condition_variable queue_cv;
+        const auto to_engine = [&](cyxwiz::protocol::TrainingUpdate&& update) {
+            std::lock_guard<std::mutex> lock(queue_mutex);
+            if (update_queue.size() >= 1000) return;  // its Engine does not listen
+            update_queue.push(std::move(update));
+            queue_cv.notify_one();
+        };
 
     // remote://: fetch the graph's dataset files from the Engine, then train
     // like a local job (TOFIX118 P2, whole-file shipping). Supplied Test
@@ -1116,19 +1137,14 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                     (*prog->mutable_metrics())[key] = value;
                 }
 
-                // Queue update for streaming
-                {
-                    std::lock_guard<std::mutex> lock(queue_mutex);
-                    update_queue.push(std::move(update));
-                }
-                queue_cv.notify_one();
+                to_engine(std::move(update));
             };
 
         // Resume checkpoints (TOFIX118 P4e-3): tell the Engine each one the
         // node wrote. The weights stay on the node (resume, and the final
         // download); the update names the checkpoint and its model hash.
         job_callbacks.checkpoint =
-            [&, current_job_id](const std::string&, const std::filesystem::path& checkpoint, int epoch, int next_batch) {
+            [&, current_job_id](const std::string&, const std::string& model_sha256, int epoch, int next_batch) {
                 cyxwiz::protocol::TrainingUpdate update;
                 update.set_job_id(current_job_id);
                 update.set_timestamp(std::chrono::system_clock::now().time_since_epoch().count());
@@ -1136,18 +1152,9 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 ckpt->set_epoch(epoch);
                 ckpt->set_compression_type("none");
                 ckpt->set_weights_size(0);
-                std::string error;
-                if (const auto manifest = cyxwiz::LoadCheckpointManifestV2(checkpoint, error)) {
-                    for (const auto& payload : manifest->payloads) {
-                        if (payload.kind == cyxwiz::CheckpointPayloadKind::ModelParameters) {
-                            ckpt->set_checkpoint_hash(payload.sha256);
-                        }
-                    }
-                }
+                ckpt->set_checkpoint_hash(model_sha256);
                 (*ckpt->mutable_metrics_at_checkpoint())["next_batch"] = next_batch;
-                std::lock_guard<std::mutex> lock(queue_mutex);
-                update_queue.push(std::move(update));
-                queue_cv.notify_one();
+                to_engine(std::move(update));
             };
 
         job_callbacks.memory = [this, session](const std::string& job_id, std::uint64_t bytes,
@@ -1155,13 +1162,18 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
             decision = CountMemory(*session, job_id, bytes);
         };
 
-        // Before the job counts as finished: without its model it is not
-        job_callbacks.save = [&, current_job_id](const std::string&, std::string& problem) {
+        // Before the job counts as finished: without its model it is not. Of a stopped
+        // one only its Engine gets what there is, when it is the one that stopped it.
+        job_callbacks.save = [&, current_job_id](const std::string&, bool finished, std::string& problem) {
+            if (!finished && (!session->should_stop || session->stopped_by_owner || session->reservation_expired)) return;
             const auto save_start = std::chrono::steady_clock::now();
             const auto path = SaveModel(current_job_id, problem);
             if (!problem.empty()) {
-                problem = "The training finished, but this node could not save the model: " + problem +
-                          ". It kept the job's checkpoints: sent again, the job goes on from there.";
+                problem = "The training finished, but this node could not save the model: " + problem + ".";
+                std::error_code ec;
+                if (std::filesystem::exists(NodeJobCheckpointDir(current_job_id), ec)) {
+                    problem += " It kept the job's checkpoints: sent again, the job goes on from there.";
+                }
             }
             std::lock_guard<std::mutex> lock(error_mutex);
             saved_weights_path = path;
@@ -1172,14 +1184,6 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         job_callbacks.completion =
             [&, current_job_id](const std::string&, bool success, const std::string& error_msg) {
                 const auto run_timing = job_executor_->GetJobRunTiming(current_job_id);
-                // What its Engine stopped it with, now: the executor drops the
-                // job's model right after this callback.
-                if (!success && session->should_stop && !session->stopped_by_owner && !session->reservation_expired) {
-                    std::string problem;
-                    const auto path = SaveModel(current_job_id, problem);
-                    std::lock_guard<std::mutex> lock(error_mutex);
-                    saved_weights_path = path;
-                }
                 const auto run_failure = job_executor_->GetJobFailure(current_job_id);
                 {
                     std::lock_guard<std::mutex> lock(error_mutex);
@@ -1208,7 +1212,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
                 session->is_running = true;
                 session->waiting_for_new_job = false;
                 callbacks_set = job_executor_->SetJobCallbacks(current_job_id, std::move(job_callbacks));
-                job_runs = job_executor_->ExecuteJobAsync(run_config);
+                job_runs = job_executor_->ExecuteJobAsync(run_config, session->reservation_id);
             }
         }
         if (!job_ready) {
@@ -1426,8 +1430,7 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
         }
         if (training_success && told && !session->replaced) {
             // Nothing left to resume. An Engine that did not hear of its model sends the job again.
-            std::error_code ec;
-            std::filesystem::remove_all(NodeJobCheckpointDir(current_job_id), ec);
+            DeleteOfJob(NodeJobCheckpointDir(current_job_id));
         }
     }
 
@@ -1451,9 +1454,8 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
     }
 
     if (!job_data_dir.empty()) {
-        if (job_executor_) job_executor_->WaitUntilEnded(current_job_id, std::chrono::minutes(1));
-        std::error_code remove_error;
-        std::filesystem::remove_all(job_data_dir, remove_error);
+        if (job_executor_) job_executor_->WaitUntilEnded(current_job_id, job_executor_->LongestStop());
+        DeleteOfJob(job_data_dir);
     }
     if (session->replaced) break;
 
@@ -1612,11 +1614,21 @@ grpc::Status JobExecutionServiceImpl::StreamTrainingMetrics(
     }
     session->is_running = false;
     bool replaced = false;
+    const auto kernels = cyxwiz::servernode::NodeKernelDir(session->reservation_id);
+    const auto old_kernels = std::filesystem::path(kernels) += ".old";
     {
         // From here on nothing takes this session over: its reservation ends with it
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         replaced = session->replaced;
-        if (!replaced) reservations_.erase(session->reservation_id);
+        if (!replaced) {
+            reservations_.erase(session->reservation_id);
+            std::error_code none;
+            std::filesystem::rename(kernels, old_kernels, none);
+        }
+    }
+    if (!replaced) {  // not in there: a job can have left a great many
+        DeleteOfJob(old_kernels);
+        DeleteOfJob(kernels);  // when one of them was still open
     }
     if (replaced) {
         spdlog::info("Job {} was sent again; its earlier stream has ended", job_id);
@@ -1864,9 +1876,8 @@ void JobExecutionServiceImpl::CleanupJob(const std::string& job_id, const JobSes
     if (session && !session->stream_started) {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         for (const auto& run : session->earlier_runs) {
-            std::error_code ec;
             if (!job_executor_ || job_executor_->WaitUntilEnded(run, std::chrono::milliseconds(0))) {
-                std::filesystem::remove_all(NodeJobDataDir(run), ec);
+                DeleteOfJob(NodeJobDataDir(run));
             }
         }
     }
@@ -2032,14 +2043,10 @@ fs::path JobExecutionServiceImpl::SaveModel(const std::string& job_id, std::stri
             problem = PathText(folder) + " cannot be made (" + ec.message() + ")";
         } else {
             file = folder / ("model_" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) + ".weights");
-            std::ofstream out(file, std::ios::binary);
-            const bool written = out && job_executor_->SaveWeights(job_id, out, problem);
-            if (written) out.close();
-            if (written && out) {
+            if (job_executor_->SaveModel(job_id, file, problem)) {
                 spdlog::info("Job {}: model saved as {}", job_id, PathText(file));
                 return file;
             }
-            if (problem.empty()) problem = cyxwiz::servernode::WhyNotWritten();
         }
     } catch (const std::exception& e) {
         problem = e.what();

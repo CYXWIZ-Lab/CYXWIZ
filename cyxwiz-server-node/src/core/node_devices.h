@@ -29,6 +29,12 @@ struct NodeDevice {
     std::string problem;                 // why the check, or the speed test after it, failed
     std::string path;                    // what jobs use it through: "OpenCL"; empty: nothing yet
     double tokens_per_second = 0.0;      // through that path; 0: not measured
+    // Where the node closes jobs in: what they use it through then; empty: nothing works that way
+    std::string closed_in_path;
+    bool closed_in_tried = false;  // a small training ran that way; else nobody has tried it yet
+    // A better path, or the only one, that does not work closed in. Jobs use it only by the owner's word
+    std::string open_path;
+    std::string open_because;  // why it does not
 };
 
 // The cards among what the compute libraries know, each once: CUDA and OpenCL both
@@ -41,9 +47,10 @@ std::vector<ChosenDevice> CardsOf(const std::vector<NodeDeviceMemory>& known);
 std::string LentCard(const LentPath& path, const std::vector<ChosenDevice>& chosen, const std::vector<GPUMetrics>& cards);
 
 // `found`: the machine's devices, cards first; only name, kind, number and
-// memory count. `chosen`: the owner's last choice, matched by name.
+// memory count. `chosen`: the owner's last choice, matched by name. `trials`: of its paths
+// closed in; null: this node closes no job in.
 std::vector<NodeDevice> DescribeDevices(const std::vector<ChosenDevice>& found, int processor_threads,
                                         const std::vector<ChosenDevice>& chosen,
-                                        const cyxwiz::MachineCapability& machine);
+                                        const cyxwiz::MachineCapability& machine, const PathTrials* trials = nullptr);
 
 }  // namespace cyxwiz::servernode::core

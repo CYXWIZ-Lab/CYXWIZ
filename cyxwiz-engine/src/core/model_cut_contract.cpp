@@ -261,7 +261,7 @@ LayerState StateOf(const TrainingConfiguration& config, const CompiledLayer& lay
             if (!c.elementwise_affine) break;
             Width features = c.automatic_normalized_shape ? width : Width(1);
             for (const int size : c.normalized_shape) features = Times(features, static_cast<size_t>(size));
-            AddNorm(state, "", features);
+            AddNorm(state, "", features, !c.rms_norm);
             break;
         }
         case T::GroupNorm:

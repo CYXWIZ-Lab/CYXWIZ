@@ -110,6 +110,47 @@ FlowGraph BuildFlowGraph(const GraphInputs& in) {
     const auto& nodes = *in.nodes;
     const auto& links = *in.shown_links;
 
+    if (!nodes.empty() && std::all_of(nodes.begin(), nodes.end(), [](const MLNode& n) {
+            return gui::IsLanguageTrainingNode(n.type);
+        })) {
+        graph.kind = RunKind::Language;
+        using Route = LinkFlow::Route;
+        std::unordered_map<int, Route> routes;
+        for (const auto& n : nodes) {
+            Route route = Route::Input;
+            switch (n.type) {
+                case NodeType::LanguagePPO:
+                case NodeType::LanguageGRPO:
+                case NodeType::LanguageFitReward:
+                    graph.readout_node = n.id;
+                    graph.readout = n.type == NodeType::LanguageFitReward ? Readout::RankingLoss : Readout::Reward;
+                    route = Route::Output;
+                    break;
+                case NodeType::LanguageRollouts: route = Route::Batch; break;
+                case NodeType::LanguagePolicy: route = Route::Policy; break;
+                case NodeType::LanguageAdam: route = Route::Optimizer; break;
+                case NodeType::LanguagePairs: route = Route::Pairs; break;
+                default: break;
+            }
+            routes.emplace(n.id, route);
+            if (route == Route::Policy || route == Route::Batch || (graph.readout == Readout::Reward && route == Route::Output))
+                graph.backward_nodes.push_back(n.id);
+        }
+        std::sort(graph.backward_nodes.begin(), graph.backward_nodes.end());
+        for (const auto& link : links) {
+            LinkFlow f{link.id, link.from_node, link.to_node};
+            const auto from = routes.find(link.from_node);
+            if (from != routes.end() && routes.count(link.to_node)) {
+                f.route = from->second;
+                const bool trainable = f.route == Route::Policy || f.route == Route::Batch;
+                f.motion = trainable ? Motion::ForwardAndBack : Motion::Forward;
+                graph.any_gradients |= trainable;
+            }
+            graph.links.push_back(std::move(f));
+        }
+        return graph;
+    }
+
     // The node each graph node shows as: itself, or the collapsed subgraph it is in.
     std::unordered_map<int, int> shown_as;
     std::unordered_map<int, Role> roles;
@@ -374,6 +415,11 @@ Frame Present(const FlowGraph& graph, const RunSnapshot& run) {
     // off-policy run before its first gradient step, a validation pass).
     frame.gradients = graph.any_gradients && run.pass == Pass::Train &&
                       (graph.kind == RunKind::Model || !graph.off_policy || run.learned);
+    if (graph.kind == RunKind::Language) {
+        frame.phase = run.phase;
+        frame.moving &= run.phase != language_graph::Phase::Preparing;
+        frame.gradients &= run.phase == language_graph::Phase::UpdatePolicy;
+    }
     frame.part_tag = run.pass == Pass::Validation ? "Validation part"
                      : run.pass == Pass::Test     ? "Test part"
                                                   : "Train part";
@@ -394,6 +440,12 @@ Frame Present(const FlowGraph& graph, const RunSnapshot& run) {
             if (run.mean_return && std::isfinite(*run.mean_return))
                 frame.readout = Format("mean return %.1f", *run.mean_return);
             break;
+        case Readout::Reward:
+            if (run.reward && std::isfinite(*run.reward)) frame.readout = Format("reward %.4g", *run.reward);
+            break;
+        case Readout::RankingLoss:
+            frame.readout = frame.loss_tag;
+            break;
         case Readout::None:
             break;
     }
@@ -402,6 +454,24 @@ Frame Present(const FlowGraph& graph, const RunSnapshot& run) {
 
 Motion EffectiveMotion(const LinkFlow& link, const Frame& frame) {
     if (!frame.active) return Motion::Still;
+    using Route = LinkFlow::Route;
+    using Phase = language_graph::Phase;
+    if (link.route != Route::Other) {
+        const auto phase = frame.phase;
+        switch (link.route) {
+            case Route::Output: return phase == Phase::Publish ? Motion::Forward : Motion::Still;
+            case Route::Policy:
+            case Route::Batch:
+                if (frame.gradients) return Motion::ForwardAndBack;
+                return (phase == Phase::Collect || phase == Phase::Verify) ? Motion::Forward : Motion::Still;
+            case Route::Optimizer: return phase == Phase::UpdatePolicy ? Motion::Forward : Motion::Still;
+            case Route::Pairs: return phase == Phase::Fit || phase == Phase::Verify ? Motion::Forward : Motion::Still;
+            case Route::Input:
+                return phase == Phase::Collect || phase == Phase::Fit || phase == Phase::Verify
+                           ? Motion::Forward : Motion::Still;
+            default: break;
+        }
+    }
     if (link.motion == Motion::ForwardAndBack && !frame.gradients) return Motion::Forward;
     return link.motion;
 }
@@ -413,6 +483,11 @@ const std::string& TagText(const LinkFlow& link, const Frame& frame) {
 std::string HoverLine(const FlowGraph& graph, const LinkFlow& link, const Frame& frame) {
     if (!frame.active) return {};
     const Motion motion = EffectiveMotion(link, frame);
+    if (graph.kind == RunKind::Language) {
+        if (motion == Motion::Still) return "Waiting for the next stage";
+        if (motion == Motion::ForwardAndBack) return "Updating the policy from the verified batch";
+        return "Language training data moving forward";
+    }
     if (motion == Motion::Still) return "Nothing moves here: this wire is not on the training path";
     if (link.labels) return "Labels going forward to the loss";
     if (link.loss) return "The loss going to the optimizer";
@@ -429,6 +504,7 @@ Moment MomentAt(RunKind kind, double seconds, bool gradients, const PhaseFollowe
     moment.cycle = static_cast<int64_t>(std::floor(t / period));
     if (gradients) moment.forward = follower && follower->Follows() ? !follower->Learning()
                                                                     : std::fmod(t, period) / period < share;
+    if (kind == RunKind::Language) moment.forward = !gradients;
     const double travelled = std::fmod(t * kLightSpeed, static_cast<double>(kLightGap));
     moment.offset = static_cast<float>(moment.forward ? travelled : kLightGap - travelled);
     if (moment.offset >= kLightGap) moment.offset -= kLightGap;

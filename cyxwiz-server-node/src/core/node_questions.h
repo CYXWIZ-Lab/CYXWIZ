@@ -25,9 +25,11 @@ std::string AskBeforeStop(const NodeStatus& node, std::optional<StartEntry::When
 // Empty: nothing is lost
 std::string AskBeforeRestart(const NodeStatus& node, bool has_job);
 std::string AskBeforeOtherServer(const NodeStatus& node, const std::string& server);  // the one it leaves
-std::string AskBeforeSignOut(const NodeStatus& node);
+std::string AskBeforeSignOut(const NodeStatus& node, bool has_open_devices);  // where jobs are not closed in, by its owner's word
 // Its owner lends no device any more. Empty: nobody has the machine.
 std::string AskBeforeLendingNothing(const NodeStatus& node);
+// `device` is lent though jobs on it cannot be closed in
+std::string AskBeforeOpenJobs(const std::string& device);
 std::string AskBeforeStopJob(const std::string& job);
 std::string AskBeforeStopModel(const std::string& model);
 

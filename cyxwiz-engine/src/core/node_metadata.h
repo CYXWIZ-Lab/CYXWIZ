@@ -338,6 +338,7 @@ inline std::string GetCategoryDisplayName(NodeCategory category) {
 
         // Specialized
         case NodeCategory::DNN:             return "DNN Models";
+        case NodeCategory::LanguageTraining: return "Language Training";
         case NodeCategory::RL:              return "RL";
         case NodeCategory::BigData:         return "Big Data";
 

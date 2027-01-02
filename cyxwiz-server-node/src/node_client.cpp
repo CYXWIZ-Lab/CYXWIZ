@@ -68,7 +68,7 @@ namespace {
 bool LendsItself() {
     const auto& limits = JobLimits();
     return limits.takes_jobs && !limits.checking_devices && limits.offline_since == 0 && core::LentProblem().empty() &&
-           DiskKeepsItOffOffer().empty();
+           core::JobProgramProblem().why.empty() && DiskKeepsItOffOffer().empty();
 }
 
 const char* const kServerTooOld = "It is older than this node and signs no tickets that the node can check. It has to be updated";
@@ -464,10 +464,13 @@ void NodeClient::Keep(const MachineKey* signed_in) {
 }
 
 void NodeClient::Wish(bool takes_part) {
+    if (!takes_part) core::EndLentOpen();
     if (!memory_) return;
     memory_->Change([&](core::NodeMemory& memory) {
         memory.takes_part = takes_part;
-        if (!takes_part) memory.offline_since = 0;
+        if (takes_part) return;
+        memory.offline_since = 0;
+        for (auto& device : memory.devices) device.not_closed_in = false;  // asked again with the next place
     });
 }
 

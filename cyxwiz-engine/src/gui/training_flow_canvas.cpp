@@ -1,4 +1,5 @@
 #include "training_flow_canvas.h"
+#include "language_graph_panel.h"
 #include "studio_geometry.h"
 
 #include "node_editor.h"
@@ -446,7 +447,8 @@ void NodeEditor::UpdateTrainingFlow() {
     const bool rl_run = IsRLTrainingActive() && !rl_run_->Comparing();
     const bool model_run = is_training_ || training_flow_->ModelRunActive();
     tf::RunSnapshot run;
-    if (model_run) run = training_flow_->ModelSnapshot(!training_flow_->ModelRunActive());
+    if (cyxwiz::language_graph::panel::Active()) run = cyxwiz::language_graph::panel::FlowSnapshot();
+    else if (model_run) run = training_flow_->ModelSnapshot(!training_flow_->ModelRunActive());
     else if (rl_run) {
         const auto* rl_config = rl_run_->Config();
         const bool ppo = rl_config && rl_config->algorithm == cyxwiz::RLAlgorithm::PPO;

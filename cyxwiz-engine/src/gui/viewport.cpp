@@ -13,6 +13,7 @@
 #include <exception>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <cyxwiz/cyxwiz.h>
@@ -64,9 +65,12 @@ ImVec4 DeviceTypeColor(int type) {
 const CachedDeviceInfo* FindDevice(
     const std::vector<CachedDeviceInfo>& devices,
     int type,
-    int device_id) {
+    int device_id,
+    std::string_view fingerprint) {
+    if (type < 0) return nullptr;
     for (const auto& device : devices) {
-        if (device.type == type && device.device_id == device_id) {
+        if (cyxwiz::MatchesRecordedDevice(
+                device, static_cast<cyxwiz::DeviceType>(type), device_id, fingerprint)) {
             return &device;
         }
     }
@@ -213,34 +217,24 @@ void Viewport::Render() {
                 const auto trace_type = has_run_bound_device
                     ? DeviceTypeFromExecutionBackend(trace.effective_backend)
                     : std::optional<int>{};
-                const int run_bound_type = trace_type.has_value() ? *trace_type : -1;
-                const int pending_type = pending_selection.has_value()
-                    ? static_cast<int>(pending_selection->type)
-                    : -1;
-                const auto* pending_info = pending_selection.has_value()
-                    ? FindDevice(cached_devices_,
-                                 pending_type,
-                                 pending_selection->device_id)
-                    : nullptr;
-                auto* process_device = cyxwiz::Device::GetCurrentDevice();
+                // A queued device can move. A recorded run keeps its original
+                // backend and ID, and must not inherit a replacement's metadata.
+                const int pending_index = cyxwiz::DeviceCardForSelection(cached_devices_, pending_selection);
+                const auto* pending_info = pending_index >= 0
+                    ? &cached_devices_[static_cast<size_t>(pending_index)] : nullptr;
+                const auto* process_device = has_run_bound_device ? nullptr : cyxwiz::Device::GetCurrentDevice();
+                const int active_type = trace_type.value_or(
+                    process_device ? static_cast<int>(process_device->GetType()) : -1);
+                const int active_id = has_run_bound_device
+                    ? trace.effective_device_id
+                    : (process_device ? process_device->GetDeviceId() : -1);
+                const auto* active_info = FindDevice(
+                    cached_devices_, active_type, active_id,
+                    has_run_bound_device ? std::string_view(trace.physical_fingerprint) : std::string_view{});
                 if (has_run_bound_device || process_device) {
-                    const int active_type = trace_type.has_value()
-                        ? *trace_type
-                        : (process_device
-                               ? static_cast<int>(process_device->GetType())
-                               : -1);
-                    const int active_id = has_run_bound_device
-                        ? trace.effective_device_id
-                        : (process_device ? process_device->GetDeviceId() : -1);
-                    const auto* active_info =
-                        FindDevice(cached_devices_, active_type, active_id);
-                    const std::string active_name = has_run_bound_device
-                        ? (!trace.effective_device_name.empty()
-                               ? trace.effective_device_name
-                               : (active_info ? active_info->name
-                                              : "Runtime device not in discovery list"))
-                        : (active_info ? active_info->name
-                                       : "Runtime device not in discovery list");
+                    const char* active_name = has_run_bound_device && !trace.effective_device_name.empty()
+                        ? trace.effective_device_name.c_str()
+                        : (active_info ? active_info->name.c_str() : "Runtime device not in discovery list");
                     const char* source_label = has_run_bound_device
                         ? (IsTrainingTraceActive(trace)
                                ? "Current training trace"
@@ -278,7 +272,7 @@ void Viewport::Render() {
                         } else {
                             SummaryRow("Backend", backend_label.c_str());
                         }
-                        SummaryRow("Device", active_name.c_str());
+                        SummaryRow("Device", active_name);
 
                         if (has_run_bound_device) {
                             SummaryRow("Execution",
@@ -436,17 +430,16 @@ void Viewport::Render() {
                             const std::string pending_backend =
                                 cyxwiz::ExecutionDeviceSelectionBackendName(
                                     pending_selection->type);
-                            const std::string pending_name = pending_info
-                                ? pending_info->name
-                                : "Queued device not in discovery list";
                             SummaryRow("Next backend", pending_backend.c_str());
-                            SummaryRow("Next device", pending_name.c_str());
+                            SummaryRow("Next device", pending_info ? pending_info->name.c_str()
+                                                                  : "Queued device is missing or ambiguous");
 
                             ImGui::TableNextRow();
                             ImGui::TableNextColumn();
                             ImGui::TextDisabled("Next device ID");
                             ImGui::TableNextColumn();
-                            ImGui::Text("%d", pending_selection->device_id);
+                            if (pending_info) ImGui::Text("%d", pending_info->device_id);
+                            else ImGui::TextDisabled("Unresolved");
                         }
                         ImGui::EndTable();
                     }
@@ -471,19 +464,9 @@ void Viewport::Render() {
                                         "Device discovery will resume when the active run releases the device.");
                 } else {
                     for (const auto& device : cached_devices_) {
-                        const bool is_run_bound =
-                            has_run_bound_device && trace_type.has_value() &&
-                            run_bound_type == device.type &&
-                            trace.effective_device_id == device.device_id;
-                        const bool is_process_active =
-                            !has_run_bound_device && process_device &&
-                            static_cast<int>(process_device->GetType()) ==
-                                device.type &&
-                            process_device->GetDeviceId() == device.device_id;
-                        const bool is_pending =
-                            pending_selection.has_value() &&
-                            pending_type == device.type &&
-                            pending_selection->device_id == device.device_id;
+                        const bool is_run_bound = has_run_bound_device && active_info == &device;
+                        const bool is_process_active = !has_run_bound_device && active_info == &device;
+                        const bool is_pending = pending_info == &device;
                         ImGui::PushID(device.type);
                         ImGui::PushID(device.device_id);
                         const auto title = device.name + "  [" + DeviceTypeName(device.type) + ":" +

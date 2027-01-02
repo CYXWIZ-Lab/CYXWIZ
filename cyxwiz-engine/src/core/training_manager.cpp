@@ -2,6 +2,7 @@
 #include <chrono>
 #include <condition_variable>
 #include "training_manager.h"
+#include "preference_step.h"
 #include "resume_run_presentation.h"
 #include "training_recipe.h"
 #include "studio_live_debug.h"
@@ -554,6 +555,8 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
     }
 
     if (!checkpoint->LoadModel(*built.model, result.error_message)) return result;
+    if (result.prepared.loss_type == gui::NodeType::PreferencePairLoss)
+        PreferenceReferenceIdentity::FromPlan(checkpoint->Runtime().plan).AttachForTesting(result.prepared);
     const CheckpointMetadata& record = checkpoint->Record();
     // Format 1.0 names its tokenizer in metadata.json; v2's identity is the
     // stored tokenizer itself.
@@ -1689,6 +1692,23 @@ void TrainingManager::TrainingThreadFunc(
                         if (const auto folder = exec->GenerationPreviewDir(); !folder.empty())
                             panel->SetGenerationPreviewFolder(folder);
                         const TrainingRunLive split = exec->GetLiveMetrics();
+                        const auto& cfg = exec->GetConfig();
+                        if (cfg.loss_type == gui::NodeType::PreferencePairLoss) {
+                            preference::Run run;
+                            run.device = split.randomness.execution_device;
+                            const auto ref = PreferenceReferenceIdentity::FromPlan(exec->CompletedPlan());
+                            run.reference = ref.folder;
+                            if (run.reference.empty()) run.reference = PreferenceReferenceCheckpoint(cfg);
+                            if (run.reference.empty()) run.reference = cfg.initialize_from_checkpoint;
+                            const auto beta = cfg.loss_params.find("beta");
+                            run.beta = beta == cfg.loss_params.end() ? "0.1" : beta->second;
+                            run.learning_rate = cfg.learning_rate;
+                            run.batch_size = cfg.batch_size;
+                            for (const auto& layer : cfg.layers)
+                                run.layers.push_back(layer.name.empty() ? "Layer " + std::to_string(layer.node_id)
+                                                                        : layer.name);
+                            panel->SetPreferenceRun(std::move(run));
+                        }
                         panel->SetRunData(exec->GetConfig().dataset_name, split.train_sample_count,
                                           split.val_sample_count, split.test_sample_count);
                         // The executor may have started a trace of its own.
@@ -1907,6 +1927,9 @@ void TrainingManager::TrainingThreadFunc(
             if (info->checkpoint_path.empty()) info->best_checkpoint_kept = final_metrics.best_checkpoint;
             const auto& completed_config = current_executor_->GetConfig();
             info->evaluation_config = completed_config;
+            if (completed_config.loss_type == gui::NodeType::PreferencePairLoss)
+                PreferenceReferenceIdentity::FromPlan(current_executor_->CompletedPlan())
+                    .AttachForTesting(*info->evaluation_config);
             info->graph_fingerprint = completed_config.graph_fingerprint;
             info->label_policy = current_executor_->GetLabelPolicy();
             info->effective_dataset_name =

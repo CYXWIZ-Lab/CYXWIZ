@@ -4,6 +4,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+
 using namespace cyxwiz::servernode::core;
 using cyxwiz::DeviceKind;
 using cyxwiz::DeviceType;
@@ -170,6 +172,85 @@ TEST_CASE("A path that stops the training benchmark takes no job", "[lent]") {
     CHECK(PathsForJobs(machine)[2].certified);
     machine.routes[2].benchmark.reset();
     CHECK(PathsForJobs(machine)[2].certified);
+}
+
+TEST_CASE("A path that does not work closed in is used by its owner's word only", "[lent][closed_in]") {
+    const PathTrials cuda = {{"arrayfire_cuda:0", "", "no card"}, {"arrayfire_opencl:0", "", ""}};
+    const PathTrials both = {{"arrayfire_cuda:0", "", "no card"}, {"arrayfire_opencl:0", "", "no card either"}};
+    const PathTrials opencl = {{"arrayfire_cuda:0", "", ""}, {"arrayfire_opencl:0", "", "no card"}};
+    const auto card = [](bool not_closed_in) {
+        auto device = Card("NVIDIA GeForce GTX 1050 Ti", true);
+        device.not_closed_in = not_closed_in;
+        return device;
+    };
+    const auto open = [](const LentChoice& choice) {
+        return std::count_if(choice.paths.begin(), choice.paths.end(), [](const LentPath& path) { return path.open; });
+    };
+    SECTION("the card goes on through its other path") {
+        const auto choice = ResolveLentDevices({card(false), Processor(false)}, kTwoCards, cuda);
+        CHECK(choice.refusal == "");
+        CHECK(Paths(choice) == Named({{DeviceType::OPENCL, 0}}));
+        CHECK(open(choice) == 0);
+        CHECK_FALSE(choice.only_open[0]);
+    }
+    SECTION("and through the better one by its owner's word, which opens that one alone") {
+        const auto choice = ResolveLentDevices({card(true), Processor(true)}, kTwoCards, cuda);
+        CHECK(Paths(choice) == Named({{DeviceType::CUDA, 0}, {DeviceType::OPENCL, 0}, {DeviceType::OPENCL, 2}, {DeviceType::CPU, 0}}));
+        CHECK(open(choice) == 1);  // a job that takes OpenCL is closed in as before
+        SetLentPaths(choice.paths);
+        CHECK(LentOpen(DeviceType::CUDA, 0));
+        CHECK_FALSE(LentOpen(DeviceType::OPENCL, 0));
+        CHECK_FALSE(LentOpen(DeviceType::CPU, 0));
+        CHECK_FALSE(LentOpen(DeviceType::OPENCL, 1));  // not lent
+        EndLentOpen();
+        CHECK_FALSE(LentOpen(DeviceType::CUDA, 0));
+        CHECK(GetLentPaths()->size() == 4);
+        SetLentPaths({});
+        EndLentOpen();
+        CHECK_FALSE(GetLentPaths());
+    }
+    SECTION("without a path that works it is not lent") {
+        const auto choice = ResolveLentDevices({card(false), Processor(true)}, kTwoCards, both);
+        CHECK(choice.refusal == "NVIDIA GeForce GTX 1050 Ti passed its check, but does not work closed in.");
+        CHECK(choice.paths.empty());
+        CHECK(choice.only_open[0]);
+        CHECK_FALSE(choice.only_open[1]);
+        CHECK(Paths(ResolveLentDevices({card(true)}, kTwoCards, both)) == Named({{DeviceType::CUDA, 0}, {DeviceType::OPENCL, 0}}));
+    }
+    SECTION("its word changes nothing while the best path works closed in") {
+        const auto choice = ResolveLentDevices({card(true)}, kTwoCards, opencl);
+        CHECK(Paths(choice) == Named({{DeviceType::CUDA, 0}}));
+        CHECK(open(choice) == 0);
+    }
+    SECTION("a path that nobody tried counts as one that works") {
+        CHECK(Paths(ResolveLentDevices({card(false)}, kTwoCards)) == Named({{DeviceType::CUDA, 0}, {DeviceType::OPENCL, 0}}));
+    }
+}
+
+TEST_CASE("What was tried counts for that device, driver and build", "[lent][closed_in]") {
+    cyxwiz::MachineCapability machine;
+    machine.environment.cyxwiz_build = "1.0.8";
+    for (const auto& route : kTwoCards) machine.routes.push_back({route, {}, false});
+    auto& cuda = machine.routes[1].route;
+    cuda.physical_fingerprint = "uuid:one";
+    cuda.driver_version = "560.1";
+    PathTrials remembered;
+    Remember(remembered, machine, cuda, "no card");
+    Remember(remembered, machine, machine.routes[2].route, "");
+    Remember(remembered, machine, cuda, "still no card");  // the last one counts
+    CHECK(remembered.size() == 2);
+    const auto why = [&] {
+        const auto trials = TrialsOf(machine, remembered);
+        const auto* trial = TrialOf(trials, DeviceType::CUDA, 0);
+        return trial ? trial->why : "nobody tried";
+    };
+    CHECK(why() == "still no card");
+    CHECK(TrialOf(remembered, DeviceType::OPENCL, 1) == nullptr);
+    SECTION("another driver") { cuda.driver_version = "561.0"; }
+    SECTION("another card") { cuda.physical_fingerprint = "uuid:two"; }
+    SECTION("another build of the node") { machine.environment.cyxwiz_build = "1.0.9"; }
+    SECTION("a job could not begin there") { Forget(remembered, DeviceType::CUDA, 0); }
+    CHECK(why() == "nobody tried");
 }
 
 TEST_CASE("The memory that is lent is the limit, as far as the path has it", "[lent]") {

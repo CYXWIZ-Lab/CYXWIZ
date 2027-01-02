@@ -7,6 +7,8 @@
 // training job gets: steady-state step time and tokens per second, with the
 // device's CPU fallbacks. Nodes report it as their measured capability.
 
+#include "training_failure.h"
+
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -27,6 +29,7 @@ struct TrainingBenchmarkOptions {
 struct TrainingBenchmarkResult {
     bool ok = false;
     std::string error;
+    TrainingFailureKind failure = TrainingFailureKind::None;  // of the training, when that failed; not in the file
     std::string benchmark_id = kTrainingBenchmarkId;
     std::string build;                 // CyxWiz version that measured it
     std::string measured_at;           // UTC, ISO 8601

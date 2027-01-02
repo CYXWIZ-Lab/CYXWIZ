@@ -3,6 +3,7 @@
 #include "device_label.h"
 #include "executable_model.h"
 #include "graph_document.h"
+#include "graph_compiler.h"
 #include "graph_training_job.h"
 #include "model_importer.h"
 #include "parquet_backed_dataset.h"
@@ -166,10 +167,24 @@ LoadedLanguageModel LoadFromCheckpoint(const LanguageModelLoadRequest& request, 
     }
     RequireNotCancelled(cancel);
 
-    if (progress) progress("Loading the graph's training data", 2, 3);
     PreparedGraphJob prepared;
-    if (const auto failure = PrepareGraphJob(job, prepared); !failure.error.empty())
-        throw std::runtime_error("The graph cannot be prepared: " + failure.error);
+    // A self-contained checkpoint already carries the exact token vocabulary.
+    // Compile the topology without replaying CSV/tokenizer/data-split nodes or
+    // loading the corpus. BuildModelFromCheckpoint validates the stored assets.
+    if (fs::is_regular_file(fs::path(request.checkpoint_path) / "tokenizer/sequence.json")) {
+        if (progress) progress("Compiling the saved decoder graph", 2, 3);
+        GraphDocument topology;
+        if (!ParseGraphDocument(job.graph_json, topology, error))
+            throw std::runtime_error("Cannot read the decoder graph: " + error);
+        GraphCompiler compiler;
+        prepared.config = compiler.Compile(topology.nodes, topology.links, true);
+        if (!prepared.config.is_valid)
+            throw std::runtime_error("Cannot compile the decoder graph: " + prepared.config.error_message);
+    } else {
+        if (progress) progress("Loading the graph's training data", 2, 3);
+        if (const auto failure = PrepareGraphJob(job, prepared); !failure.error.empty())
+            throw std::runtime_error("The graph cannot be prepared: " + failure.error);
+    }
     const auto dataset = prepared.datasets.count(prepared.config.dataset_name)
                              ? prepared.datasets.at(prepared.config.dataset_name)
                              : nullptr;
@@ -193,8 +208,16 @@ LoadedLanguageModel LoadFromCheckpoint(const LanguageModelLoadRequest& request, 
 
     const fs::path resolved = built.resolved_checkpoint_path;
     const auto& meta = built.metadata;
-    loaded.graph_path = request.graph_path;
-    loaded.name = fs::path(request.graph_path).stem().string();
+    const auto embedded = fs::path(request.checkpoint_path) / "graph.cyxgraph";
+    if (fs::path(request.graph_path).lexically_normal() == embedded.lexically_normal()) {
+        // Never offer Save to graph for the immutable copy inside a checkpoint.
+        loaded.loader_node_id = -1;
+        loaded.name = embedded.parent_path().parent_path().parent_path().filename().string();
+        if (loaded.name.empty()) loaded.name = "Saved policy";
+    } else {
+        loaded.graph_path = request.graph_path;
+        loaded.name = fs::path(request.graph_path).stem().string();
+    }
     loaded.location = resolved.string();
     loaded.chats_folder = resolved.parent_path() / "generation_chats";
     const std::string run = resolved.parent_path().filename().string();
@@ -328,6 +351,16 @@ LoadedLanguageModel LoadFromPackage(const LanguageModelLoadRequest& request, con
 }
 
 }  // namespace
+
+LanguageModelLoadRequest LanguageModelLoadRequest::Candidate(const std::string& checkpoint,
+                                                               const std::string& root) {
+    LanguageModelLoadRequest request;
+    request.source = Source::Checkpoint;
+    request.checkpoint_path = checkpoint;
+    request.graph_path = (std::filesystem::path(checkpoint) / "graph.cyxgraph").string();
+    request.project_root = root;
+    return request;
+}
 
 LoadedLanguageModel LoadLanguageModel(const LanguageModelLoadRequest& request, const std::function<bool()>& cancel,
                                       const std::function<void(const std::string&, int, int)>& progress) {

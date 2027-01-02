@@ -272,4 +272,79 @@ std::string LayerNormModule::GetName() const {
     return "LayerNorm(" + shape + ")";
 }
 
+// ============================================================================
+// RMSNormModule Implementation
+// ============================================================================
+
+RMSNormModule::RMSNormModule(const std::vector<int>& normalized_shape,
+                             float eps,
+                             bool elementwise_affine)
+    : normalized_shape_(normalized_shape)
+    , elementwise_affine_(elementwise_affine) {
+    if (normalized_shape_.empty()) {
+        throw std::invalid_argument("RMSNorm requires a non-empty normalized shape");
+    }
+    size_t size = 1;
+    for (const int dimension : normalized_shape_) {
+        if (dimension <= 0) {
+            throw std::invalid_argument("RMSNorm normalized dimensions must be positive");
+        }
+        size *= static_cast<size_t>(dimension);
+        if (size > static_cast<size_t>((std::numeric_limits<int>::max)())) {
+            throw std::overflow_error("RMSNorm normalized shape overflow");
+        }
+    }
+    normalized_size_ = size;
+    layer_ = std::make_unique<RMSNormLayer>(static_cast<int>(size), eps, elementwise_affine);
+}
+
+std::vector<size_t> RMSNormModule::RowsShape(const Tensor& tensor, const char* pass) const {
+    const auto& shape = tensor.Shape();
+    const size_t rank = normalized_shape_.size();
+    bool matches = shape.size() >= rank && tensor.NumElements() > 0;
+    for (size_t i = 0; matches && i < rank; ++i) {
+        matches = shape[shape.size() - rank + i] == static_cast<size_t>(normalized_shape_[i]);
+    }
+    if (!matches) {
+        throw std::runtime_error(std::string("RMSNorm ") + pass +
+                                 " expects the last dimensions to equal the normalized shape");
+    }
+    return {tensor.NumElements() / normalized_size_, normalized_size_};
+}
+
+Tensor RMSNormModule::Forward(const Tensor& input) {
+    const auto rows = RowsShape(input, "forward");
+    return layer_->Forward(input.Reshape(rows)).Reshape(input.Shape());
+}
+
+Tensor RMSNormModule::Backward(const Tensor& grad_output) {
+    const auto rows = RowsShape(grad_output, "backward");
+    return layer_->Backward(grad_output.Reshape(rows)).Reshape(grad_output.Shape());
+}
+
+std::map<std::string, Tensor> RMSNormModule::GetParameters() {
+    auto params = layer_->GetParameters();
+    params.erase("grad_gamma");
+    return params;
+}
+
+void RMSNormModule::SetParameters(const std::map<std::string, Tensor>& params) {
+    layer_->SetParameters(params);
+}
+
+std::map<std::string, Tensor> RMSNormModule::GetGradients() {
+    const auto params = layer_->GetParameters();
+    const auto found = params.find("grad_gamma");
+    if (found == params.end()) return {};
+    return {{"gamma", found->second}};
+}
+
+std::string RMSNormModule::GetName() const {
+    std::string shape;
+    for (const int dimension : normalized_shape_) {
+        shape += (shape.empty() ? "" : ",") + std::to_string(dimension);
+    }
+    return "RMSNorm([" + shape + "])";
+}
+
 } // namespace cyxwiz

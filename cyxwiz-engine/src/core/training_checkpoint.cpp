@@ -1173,6 +1173,14 @@ std::optional<CheckpointView> OpenCheckpoint(const fs::path& path, std::string& 
             error = std::string("the checkpoint's runtime state is incomplete: ") + e.what();
             return std::nullopt;
         }
+        // Earlier preference checkpoints named the token helper. Pair statistics
+        // distinguish those runs from ordinary cross-entropy, also mid-epoch.
+        auto& runtime = state.runtime;
+        if (runtime.plan.loss == "CrossEntropy" && runtime.plan.losses.empty() &&
+            (!runtime.margin_history.empty() || (runtime.in_epoch && runtime.in_epoch->margins.pairs > 0))) {
+            runtime.plan.loss = "PreferencePairLoss";
+            if (state.identity.loss_type == "CrossEntropy") state.identity.loss_type = runtime.plan.loss;
+        }
         const auto& history = state.runtime.val_loss_history;
         if (view.summary_.kind == CheckpointKind::Best && state.runtime.best_val_loss_set) {
             view.summary_.val_loss = state.runtime.best_val_loss;
@@ -1217,6 +1225,11 @@ std::optional<CheckpointView> OpenCheckpoint(const fs::path& path, std::string& 
     view.record_ = RecordOf(*manifest, state, view.Decision());
     view.manifest_ = std::move(*manifest);
     return view;
+}
+
+std::string CheckpointView::ModelPayloadDigest() const {
+    const auto* payload = FindPayload(manifest_, CheckpointPayloadKind::ModelParameters);
+    return payload ? payload->sha256 : std::string{};
 }
 
 bool CheckpointView::LoadModel(IExecutableModel& model, std::string& error) const {
@@ -1441,6 +1454,17 @@ ResumePlanCheck CheckResumePlan(const RunIdentity& saved_identity, const Trainin
         std::set<std::string> names;
         for (const auto& [name, value] : plan.loss_parameters) names.insert(name);
         for (const auto& [name, value] : was.loss_parameters) names.insert(name);
+        if (plan.loss == "PreferencePairLoss") {
+            // A relocated copy is valid only if the verified model payload matches.
+            const auto old = was.loss_parameters.find("reference_model_sha256");
+            const auto now = plan.loss_parameters.find("reference_model_sha256");
+            if (old == was.loss_parameters.end()) {
+                // Legacy runs still have to match the original explicit folder.
+                names.erase("reference_model_sha256");
+            } else if (now != plan.loss_parameters.end() && !old->second.empty() && now->second == old->second) {
+                names.erase("reference_checkpoint");
+            }
+        }
         // The Weight as a number: unset and "1" are the same weight.
         names.erase(kLossWeightParameter);
         const float now_weight = LossWeightOf(plan.loss_parameters).value_or(1.0f);

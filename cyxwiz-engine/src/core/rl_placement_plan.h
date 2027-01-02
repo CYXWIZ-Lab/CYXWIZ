@@ -11,6 +11,7 @@
 // the run's record joins the plan with what ran (compute_path_record.h).
 
 #include "execution_placement_plan.h"
+#include "normalization_regularization_configuration_policy.h"
 #include "rl/joint_adam_steps.h"
 #include "rl_graph_compile.h"
 
@@ -23,12 +24,17 @@ namespace cyxwiz {
 namespace rl_placement_detail {
 
 // The parameter tensors of a network built from `layers` and its output
-// layer: a weight and a bias per Dense layer and for the head, and for each
-// Layer Norm
+// layer: a weight and a bias per Dense layer and for the head, and the scale
+// and shift of each Layer Norm (RMS normalization has no shift)
 inline size_t ParameterTensors(const std::vector<CompiledLayer>& layers) {
     size_t tensors = 2;  // the head's output layer
-    for (const CompiledLayer& layer : layers)
-        if (layer.type == gui::NodeType::Dense || layer.type == gui::NodeType::LayerNorm) tensors += 2;
+    for (const CompiledLayer& layer : layers) {
+        if (layer.type == gui::NodeType::Dense) tensors += 2;
+        if (layer.type != gui::NodeType::LayerNorm) continue;
+        NormalizationRegularizationConfiguration norm;
+        ResolveNormalizationRegularizationConfiguration(layer.type, layer.parameters, norm);
+        if (norm.elementwise_affine) tensors += norm.rms_norm ? 1 : 2;
+    }
     return tensors;
 }
 

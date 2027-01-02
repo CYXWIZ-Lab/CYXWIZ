@@ -121,7 +121,18 @@ public:
         while (samples_.size() > 2 && samples_.front().seconds < busy_seconds - window_seconds_) {
             samples_.pop_front();
         }
+        // The rate takes the first and the last; those between are only the next first ones,
+        // and every other one is enough for that
+        if (samples_.size() > kMostSamples) {
+            std::deque<Sample> fewer;
+            for (std::size_t i = 0; i + 1 < samples_.size(); i += 2) fewer.push_back(samples_[i]);
+            fewer.push_back(samples_.back());
+            samples_ = std::move(fewer);
+        }
     }
+
+    static constexpr std::size_t kMostSamples = 4096;
+    std::size_t SampleCount() const { return samples_.size(); }
 
     // Batches per second over the recent window; 0 until enough is measured.
     double BatchesPerSecond() const {

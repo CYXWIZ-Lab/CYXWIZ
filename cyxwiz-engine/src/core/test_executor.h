@@ -183,6 +183,12 @@ struct TestingMetrics {
     std::optional<PRCurveData> pr;
     std::string curves_note;
 
+    // Run Test checks the next write before reading any optional row data.
+    // A rejected table releases its buffers and stays disabled for the pass.
+    bool CheckCurveBudget(size_t classes);
+    bool CheckRegressionBudget(size_t rows, size_t width);
+    void DiscardRegressionRows(const char* reason);
+
     // Model inputs of some test samples, for the Model window's Explain
     // (TOFIX129 D11): every wrong prediction and the first kKeptFirstSamples,
     // while they fit in kKeptInputBytes. Each is one row as the model reads
@@ -212,6 +218,8 @@ struct TestingMetrics {
     static constexpr size_t kLayerFeatureBytes = 64ull * 1024 * 1024;
     std::vector<LayerFeatures> layer_features;
     std::string layer_features_note;
+    // Rejecting an oversized batch also drops this layer's earlier rows.
+    bool CheckLayerBudget(size_t layer, size_t samples, size_t width);
     // The model's kept decision this test applied (threshold, calibration),
     // in words; empty when none.
     std::string decision_applied;
@@ -347,6 +355,11 @@ public:
     const TrainingConfiguration& GetConfig() const { return config_; }
 
 private:
+    // The manager owns its executor exclusively. After the blocking Test
+    // returns (or unwinds), it consumes the result before destroying it.
+    friend class TestManager;
+    TestingMetrics TakeMetrics();
+
     TrainingConfiguration config_;
     TestRoleBuilder test_role_;
     // A row id's file (images), from the built test role.

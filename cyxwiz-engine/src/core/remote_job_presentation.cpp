@@ -11,7 +11,7 @@ namespace cyxwiz {
 namespace {
 
 constexpr const char* kWireCodes[] = {"REFUSED", "DATA_ERROR", "DEVICE_ERROR", "OUT_OF_MEMORY",
-                                      "CANCELLED", "RESERVATION_ENDED", "INTERNAL"};
+                                      "CANCELLED", "RESERVATION_ENDED", "CRASHED", "INTERNAL"};
 
 std::string NextStepFor(const std::string& wire_code) {
     if (wire_code == "OUT_OF_MEMORY") {
@@ -25,6 +25,9 @@ std::string NextStepFor(const std::string& wire_code) {
     if (wire_code == "CANCELLED") return "Resume from the last checkpoint, or start over.";
     if (wire_code == "RESERVATION_ENDED") {
         return "Reserve a node again, then resume from the last checkpoint.";
+    }
+    if (wire_code == "CRASHED") {
+        return "Resume from the last checkpoint. If it crashes again, try another node, then check the graph and its data.";
     }
     return "Try again; if it happens again, keep the node's log for a report.";
 }

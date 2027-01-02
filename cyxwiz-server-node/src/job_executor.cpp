@@ -3,35 +3,54 @@
 #include "node_job_timing.h"
 #include "node_job_route.h"
 #include "node_data_dir.h"
+#include "core/graph_document.h"
 #include "core/node_jobs.h"
 #include "core/path_text.h"
-#include "core/training_checkpoint.h"
-#include "core/model_builder.h"
-#include "core/model_memory_estimate.h"
 #include "core/training_progress_estimate.h"
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <chrono>
-#include <cmath>
+#include <cstdlib>
+#include <limits>
+#include <map>
 #include <random>
-#include <fstream>
-#include <sstream>
-#include <filesystem>
+#include <stdexcept>
 #include <type_traits>
-
-// Backend includes for real training
-#include <cyxwiz/cyxwiz.h>
-#include <cyxwiz/layers/linear.h>
-#include <cyxwiz/loss.h>
-
-// Shared training core (after node_client.h: gRPC sets up winsock first)
-#include "core/graph_training_job.h"
+#include <utility>
 
 namespace cyxwiz {
 namespace servernode {
 
-JobExecutor::JobExecutor(const std::string& node_id)
+namespace {
+
+// What its program has to know of this node to train as the node would: where, and what
+// the check of the devices found.
+void DescribeThisNode(nodejob::TrainingJob& job, const std::optional<ProcessDeviceSelection>& route) {
+    if (route) {
+        job.mutable_route()->set_device_type(static_cast<int>(route->type));
+        job.mutable_route()->set_device_id(route->device_id);
+        // The card itself, which can have another number by now
+        const auto saved = GetSavedExecutionDeviceSelection();
+        if (saved && saved->type == route->type && saved->device_id == route->device_id) {
+            job.mutable_route()->set_physical_fingerprint(saved->physical_fingerprint);
+        }
+    }
+    if (const auto verified = GetRouteQualificationSnapshot()) {
+        std::string problem;
+        job.set_verified_routes_json(RouteQualificationSnapshotJson(*verified, problem));
+        if (!problem.empty()) spdlog::warn("What the device check found cannot be given to a job: {}", problem);
+    }
+    if (const auto policy = GetSessionExecutionPolicy()) job.set_execution_policy(static_cast<int>(*policy));
+    const auto level = spdlog::level::to_string_view(spdlog::default_logger()->level());
+    job.set_log_level(std::string(level.data(), level.size()));
+}
+
+}  // namespace
+
+JobExecutor::JobExecutor(const std::string& node_id, std::filesystem::path job_program)
     : node_id_(node_id)
+    , job_program_(std::move(job_program))
     , node_client_(nullptr)
 {
     spdlog::info("JobExecutor initialized for node: {}", node_id_);
@@ -39,6 +58,112 @@ JobExecutor::JobExecutor(const std::string& node_id)
 
 JobExecutor::~JobExecutor() {
     StopAllWithCheckpoint();
+}
+
+JobProgramStart JobExecutor::StartOn(const std::optional<ProcessDeviceSelection>& path, const cyxwiz::DeviceInfo& device) const {
+    JobProgramStart start;
+    start.program = job_program_;
+    start.closed_in = closed_in_;
+    // Else it opens a card that is not lent, and keeps memory on it: cyxwiz::Initialize() tries CUDA
+    // first. Not for OpenCL: NVIDIA's goes by the same variable, and the devices would get other numbers.
+    start.hides_cuda = path && path->type != cyxwiz::DeviceType::CUDA && path->type != cyxwiz::DeviceType::OPENCL;
+    // ArrayFire opens all that OpenCL has when a job needs one of them, and Intel's driver for processors
+    // cannot be opened closed in where oneAPI is installed. Cards come first: they keep their numbers.
+    start.only_cards = path && (path->type != cyxwiz::DeviceType::OPENCL || device.kind == cyxwiz::DeviceKind::GPU);
+    if (start.closed_in && path && (device.shares_host_memory || !device.shares_host_memory_known)) {
+        // What its owner lends is this computer's own memory. It is for the job, and its program needs some besides
+        start.closed_in->memory =
+            std::max<std::uint64_t>(start.closed_in->memory, core::LentDeviceBytes(path->type, path->device_id) + (1ull << 30));
+    }
+    return start;
+}
+
+// Starts the program for no job, and waits until it can take one, or until it has taken the step of
+// `trial`.
+JobExecutor::Tried JobExecutor::TryOut(const JobProgramStart& how, const std::function<bool()>& give_up,
+                                       const nodejob::TrainingJob* trial) {
+    auto start = how;
+    start.job_id = fmt::format("start-check-{:08x}", std::random_device{}());  // another node may use this folder too
+    start.limits.stop = {};  // once its time is over
+    std::optional<JobProgram> program;
+    // A card's compiler makes the kernels of the training first, which takes the most
+    const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(trial ? 5 : 1);
+    std::error_code ec;
+    const auto failed = [&](const std::string& why) {
+        std::filesystem::remove(failed_check_log_, ec);  // the log of the last one is enough
+        failed_check_log_ = program ? program->Log() : std::filesystem::path();
+        return Tried{why, !program || program->HadNoRoom() || std::chrono::steady_clock::now() >= until};
+    };
+    try {
+        program.emplace(start, [&] {
+            JobOrders orders;
+            orders.stop = std::chrono::steady_clock::now() >= until || (give_up && give_up());
+            return orders;
+        });
+        auto said = program->Hear();
+        if (trial && said) program->Give(*trial);
+        while (trial && said && !said->has_ended()) said = program->Hear();
+        if (!said) return failed(trial ? "the training did not end" : "the program that trains jobs did not answer");
+        if (trial && said->ended().how() != nodejob::Ended::FINISHED) {
+            return failed(said->ended().error().empty() ? "the training did not end" : said->ended().error());
+        }
+    } catch (const std::exception& e) {
+        return failed(e.what());
+    }
+    const auto log = program->Log();
+    program.reset();
+    std::filesystem::remove(log, ec);  // there is no job in it
+    return {};
+}
+
+std::string JobExecutor::TryJobProgram(const std::function<bool()>& give_up) {
+    JobProgramStart start = StartOn(std::nullopt, {});
+    start.hides_cuda = start.only_cards = true;
+    return TryOut(start, give_up).why;
+}
+
+std::optional<std::string> JobExecutor::TryPath(const ProcessDeviceSelection& path, const std::function<bool()>& give_up) {
+    const auto name = fmt::format("{}:{}", cyxwiz::ExecutionDeviceSelectionBackendName(path.type), path.device_id);
+    nodejob::TrainingJob trial;
+    trial.set_is_trial(true);
+    DescribeThisNode(trial, path);
+    auto start = StartOn(path, cyxwiz::Device(path.type, path.device_id).GetInfo());
+    const auto began = std::chrono::steady_clock::now();
+    const auto closed = TryOut(start, give_up, &trial);
+    const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    if (give_up && give_up()) return std::nullopt;
+    if (closed.why.empty()) {
+        spdlog::info("Jobs on {} can be closed in: a small training ran there ({:.1f} s)", name, seconds);
+        return closed.why;
+    }
+    if (closed.says_nothing) {
+        spdlog::warn("Whether jobs on {} can be closed in is not known: {}", name, closed.why);
+        return std::nullopt;
+    }
+    // The same without it: only when that works it is the closing in
+    auto without = start;
+    without.closed_in.reset();
+    const auto open = TryOut(without, give_up, &trial);
+    if (give_up && give_up()) return std::nullopt;
+    if (!open.why.empty()) {
+        spdlog::warn("A small training does not run on {} now, closed in or not: {}", name, open.why);
+        return std::nullopt;
+    }
+    // And once more: another program may have had the card the first time
+    const auto again = TryOut(start, give_up, &trial);
+    if (give_up && give_up()) return std::nullopt;
+    if (again.why.empty() || again.says_nothing) {
+        spdlog::warn("Jobs on {} could not be closed in the first time ({}); the second time: {}", name, closed.why,
+                     again.why.empty() ? "a small training ran there" : again.why);
+        return again.why.empty() ? std::optional<std::string>(again.why) : std::nullopt;
+    }
+    spdlog::warn("Jobs on {} cannot be closed in: {}. Its log: {}", name, again.why, PathText(failed_check_log_));
+    return again.why;
+}
+
+std::optional<ProcessDeviceSelection> JobExecutor::TakeRefusedPath() {
+    std::lock_guard<std::mutex> lock(jobs_mutex_);
+    return std::exchange(refused_path_, std::nullopt);
 }
 
 void JobExecutor::StopAllWithCheckpoint() {
@@ -59,7 +184,7 @@ void JobExecutor::StopAllWithCheckpoint() {
     }
 }
 
-bool JobExecutor::ExecuteJobAsync(const protocol::JobConfig& job_config) {
+bool JobExecutor::ExecuteJobAsync(const protocol::JobConfig& job_config, const std::string& reservation) {
     std::string job_id = job_config.job_id();
 
     spdlog::info("Received job execution request: {}", job_id);
@@ -67,6 +192,7 @@ bool JobExecutor::ExecuteJobAsync(const protocol::JobConfig& job_config) {
     // Create job state
     auto job_state = std::make_shared<JobState>();
     job_state->config = job_config;
+    job_state->reservation = reservation;
     job_state->is_running = true;
     job_state->should_cancel = false;
     job_state->start_time = std::chrono::steady_clock::now();
@@ -172,7 +298,7 @@ bool JobExecutor::ResumeJob(const std::string& job_id) {
     return true;
 }
 
-bool JobExecutor::SaveWeights(const std::string& job_id, std::ostream& out, std::string& error) {
+bool JobExecutor::SaveModel(const std::string& job_id, const std::filesystem::path& file, std::string& problem) {
     std::shared_ptr<JobState> state;
     {
         // Only to find it: other jobs come and go while a large model is written
@@ -180,46 +306,17 @@ bool JobExecutor::SaveWeights(const std::string& job_id, std::ostream& out, std:
         const auto it = active_jobs_.find(job_id);
         if (it != active_jobs_.end()) state = it->second;
     }
-    if (!state) {
-        error = "the job has ended";
+    if (!state || !state->program) {
+        problem = "the job has ended";
         return false;
     }
-    std::lock_guard<std::mutex> model_lock(state->model_mutex);
-    if (!state->model) {
-        error = "the job has no model";
-        return false;
-    }
-
-    const auto write = [&out](const void* data, std::size_t bytes) {
-        out.write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
-    };
-    const auto number = [&write](auto value) { write(&value, sizeof(value)); };
     try {
-        auto parameters = state->model->GetParameters();
-        write("CYXW", 4);
-        number(static_cast<std::uint32_t>(parameters.size()));
-        for (auto& [name, tensor] : parameters) {
-            number(static_cast<std::uint32_t>(name.size()));
-            write(name.data(), name.size());
-            const auto shape = tensor.Shape();
-            number(static_cast<std::uint32_t>(shape.size()));
-            for (const std::size_t dim : shape) number(static_cast<std::uint64_t>(dim));
-            const std::uint64_t bytes = tensor.NumElements() * sizeof(float);
-            number(bytes);
-            const void* data = bytes > 0 ? tensor.ReadData() : nullptr;
-            if (bytes > 0 && !data) {
-                error = "the weights " + name + " could not be read from the device";
-                return false;
-            }
-            write(data, bytes);
-            if (!out) return false;
-            tensor = cyxwiz::Tensor();  // the copy that was read from the device
-        }
-    } catch (const std::exception& e) {
-        error = e.what();
+        return state->program->SaveModel(file, problem);
+    } catch (const JobProgramError& e) {
+        SetFailure(*state, e.kind);
+        problem = e.what();
         return false;
     }
-    return true;
 }
 
 size_t JobExecutor::GetActiveJobCount() const {
@@ -290,6 +387,22 @@ void JobExecutor::SetNodeClient(NodeClient* client) {
     node_client_ = client;
 }
 
+void JobExecutor::SetStopLimits(const JobStopLimits& limits) {
+    std::lock_guard<std::mutex> lock(jobs_mutex_);
+    stop_limits_ = limits;
+}
+
+std::chrono::milliseconds JobExecutor::LongestStop() const {
+    std::lock_guard<std::mutex> lock(jobs_mutex_);
+    // The last of its model is told to stop after it was told to stop training
+    return std::max(stop_limits_.stop, stop_limits_.save) + stop_limits_.save + std::chrono::minutes(1);
+}
+
+void JobExecutor::SetFailure(JobState& state, cyxwiz::TrainingFailureKind kind) {
+    std::lock_guard<std::mutex> lock(state.end_mutex);
+    state.failure = kind;
+}
+
 void JobExecutor::ExecuteJob(const std::string& job_id) {
     spdlog::info("Worker thread started for job: {}", job_id);
 
@@ -308,21 +421,27 @@ void JobExecutor::ExecuteJob(const std::string& job_id) {
     std::string error_msg;
 
     try {
-        success = RunTraining(job_id, state);
-        if (state->should_cancel) {
-            error_msg = "Job cancelled by user";
-            success = false;
-        } else if (!success) {
-            error_msg = "Training failed";
-        } else {
-            Call(&JobCallbacks::save, job_id, error_msg);
-            success = error_msg.empty();
+        const auto trained = RunTraining(job_id, state);
+        const bool finished = trained == Trained::Finished && !state->should_cancel;
+        if (!finished) error_msg = state->should_cancel ? "Job cancelled by user" : "Training failed";
+        if (trained != Trained::Ended) {
+            std::string problem;
+            Call(&JobCallbacks::save, job_id, finished, problem);
+            if (finished) error_msg = problem;
+            else SetFailure(*state, cyxwiz::TrainingFailureKind::None);  // it was stopped, whatever its model came to
         }
+        success = finished && error_msg.empty();
+    } catch (const JobProgramError& e) {
+        spdlog::error("Job {}: {}", job_id, e.what());
+        SetFailure(*state, e.kind);
+        error_msg = e.what();
     } catch (const std::exception& e) {
         spdlog::error("Exception during job execution: {}", e.what());
         error_msg = e.what();
         success = false;
     }
+    // Before anybody hears that the job is over: its files are free, and so is its memory
+    state->program.reset();
 
     // Mark as not running
     state->is_running = false;
@@ -342,7 +461,7 @@ void JobExecutor::ExecuteJob(const std::string& job_id) {
 
         std::optional<cyxwiz::GraphTrainingJobTiming> run_timing;
         {
-            std::lock_guard<std::mutex> lock(state->model_mutex);
+            std::lock_guard<std::mutex> lock(state->end_mutex);
             run_timing = state->run_timing;
         }
         NodeJobPhases phases;
@@ -401,7 +520,7 @@ void JobExecutor::NoteEnd(const std::string& job_id, JobState* state, bool succe
     }
     cyxwiz::TrainingFailureKind failure = cyxwiz::TrainingFailureKind::None;
     {
-        std::lock_guard<std::mutex> lock(state->model_mutex);
+        std::lock_guard<std::mutex> lock(state->end_mutex);
         failure = state->failure;
     }
     // Told to stop, and it did not fail on its own before that
@@ -417,7 +536,7 @@ void JobExecutor::NoteEnd(const std::string& job_id, JobState* state, bool succe
 
 namespace {
 
-// The job's dataset as Data Input files for RunGraphTrainingJob. Empty: the
+// The job's dataset as Data Input files for its program. Empty: the
 // graph's own Data Input paths (files on this node). "file://<path>" or
 // "file://parquet/<path>" / "file://arrow/<path>": that file replaces the
 // graph's single Data Input. Legacy MNIST/CIFAR/CSV/mock URIs are refused.
@@ -468,114 +587,85 @@ bool ResolveJobDatasetFiles(const std::string& dataset_uri, const std::string& g
 
 }  // namespace
 
-bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
+JobExecutor::Trained JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
     spdlog::info("Starting training for job: {}", job_id);
     const auto& config = state->config;
 
-    // TOFIX118 P2: the node trains with the Engine's compiler, preparation and
-    // executor (RunGraphTrainingJob); unsupported graphs and inputs fail with
-    // the reason instead of training something else.
-    cyxwiz::GraphTrainingJobRequest request;
-    request.graph_json = config.model_definition();
+    // TOFIX118 P2: the job trains with the Engine's compiler, preparation and
+    // executor (RunGraphTrainingJob, in its own program); unsupported graphs and
+    // inputs fail with the reason instead of training something else.
+    nodejob::TrainingJob job;
+    job.set_graph_json(config.model_definition());
     const auto refuse = [state](cyxwiz::TrainingFailureKind kind, const std::string& reason) {
-        {
-            std::lock_guard<std::mutex> lock(state->model_mutex);
-            state->failure = kind;
-        }
+        SetFailure(*state, kind);
         throw std::runtime_error(reason);
     };
-    if (request.graph_json.empty()) {
+    if (job.graph_json().empty()) {
         refuse(cyxwiz::TrainingFailureKind::Refused, "the job has no model definition (graph)");
     }
+    std::map<std::string, std::string> files;
     std::string error;
-    if (!ResolveJobDatasetFiles(config.dataset_uri(), request.graph_json, request.dataset_files, error)) {
+    if (!ResolveJobDatasetFiles(config.dataset_uri(), job.graph_json(), files, error)) {
         refuse(cyxwiz::TrainingFailureKind::DataError, error);
     }
-    request.epochs_override = config.epochs();
-    request.batch_size_override = config.batch_size();
+    for (const auto& [name, path] : files) {
+        auto& file = *job.add_data_files();
+        file.set_dataset_name(name);
+        file.set_path(path);
+    }
+    job.set_epochs(config.epochs());
+    job.set_batch_size(config.batch_size());
 
-    // Train on the route admission checked: this thread starts on ArrayFire's
-    // default backend, not the one the daemon activated (see NodeJobRoute).
-    if (const auto route = NodeJobRoute()) {
+    // Train on the route admission checked (see NodeJobRoute)
+    const auto route = NodeJobRoute();
+    cyxwiz::DeviceInfo device;
+    if (route) {
         const auto path = fmt::format("{} device {}", cyxwiz::ExecutionDeviceSelectionBackendName(route->type),
                                       route->device_id);
-        const auto device = cyxwiz::Device(route->type, route->device_id).GetInfo().name;
-        core::JobsOfThisNode().RunsOn(job_id, device, path);
-        const auto activation = cyxwiz::Device(route->type, route->device_id).ActivateExact(false);
-        if (!activation.success) {
-            refuse(cyxwiz::TrainingFailureKind::DeviceError,
-                   "the node's compute route could not be activated: " + activation.message);
-        }
+        device = cyxwiz::Device(route->type, route->device_id).GetInfo();
+        core::JobsOfThisNode().RunsOn(job_id, device.name, path);
     }
+    DescribeThisNode(job, route);
 
     // Resume checkpoints (TOFIX118 P4e-3): every epoch end, and inside every
     // epoch, any kind of data (TOFIX242 2.6e), every N optimizer steps (the
     // job's "resume_checkpoint_every_steps", default 500). A job that already
-    // has checkpoints (re-sent after a node restart or reconnect) resumes.
-    const auto checkpoint_dir = NodeJobCheckpointDir(job_id);
+    // has checkpoints (re-sent after a node restart or reconnect) resumes: its
+    // program looks for them, and opens them.
     UseJobCheckpoints(job_id);
-    request.resume_checkpoint_root = checkpoint_dir;
-    request.resume_checkpoint_every_steps = 500;
+    job.set_checkpoint_folder(PathText(NodeJobCheckpointDir(job_id)));
+    job.set_checkpoint_every_steps(500);
     for (const auto& [key, value] : config.hyperparameters()) {
         if (key == "resume_checkpoint_every_steps") {
-            request.resume_checkpoint_every_steps = std::max(0, std::atoi(value.c_str()));
+            job.set_checkpoint_every_steps(std::max(0, std::atoi(value.c_str())));
         } else {
             spdlog::warn("Job {}: hyperparameter '{}' is not applied; the graph's optimizer and Data Loader "
                          "settings are used", job_id, key);
         }
     }
-    // A checkpoint an older Engine wrote (runtime schema 1) cannot continue
-    // the job exactly (TOFIX242 2.6b): the job starts fresh, and the folder is
-    // kept aside as older-<name> so the new run's checkpoints are the ones
-    // found after the next restart.
-    while (const auto latest = cyxwiz::FindRunCheckpoint(checkpoint_dir, cyxwiz::RunCheckpoint::LatestResume)) {
-        std::string open_error;
-        const auto view = cyxwiz::OpenCheckpoint(*latest, open_error);
-        if (view && view->Summary().can_resume) {
-            request.resume_from = "latest";
-            spdlog::info("Job {}: resuming from {}", job_id, PathText(*latest));
-            break;
-        }
-        const std::string why = view ? view->Summary().resume_refusal : open_error;
-        // Left in place it would stay the newest, and the fresh run would
-        // train beside it: a folder that cannot be moved fails the job.
-        std::filesystem::path aside;
-        std::string aside_error;
-        if (!cyxwiz::SetCheckpointAside(*latest, aside, aside_error)) {
-            refuse(cyxwiz::TrainingFailureKind::Refused,
-                   "the checkpoint " + PathText(*latest) + " cannot continue the job (" + why +
-                       ") and cannot be set aside: " + aside_error);
-        }
-        spdlog::warn("Job {}: the checkpoint {} cannot continue the job: {}; it is kept as {}", job_id,
-                     PathText(*latest), why, PathText(aside.filename()));
-    }
-    if (request.resume_from.empty()) spdlog::info("Job {}: no checkpoint to continue; the job starts fresh", job_id);
 
-    cyxwiz::GraphTrainingJobCallbacks callbacks;
-    int run_batch_size = 0;
-    callbacks.on_start = [state, &run_batch_size](int epochs, int batch_size) {
-        state->current_metrics.total_epochs = epochs;
-        run_batch_size = batch_size;
-        spdlog::info("Beginning training: {} epochs, batch size {}", epochs, batch_size);
-    };
-    callbacks.admit = [this, &job_id](const cyxwiz::TrainingConfiguration& training) {
-        const cyxwiz::QuietModelBuildScope quiet;  // the log tells of the model once, when it is built to train
-        cyxwiz::AdmissionDecision decision;
-        const auto memory = cyxwiz::EstimateTrainingMemory(training);
-        if (memory.available) {
-            Call(&JobCallbacks::memory, job_id, memory.total_bytes, decision);
-            for (const auto& left_out : memory.not_counted) {
-                spdlog::info("Job {}: its memory is counted without {}", job_id, left_out);
-            }
-        } else {
-            spdlog::info("Job {}: its memory cannot be counted before it runs: {}", job_id, memory.unavailable_reason);
-        }
-        return decision;
-    };
+    auto start = StartOn(route, device);
+    start.job_id = job_id;
+    start.reservation = state->reservation;
+    if (start.closed_in && route && core::LentOpen(route->type, route->device_id)) {
+        spdlog::warn("Job {} is not closed in, as this node's owner chose for {}", job_id, device.name);
+        start.closed_in.reset();
+    }
+    {
+        std::lock_guard<std::mutex> lock(jobs_mutex_);
+        start.limits = stop_limits_;
+    }
+    state->program = std::make_unique<JobProgram>(
+        start, [state] { return JobOrders{state->should_cancel, state->stop_with_checkpoint, state->is_paused}; });
+    auto& program = *state->program;
+    spdlog::info("Job {} trains in a program of its own (process {}); its log: {}", job_id, program.Id(),
+                 PathText(program.Log()));
+
     // Live progress (TOFIX118 P4c): batch position, rate and ETA from the
     // shared estimator. So that short batches and epochs do not flood the stream,
     // each kind has its own limit: the Engine draws its curves with a point for
     // each epoch it hears of. What was left out last comes after the run.
+    int run_batch_size = 0;
     cyxwiz::TrainingEtaEstimator eta;
     constexpr std::chrono::milliseconds kBetweenBatchReports{2000};
     constexpr std::chrono::milliseconds kBetweenEpochReports{100};
@@ -593,83 +683,127 @@ bool JobExecutor::RunTraining(const std::string& job_id, JobState* state) {
         ReportProgress(job_id, state);
         return true;
     };
-    callbacks.on_batch = [&, state](int epoch, int batch, int total_batches, float, float) {
+    const auto on_batch = [&, state](const nodejob::Batch& batch) {
         const auto now = std::chrono::steady_clock::now();
         auto& metrics = state->current_metrics;
-        metrics.running_epoch = epoch;
-        metrics.current_batch = batch;
-        metrics.total_batches = total_batches;
+        metrics.running_epoch = batch.epoch();
+        metrics.current_batch = batch.batch();
+        metrics.total_batches = batch.batches();
         metrics.samples_processed += run_batch_size;
-        eta.Observe(std::chrono::duration<double>(now - run_clock).count(), epoch, batch, total_batches,
+        eta.Observe(std::chrono::duration<double>(now - run_clock).count(), batch.epoch(), batch.batch(), batch.batches(),
                     metrics.total_epochs);
         metrics.fraction_complete = eta.FractionComplete();
         metrics.samples_per_second = eta.BatchesPerSecond() * run_batch_size;
+        constexpr double kForever = 1e12;
         const auto remaining = eta.RemainingSeconds();
-        metrics.eta_seconds = remaining ? *remaining : -1.0;
+        metrics.eta_seconds = remaining ? std::min(*remaining, kForever) : -1.0;
         report(last_report, kBetweenBatchReports);
     };
-    callbacks.on_epoch = [&, state](int epoch, float train_loss, float train_acc, float val_loss, float val_acc, float) {
+    const auto on_epoch = [&, state](const nodejob::Epoch& epoch) {
         auto& metrics = state->current_metrics;
-        metrics.current_epoch = epoch;
-        metrics.loss = train_loss;
-        metrics.accuracy = train_acc;
-        if (cyxwiz::EpochValidated(val_loss)) metrics.custom_metrics["val_loss"] = val_loss;
-        if (val_acc >= 0.0f) metrics.custom_metrics["val_accuracy"] = val_acc;
+        metrics.current_epoch = epoch.epoch();
+        metrics.loss = epoch.has_loss() ? epoch.loss() : std::numeric_limits<double>::quiet_NaN();
+        metrics.accuracy = epoch.accuracy();
         core::JobEpoch done;
-        done.epoch = epoch;
-        done.loss = train_loss;
-        if (train_acc >= 0.0f) done.accuracy = train_acc;
-        if (cyxwiz::EpochValidated(val_loss)) done.validation_loss = val_loss;
-        if (val_acc >= 0.0f) done.validation_accuracy = val_acc;
+        done.epoch = epoch.epoch();
+        done.loss = metrics.loss;
+        if (epoch.accuracy() >= 0.0f) done.accuracy = epoch.accuracy();
+        if (epoch.has_validation_loss()) {
+            metrics.custom_metrics["val_loss"] = done.validation_loss = epoch.validation_loss();
+        }
+        if (epoch.has_validation_accuracy()) {
+            metrics.custom_metrics["val_accuracy"] = done.validation_accuracy = epoch.validation_accuracy();
+        }
         core::JobsOfThisNode().EpochDone(job_id, done);
         if (!report(last_epoch_report, kBetweenEpochReports)) return;
-        spdlog::info("Job {} - Epoch {}/{}: Loss={:.4f}, Acc={:.2f}%", job_id, epoch, metrics.total_epochs,
+        spdlog::info("Job {} - Epoch {}/{}: Loss={:.4f}, Acc={:.2f}%", job_id, epoch.epoch(), metrics.total_epochs,
                      metrics.loss, metrics.accuracy * 100.0);
     };
-    callbacks.should_cancel = [state] { return state->should_cancel.load(); };
-    callbacks.should_stop_with_checkpoint = [state] { return state->stop_with_checkpoint.load(); };
-    callbacks.on_checkpoint = [this, &job_id](const std::filesystem::path& checkpoint, int epoch, int next_batch) {
-        Call(&JobCallbacks::checkpoint, job_id, checkpoint, epoch, next_batch);
-    };
-    callbacks.should_pause = [state] { return state->is_paused.load(); };
 
-    auto result = cyxwiz::RunGraphTrainingJob(request, callbacks);
-    if (const auto& ran = result.metrics; state->current_metrics.current_epoch == 0 && !ran.loss_history.empty()) {
+    // The node tries its device again before the next job: that would not begin either
+    const auto device_refused = [&, state] {
+        if (!start.closed_in || !route || program.HadItsDevice() || program.HadNoRoom() || state->should_cancel) return;
+        std::lock_guard<std::mutex> lock(jobs_mutex_);
+        refused_path_ = route;
+    };
+    const auto hear = [&] {
+        try {
+            return program.Hear();
+        } catch (const JobProgramError&) {
+            device_refused();
+            throw;
+        }
+    };
+    nodejob::Ended ended;
+    for (bool runs = true; runs;) {
+        const auto said = hear();
+        if (!said) return Trained::Ended;
+        switch (said->said_case()) {
+            case nodejob::FromJob::kReady: program.Give(job); break;
+            case nodejob::FromJob::kMemoryNeeded: {
+                cyxwiz::AdmissionDecision decision;
+                Call(&JobCallbacks::memory, job_id, said->memory_needed().bytes_needed(), decision);
+                program.Answer(decision);
+                break;
+            }
+            case nodejob::FromJob::kStarted:
+                state->current_metrics.total_epochs = said->started().epochs();
+                run_batch_size = said->started().batch_size();
+                spdlog::info("Job {}: beginning training, {} epochs, batch size {}", job_id, said->started().epochs(),
+                             run_batch_size);
+                break;
+            case nodejob::FromJob::kBatch: on_batch(said->batch()); break;
+            case nodejob::FromJob::kEpoch: on_epoch(said->epoch()); break;
+            case nodejob::FromJob::kCheckpointWritten: {
+                const auto& checkpoint = said->checkpoint_written();
+                Call(&JobCallbacks::checkpoint, job_id, checkpoint.model_sha256(), checkpoint.epoch(),
+                     checkpoint.next_batch());
+                program.Answer();
+                break;
+            }
+            case nodejob::FromJob::kEnded:
+                ended = said->ended();
+                if (ended.how() == nodejob::Ended::FAILED) device_refused();
+                runs = false;
+                break;
+            default: break;  // nothing to do for
+        }
+    }
+
+    if (state->current_metrics.current_epoch == 0 && ended.has_last_loss()) {
         // It went on from a checkpoint and finished no epoch of its own: the last one is the checkpoint's
-        state->current_metrics.current_epoch = ran.last_executed_epoch;
-        state->current_metrics.loss = ran.loss_history.back();
-        if (!ran.accuracy_history.empty()) state->current_metrics.accuracy = ran.accuracy_history.back();
+        state->current_metrics.current_epoch = ended.last_epoch();
+        state->current_metrics.loss = ended.last_loss();
+        if (ended.has_last_accuracy()) state->current_metrics.accuracy = ended.last_accuracy();
         report_left_out = true;
     }
     if (report_left_out) ReportProgress(job_id, state);
     {
-        std::lock_guard<std::mutex> lock(state->model_mutex);
-        state->run_timing = result.timing;
-        state->failure = result.failure;
+        std::lock_guard<std::mutex> lock(state->end_mutex);
+        auto& timing = state->run_timing.emplace();
+        timing.prepare_seconds = ended.prepare_seconds();
+        timing.train_seconds = ended.train_seconds();
+        timing.batches_trained = ended.batches_trained();
+        timing.samples_trained = ended.samples_trained();
+        timing.tokens_per_sample = ended.tokens_per_sample();
+        state->failure = static_cast<cyxwiz::TrainingFailureKind>(ended.failure());
     }
-    if (result.cancelled) {
-        // Keep the partial model so the job's weights so far can be saved.
-        std::lock_guard<std::mutex> lock(state->model_mutex);
-        state->model = std::move(result.model);
-        spdlog::info("Training cancelled for job: {}", job_id);
-        return false;
+    switch (ended.how()) {
+        case nodejob::Ended::FINISHED:
+            spdlog::info("Training completed successfully for job: {}", job_id);
+            return Trained::Finished;
+        case nodejob::Ended::STOPPED:
+            spdlog::info("Training cancelled for job: {}", job_id);
+            return Trained::Stopped;
+        default: throw std::runtime_error(ended.error());
     }
-    if (!result.ok) {
-        throw std::runtime_error(result.error);
-    }
-    {
-        std::lock_guard<std::mutex> lock(state->model_mutex);
-        state->model = std::move(result.model);
-    }
-    spdlog::info("Training completed successfully for job: {}", job_id);
-    return true;
 }
 
 std::optional<cyxwiz::GraphTrainingJobTiming> JobExecutor::GetJobRunTiming(const std::string& job_id) {
     std::lock_guard<std::mutex> lock(jobs_mutex_);
     const auto it = active_jobs_.find(job_id);
     if (it == active_jobs_.end()) return std::nullopt;
-    std::lock_guard<std::mutex> model_lock(it->second->model_mutex);
+    std::lock_guard<std::mutex> end_lock(it->second->end_mutex);
     return it->second->run_timing;
 }
 
@@ -677,7 +811,7 @@ cyxwiz::TrainingFailureKind JobExecutor::GetJobFailure(const std::string& job_id
     std::lock_guard<std::mutex> lock(jobs_mutex_);
     const auto it = active_jobs_.find(job_id);
     if (it == active_jobs_.end()) return cyxwiz::TrainingFailureKind::None;
-    std::lock_guard<std::mutex> model_lock(it->second->model_mutex);
+    std::lock_guard<std::mutex> end_lock(it->second->end_mutex);
     return it->second->failure;
 }
 

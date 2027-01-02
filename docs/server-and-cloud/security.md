@@ -7,7 +7,7 @@ audience: operator
 status: experimental
 since: 1.0.7
 owner: server-and-cloud
-last_reviewed: 2026-11-25
+last_reviewed: 2027-01-02
 related:
   - ports.md
   - server-node/run-a-server-node.md
@@ -35,12 +35,13 @@ machines and networks you control, for people you trust.
   names any other file to read or write is refused.
 - **Nothing stays for good.** The node deletes a job's data when the job ends,
   its model when the reservation's token has run out (five minutes after the
-  reservation), and the checkpoints of an unfinished job after seven days.
+  reservation), and the checkpoints of an unfinished job after seven days. When a job's program
+  kept the node out of a folder, the node's log names the folder; an administrator can delete it.
 - **A job cannot send the node elsewhere.** The node reads cloud data only from
   the CyxCloud of its own server, whatever address a job names.
-- **A job's word is not enough for device memory.** The node counts for itself what
-  the graph needs before it trains it, and refuses a job that needs more than you
-  lend. The count is an estimate; the log names the layers that it knows nothing of.
+- **A job's word is not enough for device memory.** The program that trains the job
+  counts what the graph needs before it trains it, and the node refuses a job that
+  needs more than you lend. The count is an estimate; the log names the layers that it knows nothing of.
 - **Datasets do not fill the disk.** The node takes no data that would leave less than
   a tenth of its disk free, or 10 GB on a large one, and is not offered while it has
   no room.
@@ -48,6 +49,30 @@ machines and networks you control, for people you trust.
   parameters. A graph or model with an extension node (a C++ plugin node or
   a Python node) is refused, and data preparation steps the node cannot run
   are refused before training.
+- **A job that breaks off ends alone.** Each job trains in a program of its own.
+  When that one fails or makes no sense, its job ends and its sender hears why; the
+  node and its other jobs go on. The program is given no sign-in, no server address and
+  no token of the node. The node looks at all it says before it believes it. Only the part
+  that a node trains in a training group still trains inside the node itself.
+- **On Windows a job is closed in.** Windows runs the job's program in a container
+  (an AppContainer):
+  - It reads and writes the job's own folders: the data that was sent for it, its checkpoints,
+    its model, and what the jobs of its reservation compiled for the device.
+  - It reads the node's program and libraries, and what Windows lets every such program read:
+    Windows itself, Program Files, and parts of the registry, among them the names of files you
+    opened lately, what you typed into the Run box, and the variables set for your Windows
+    account. Keep no keys or passwords in those variables.
+  - It cannot read your other files or the node's settings and sign-in, open a connection (also not
+    to this computer), start a program, look into another program, or see the clipboard and the
+    windows of others. Files on a FAT or exFAT drive, such as most USB sticks, have no such
+    protection: leave none in the computer.
+  - Its [memory and what it writes to the disk](server-node/settings.md#what-a-job-may-take) have a
+    limit.
+
+  A node that cannot do this takes no jobs, and says so. It also tries each device that you lend:
+  one that does not work closed in is not lent, until you
+  [switch it on by hand](server-node/run-a-server-node.md#devices-that-do-not-work-closed-in). Jobs on
+  that device then have all the rights of your Windows account.
 - **Dataset access.** A CyxCloud dataset reaches a node only with an access
   token scoped to that one dataset and valid until the reservation ends plus
   a few minutes. Streamed files are checked whole (byte count and SHA-256)
@@ -62,9 +87,9 @@ machines and networks you control, for people you trust.
 | Gap | What it means for you |
 | --- | --- |
 | **Deployment, inference and the HTTP API do not check callers.** Ports 50056, 50057 and 8082 have no TLS and check no key. They answer this machine only, until you set their address to a network. The HTTP API refuses requests that a web page makes. | Leave them on this machine, or turn them off with `deployment.enabled: false`. Open them only to clients you trust. |
-| **No sandbox.** A job runs inside the daemon process, with its user's rights and network. | Run the daemon as an ordinary user with no access to data you would not share, on a machine set aside for it. Never run it as root or administrator. |
+| **Jobs are closed in on Windows only.** On Linux and macOS, and on Windows with `jobs.closed_in: false` or on a device that you lend without closing jobs in, a job's program (`cyxwiz-node-job`) has the rights and the network of the daemon's user: it could read the node's files. The part that a node trains in a training group is not closed in on any system. | Run the daemon as an ordinary user with no access to data you would not share, on a machine set aside for it. Never run it as root or administrator. |
 | **No TLS on the node's own ports.** The P2P, deployment, inference and HTTP ports are plain. | Keep node traffic on a private network or a VPN. |
-| **No limit on a running job's share** of processor time and ordinary memory. | A large or malformed graph can slow the computer down until the reservation ends. |
+| **No limit on a running job's share** of processor time, and on Linux and macOS of ordinary memory and the disk. On Windows the limits are for jobs that go wrong; they do not stop one that is made to slow the computer down. | A large or malformed graph can slow the computer down until the reservation ends. |
 | **CyxCloud storage nodes**: their shard port is plain on the network; the shared secret that guards it travels in clear. | Keep storage nodes and the gateway on a private network. See [CyxCloud architecture](cyxcloud/architecture.md#who-a-node-is). |
 | **Payments are not live.** Reservations show a price but nothing is charged or paid. | Do not offer a node to strangers expecting to be paid. |
 

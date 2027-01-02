@@ -208,7 +208,7 @@ TEST_CASE("A button is busy until the node shows what changed", "[node_watch]") 
     bool gap = false;
     REQUIRE(window.Until([&] {
         const auto& answers = window.watch->Answers();
-        const bool shown = answers.status.node().state() == daemon::NODE_STATE_OFFLINE;
+        const bool shown = answers.status.node().state() == wire::NODE_STATE_OFFLINE;
         gap = gap || (!answers.doing && !shown);
         return !answers.doing && shown;
     }));
@@ -265,7 +265,7 @@ TEST_CASE("A setting is changed and the others stay", "[node_watch]") {
     std::optional<std::string> refusal;
     std::string problem;
     bool restart = false;
-    const auto change = [&](std::function<void(daemon::SetConfigRequest&)> what) {
+    const auto change = [&](std::function<void(wire::SetConfigRequest&)> what) {
         refusal.reset();
         window.watch->ChangeSettings(std::move(what), [&](const ipc::NodeWatch::Saved& saved) {
             refusal = saved.refusal;
@@ -274,7 +274,7 @@ TEST_CASE("A setting is changed and the others stay", "[node_watch]") {
         });
         REQUIRE(window.Until([&] { return refusal.has_value(); }));
     };
-    change([](daemon::SetConfigRequest& settings) { settings.set_max_concurrent_jobs(3); });
+    change([](wire::SetConfigRequest& settings) { settings.set_max_concurrent_jobs(3); });
     CHECK(refusal->empty());
     CHECK_FALSE(restart);
     CHECK(node.settings.node_name() == "Laptop");
@@ -282,15 +282,15 @@ TEST_CASE("A setting is changed and the others stay", "[node_watch]") {
     CHECK(node.settings.log_level() == "debug");
     CHECK(node.settings.central_server_address() == "localhost:50051");
     CHECK_FALSE(node.settings.has_cyxwiz_server());
-    change([](daemon::SetConfigRequest& settings) { settings.set_cyxwiz_server("https://cloud.example.com"); });
+    change([](wire::SetConfigRequest& settings) { settings.set_cyxwiz_server("https://cloud.example.com"); });
     CHECK(restart);
     CHECK(problem.empty());
     node.problem = "The port for the models is not free.";  // it is saved all the same
-    change([](daemon::SetConfigRequest& settings) { settings.set_serve_models(true); });
+    change([](wire::SetConfigRequest& settings) { settings.set_serve_models(true); });
     CHECK(refusal->empty());
     CHECK(problem == node.problem);
     node.refusal = "This address can't be used.";
-    change([](daemon::SetConfigRequest& settings) { settings.set_cyxwiz_server("x"); });
+    change([](wire::SetConfigRequest& settings) { settings.set_cyxwiz_server("x"); });
     CHECK(*refusal == "This address can't be used.");
 }
 

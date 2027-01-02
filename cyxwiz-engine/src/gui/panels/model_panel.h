@@ -145,7 +145,7 @@ private:
     int ig_steps_ = 64;
     std::string explain_asked_;      // the request in flight or shown (sample, target, steps)
     std::string explain_shown_;
-    double test_seen_ = -1.0;        // identity of the test whose rows are listed
+    uint64_t test_seen_ = 0;         // successful test publication used by Explain and Projector
     ExplainOutcome explain_;
     ExplainRowChoice explain_row_;
     unsigned int explain_images_[4] = {0, 0, 0, 0};  // input, Grad-CAM, saliency, Integrated Gradients
