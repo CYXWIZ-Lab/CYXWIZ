@@ -3345,7 +3345,10 @@ set_target_properties(test_extension_node_registry PROPERTIES
 )
 
 # ===== Test: graph code export, GUI-free (TOFIX228 1.5a) =====
-add_executable(test_code_export tests/test_code_export.cpp)
+add_executable(test_code_export
+    tests/test_code_export.cpp
+    src/gui/node_type_import_registry.cpp
+)
 target_link_libraries(test_code_export PRIVATE cyxwiz-training-core)
 set_target_properties(test_code_export PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME code_export COMMAND test_code_export)

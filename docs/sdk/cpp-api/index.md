@@ -115,6 +115,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/tensor.h`](cyxwiz/tensor.md) | Declares `Tensor`, `AlwaysFalse`, `DataType`, `TensorDeviceLayout`. |
 | [`cyxwiz/text_processing.h`](cyxwiz/text_processing.md) | Declares `TokenizationResult`, `WordFrequencyResult`, `TFIDFResult`, `EmbeddingResult`, `VaderScores`, `TextProcessing`. |
 | [`cyxwiz/time_series.h`](cyxwiz/time_series.md) | Declares `DecompositionResult`, `AutocorrelationResult`, `StationarityResult`, `Differenced`, `SeasonalityResult`, `ForecastResult`, `TimeSeriesStop`, `TimeSeries` and more. |
+| [`cyxwiz/token_prefix_lengths.h`](cyxwiz/token_prefix_lengths.md) | Declares `TokenPrefixLengths`. |
 | [`cyxwiz/tokenizer.h`](cyxwiz/tokenizer.md) | Declares `TokenizedText`, `Vocabulary`, `Tokenizer`, `TokenizerType`, `ByteBPEPiecePolicy`, `BPEInitialUnit`, `IsSentencePieceTokenizerType`, `IsSentencePieceTokenizerAvailable` and more. |
 | [`cyxwiz/training_trace.h`](cyxwiz/training_trace.md) | Declares `LossTrace`, `ImageTrace`, `ExchangeLossTrace`, `ExchangeImageTrace`. |
 | [`cyxwiz/utilities.h`](cyxwiz/utilities.md) | Declares `CalculatorResult`, `UnitDefinition`, `UnitConversionResult`, `RandomNumberResult`, `HashResult`, `JSONResult`, `JSONLookup`, `RegexMatch` and more. |

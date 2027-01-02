@@ -8,6 +8,7 @@
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/sequence_length_readers.h"
+#include "example_graph_test_util.h"
 #include "noise_removal_graph_test_util.h"
 #include "paired_speech_graph_test_util.h"
 
@@ -1039,6 +1040,111 @@ void CheckBroadcastingAdd() {
               Contains(broadcast, "nn.LSTM(input_size=12, hidden_size=5,"),
           "after a broadcasting Add the width is the input's that is not 1");
     Check(Contains(equal, "nn.LayerNorm(normalized_shape=[12], eps="), "equal widths: the width as before");
+}
+
+void CheckBertExport(bool token, bool dump) {
+    using T = gui::NodeType;
+    using cyxwiz::CodeFramework;
+    const auto source = cyxwiz::test::FindRepoRoot() / "examples/cyxgraph/task51_bert_encoder_contracts" /
+                        (token ? "bert_token_classifier_contract.cyxgraph" : "bert_sequence_classifier_contract.cyxgraph");
+    Graph g;
+    std::string error;
+    if (!cyxwiz::test::LoadExampleGraph(source, g.nodes, g.links, error))
+        throw std::runtime_error(source.string() + ": " + error);
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    const auto generate = [&]() {
+        return cyxwiz::ExportGraphCodeChecked(g.nodes, g.links, CodeFramework::PyCyxWiz, error, options);
+    };
+    const auto code = generate();
+    if (dump) {
+        if (code.empty()) {
+            std::cerr << error << '\n';
+            ++g_failures;
+        }
+        std::cout << code;
+        return;
+    }
+    const auto name = source.filename().string();
+    Check(error.empty() && Contains(code, "self.network.add_embedding(") &&
+              Contains(code, "self.network.add_positional_encoding(") &&
+              Contains(code, "self.network.add_transformer_encoder(") && Contains(code, "cx.token_lengths(") &&
+              Contains(code, "self.network.train_batch(") && Contains(code, "self.network.backward(") &&
+              Contains(code, "self.network.predict("),
+          name + " emits the trainable token stack: " + error);
+    if (code.empty()) return;
+    const auto start = code.find("CONFIG = ") + 9;
+    const auto config = nlohmann::json::parse(code.substr(start, code.find("\n}", start) + 2 - start));
+    Check(config["bert"]["steps"] == 8 && config["bert"]["vocab"] == 128 && config["input_size"] == 32 &&
+              config["bert"]["encoders"][0]["num_heads"] == 4 && config["bert"]["encoders"][0]["dropout"] == 0 &&
+              config["units"] == (token ? 5 : 2) && config["tokens"] == int(token) &&
+              config["objective"] == "cross_entropy" && config["ignore_index"] == -100 &&
+              config["bert"]["pad_id"] == 0 && config["adam"][0] == 0.001f,
+          name + " preserves encoder, padding, classifier and Adam properties");
+    const auto node = [&](T type) -> gui::MLNode& {
+        for (auto& n : g.nodes)
+            if (n.type == type) return n;
+        throw std::runtime_error("BERT fixture node missing");
+    };
+    const auto reject = [&](T type, const std::string& key, const std::string& value) {
+        auto& n = node(type);
+        const auto saved = n.parameters;
+        n.parameters[key] = value;
+        const auto result = generate();
+        Check(result.empty() && !error.empty(), name + " rejects " + n.name + " " + key + "=" + value);
+        n.parameters = saved;
+    };
+    reject(T::TransformerEncoder, "d_model", "35");
+    reject(T::Embedding, "num_embeddings", "2147483647");
+    reject(T::Embedding, "padding_idx", "0x");
+    reject(T::PositionalEncoding, "encoding_type", "learned");
+    reject(T::CrossEntropyLoss, "reduction", "sum");
+    node(T::CrossEntropyLoss).parameters.erase("class_weight");
+    reject(T::CrossEntropyLoss, "class_weights", token ? "1,2,3,4,5" : "1,2");
+    reject(T::Adam, "learning_rate", "0.001junk");
+    auto& adam = node(T::Adam).parameters;
+    adam["lr"] = "0.004";
+    const auto exported_rate = [&]() {
+        const auto generated = generate();
+        const auto mark = generated.find("CONFIG = ");
+        if (mark == std::string::npos) return -1.0f;
+        const auto first = mark + 9;
+        return nlohmann::json::parse(generated.substr(first, generated.find("\n}", first) + 2 - first))
+            .at("adam").at(0).get<float>();
+    };
+    Check(exported_rate() == 0.001f, name + " prefers learning_rate when both keys are set");
+    adam.erase("learning_rate");
+    Check(exported_rate() == 0.004f, name + " keeps a legacy Adam rate");
+    adam.erase("lr");
+    adam["learning_rate"] = "0.001";
+    if (token) {
+        reject(T::TimeDistributed, "tie_embedding", "true");
+        node(T::TimeDistributed).parameters.erase("units");
+        node(T::TimeDistributed).parameters["out_features"] = "5";
+        node(T::CrossEntropyLoss).parameters.erase("ignore_index");
+        node(T::DataLoader).parameters["ignore_index"] = "-57";
+        const auto inherited = generate();
+        Check(error.empty() && Contains(inherited, "\"ignore_index\": -57") && Contains(inherited, "\"units\": 5"),
+              name + " honors legacy out_features and the loader's ignored label when omitted at the loss: " + error);
+    } else {
+        reject(T::TensorIndexSelect, "indices", "0,1");
+    }
+    for (auto& link : g.links)
+        if (link.from_node == node(T::DataLoader).id && link.to_node == node(T::CrossEntropyLoss).id)
+            link.from_pin = node(T::DataLoader).outputs.front().id;
+    Check(generate().empty() && !error.empty(), name + " refuses data wired to the label pin");
+
+    if (token) {
+        Graph unsupported;
+        const int input = unsupported.Add(T::DataInput, "States", {{"shape", "[8,32]"}});
+        const int scores = unsupported.Add(T::TimeDistributed, "Unrouted tags", {{"units", "5"}});
+        unsupported.Connect(input, scores);
+        unsupported.Connect(scores, unsupported.Add(T::Output, "Scores"));
+        const auto missing = cyxwiz::ExportGraphCodeChecked(unsupported.nodes, unsupported.links,
+                                                            CodeFramework::PyCyxWiz, error, options);
+        Check(missing.empty() && Contains(error, "Unrouted tags"),
+              "an unhandled token head fails by name instead of returning its input");
+    }
 }
 
 void CheckIndexSelectExport(bool dump, gui::NodeType objective = gui::NodeType::Output) {
@@ -3330,6 +3436,11 @@ void CheckSpeakerExport(bool dump = false) {
 
 int main(int argc, char** argv) {
     const std::string mode = argc == 2 ? argv[1] : "";
+    if (mode == "--dump-bert-sequence" || mode == "--dump-bert-token") {
+        spdlog::set_level(spdlog::level::off);
+        CheckBertExport(mode == "--dump-bert-token", true);
+        return g_failures == 0 ? 0 : 1;
+    }
     if (mode == "--dump-index-select" || mode == "--dump-index-select-training" || mode == "--dump-index-select-mse") {
         spdlog::set_level(spdlog::level::off);
         using T = gui::NodeType;
@@ -3429,6 +3540,8 @@ int main(int argc, char** argv) {
         CheckBranchesAndImages();
         CheckWidthsAndNoModel();
         CheckBroadcastingAdd();
+        CheckBertExport(false, false);
+        CheckBertExport(true, false);
         CheckIndexSelectExport(false);
         CheckUnsqueeze();
         CheckPoolsAndUnwrittenLayers();
