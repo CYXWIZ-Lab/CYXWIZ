@@ -212,6 +212,43 @@ For a selected vector feeding a Dense head, the generated model also supports
 For classification, supply one Int32 class label per sample. This path
 takes prepared samples with no separate length vector.
 
+### Train a BERT classifier in PyCyxWiz
+
+The two **Task 51 BERT** starters generate a trainable `GeneratedModel`.
+Supply prepared Int32 token IDs shaped `[batch, 8]` for their default
+settings. Each row uses the same vocabulary as the graph. Right-pad shorter
+rows with ID 0. The model reads up to the first pad, with a minimum of one
+step per row. To set explicit lengths, pass one integer per row in the
+range 1 through 8.
+
+| Starter | Int32 targets | Float32 logits |
+| --- | --- | --- |
+| Sequence classifier | `[batch]` | `[batch, 2]` from token zero |
+| Token classifier | `[batch, 8]` | `[batch, 8, 5]` |
+
+For example, after generating the sequence classifier, run this in the
+same Python session.
+
+```python
+import numpy as np
+import pycyxwiz as cx
+
+model = GeneratedModel()
+ids = cx.Tensor.from_numpy(np.array([[2, 8, 9, 0, 0, 0, 0, 0],
+                                     [1, 4, 6, 7, 3, 0, 0, 0]], dtype=np.int32))
+labels = cx.Tensor.from_numpy(np.array([1, 0], dtype=np.int32))
+loss = model.train_batch(ids, labels)
+logits = model.predict(ids)
+```
+
+Both starters train the embedding, encoder and classifier together
+with mean cross entropy and Adam. The token classifier masks targets
+past the supplied or inferred lengths and honors the loss ignore index.
+For multiple epochs, pass `model.train` a function of the epoch number
+that yields `(ids, labels, lengths)` batches. Use `None` for inferred lengths.
+The caller supplies tokenization and the train and validation split.
+Use ONNX export on a trained run for a portable inference model.
+
 ### What each framework writes
 
 | Framework | The model | Branches and merges | Loss and optimizer |

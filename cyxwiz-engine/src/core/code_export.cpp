@@ -4,6 +4,7 @@
 #include "csv_classifier_export.h"
 #include "dense_optimizer_node.h"
 #include "sequence_classifier_export.h"
+#include "bert_classifier_export.h"
 
 #include "activation_codegen_contract.h"
 #include "prelu_configuration.h"
@@ -930,7 +931,7 @@ private:
     std::string NormalizeLine(const std::string& indent, std::string unpacked, bool torch) const;
     std::string GenerateTensorFlowCode(const std::vector<int>& sorted_ids);
     std::string GenerateKerasCode(const std::vector<int>& sorted_ids);
-    std::string GeneratePyCyxWizCode(const std::vector<int>& sorted_ids);
+    std::string GeneratePyCyxWizCode(const std::vector<int>& sorted_ids, const TrainingConfiguration* bert);
     std::optional<std::string> FindDenseActivationConfigurationError(const std::vector<int>& sorted_ids) const;
     std::optional<std::string> FindUnsupportedSequentialLayerError(const std::vector<int>& sorted_ids) const;
     // Why PyTorch cannot be written for a Squeeze-Excitation, an Attentive
@@ -1477,7 +1478,22 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
             }
         }
     }
-    if (sorted_ids.size() >= 6 && left_out_node_id_ < 0) {
+    // Preserve the compile that resolved the token classifier's shape,
+    // loss, optimizer and padding readers.
+    const TrainingConfiguration* bert = nullptr;
+    if (framework == CodeFramework::PyCyxWiz) {
+        const bool declared = std::any_of(nodes_.begin(), nodes_.end(), [](const MLNode& node) {
+            return node.type == NodeType::DataInput && GetParamOrDefault(node, "model_family", "") == "bert_encoder";
+        });
+        if (declared || std::any_of(nodes_.begin(), nodes_.end(), [](const MLNode& node) {
+                return node.type == NodeType::TransformerEncoder;
+            })) {
+            const auto& config = compiled();
+            const auto& contract = config.bert_encoder_graph;
+            if (declared || (contract.detected && contract.has_token_embedding)) bert = &config;
+        }
+    }
+    if (!bert && sorted_ids.size() >= 6 && left_out_node_id_ < 0) {
         const auto* first = FindNodeById(sorted_ids.front());
         if (first && first->type == NodeType::DataInput && GetParamOrDefault(*first, "file_type", "") == "csv") {
             std::vector<const MLNode*> order;
@@ -1523,7 +1539,7 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
         case CodeFramework::PyTorch: out.code = GeneratePyTorchCode(sorted_ids); break;
         case CodeFramework::TensorFlow: out.code = GenerateTensorFlowCode(sorted_ids); break;
         case CodeFramework::Keras: out.code = GenerateKerasCode(sorted_ids); break;
-        case CodeFramework::PyCyxWiz: out.code = GeneratePyCyxWizCode(sorted_ids); break;
+        case CodeFramework::PyCyxWiz: out.code = GeneratePyCyxWizCode(sorted_ids, bert); break;
     }
     for (const int id : sorted_ids)
         if (const MLNode* node = FindNodeById(id); node && node->type == NodeType::DataLoader) {
@@ -4553,7 +4569,8 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
     return code;
 }
 
-std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sorted_ids) {
+std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sorted_ids,
+                                                   const TrainingConfiguration* bert) {
     // Check if this is an RL graph
     if (IsRLGraph(sorted_ids)) {
         return GenerateRLCode(sorted_ids);
@@ -4566,7 +4583,9 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
             if (const auto* node = FindNodeById(id)) order.push_back(node);
         }
         try {
-            if (order.size() == sorted_ids.size())
+            if (bert)
+                sequence = sequence_export::BertSettings(order, links_, *bert);
+            else if (order.size() == sorted_ids.size())
                 sequence = sequence_export::Settings(order, links_, counted_classes_, audio_batch_, audio_sources_, selection_only);
         } catch (const std::invalid_argument& error) {
             return BlockedCodegenConfiguration("PyCyxWiz", error.what());
@@ -4575,6 +4594,14 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     if (sequence.empty()) {
         if (const auto error = FindPyTorchOnlyLayerRefusal(sorted_ids, "PyCyxWiz"))
             return BlockedCodegenConfiguration("PyCyxWiz", *error);
+        // The generic emitter has no time-distributed projection. Falling
+        // through used to return the input token IDs as the model output.
+        for (int id : sorted_ids) {
+            const auto* node = FindNodeById(id);
+            if (node && node->type == NodeType::TimeDistributed)
+                return BlockedCodegenConfiguration("PyCyxWiz", EffectiveNodeName(*node) +
+                    ": TimeDistributed requires a supported sequence classifier");
+        }
     }
     if (const auto error = FindExportRefusal(CodeFramework::PyCyxWiz)) {
         return BlockedCodegenConfiguration("PyCyxWiz", *error);

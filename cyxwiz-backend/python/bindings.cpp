@@ -2647,8 +2647,8 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     // SequentialModel - the main model class
     py::class_<cyxwiz::SequentialModel> sequential(m, "Sequential",
-        "Sequential model container for building neural networks");
-    pycyxwiz_bindings::BindSequenceModules(sequential);
+        "Sequential model container for building neural networks", py::dynamic_attr());
+    pycyxwiz_bindings::BindSequenceModules(m, sequential);
     m.def("mask_token_targets", &pycyxwiz_bindings::MaskTokenTargets, py::arg("targets"), py::arg("lengths"),
           py::arg("ignore_index") = -100, "Replace right padding in Int32 token labels with the loss ignore index.");
     sequential.def(py::init<>(), "Create an empty Sequential model")
@@ -2720,9 +2720,9 @@ PYBIND11_MODULE(pycyxwiz, m) {
         }, "Add a ReLU6 activation")
 
         // Core methods
-        .def("forward", &pycyxwiz_bindings::SequenceForward, py::arg("input"), py::arg("lengths") = py::none(),
-             "Forward pass. For padded [batch, steps, features], supply real step counts for the sequence modules.")
-        .def("backward", &cyxwiz::SequentialModel::Backward,
+        .def("forward", &pycyxwiz_bindings::ModelForward, py::arg("input"), py::arg("lengths") = py::none(),
+             "Forward pass. For padded sequences supply step counts, or use token_lengths with Int32 token batches.")
+        .def("backward", &pycyxwiz_bindings::ModelBackward,
              py::arg("grad_output"),
              "Backward pass through all layers (reverse order)")
         .def("get_parameters", &cyxwiz::SequentialModel::GetParameters,
@@ -2731,21 +2731,28 @@ PYBIND11_MODULE(pycyxwiz, m) {
              "Get the parameters of the layers that are not frozen, without running statistics")
         .def("get_frozen_parameter_names", &cyxwiz::SequentialModel::GetFrozenParameterNames,
              "Names of the parameters that belong to frozen layers")
-        .def("set_parameters", &cyxwiz::SequentialModel::SetParameters,
+        .def("set_parameters", [](cyxwiz::SequentialModel& self, const std::map<std::string, cyxwiz::Tensor>& params) {
+            pycyxwiz_bindings::TakeTokenForward(self);
+            self.SetParameters(params);
+        },
              py::arg("params"),
              "Set parameters by name")
         .def("get_gradients", &cyxwiz::SequentialModel::GetGradients,
              "Get all parameter gradients")
-        .def("update_parameters", &cyxwiz::SequentialModel::UpdateParameters,
+        .def("update_parameters", [](cyxwiz::SequentialModel& self, cyxwiz::Optimizer* optimizer) {
+            pycyxwiz_bindings::TakeTokenForward(self);
+            self.UpdateParameters(optimizer);
+        },
              py::arg("optimizer"),
              "Apply optimizer to all parameters")
         .def("train_batch", [](cyxwiz::SequentialModel& self, const cyxwiz::Tensor& input,
                                const cyxwiz::Tensor& targets, cyxwiz::Loss& loss, cyxwiz::Optimizer& optimizer,
-                               const pycyxwiz_bindings::BatchLengths& lengths) {
+                               const py::object& lengths) {
             // Keep activation caches and the gradient on the active device.
             // Leave the GIL held: both loss and modules can be Python overrides.
+            pycyxwiz_bindings::TakeTokenForward(self);
             self.SetTraining(true);
-            const auto output = pycyxwiz_bindings::SequenceForward(self, input, lengths);
+            const auto output = pycyxwiz_bindings::SequenceForward(self, input, pycyxwiz_bindings::ReadLengths(lengths));
             auto value = loss.Forward(output, targets);
             self.Backward(loss.Backward(output, targets));
             self.UpdateParameters(&optimizer);
@@ -2754,9 +2761,10 @@ PYBIND11_MODULE(pycyxwiz, m) {
            py::arg("lengths") = py::none(),
            "Run a training update and return the pre-update loss. Optional lengths apply to sequence inputs.")
         .def("predict", [](cyxwiz::SequentialModel& self, const cyxwiz::Tensor& input,
-                           const pycyxwiz_bindings::BatchLengths& lengths) {
+                           const py::object& lengths) {
+            pycyxwiz_bindings::TakeTokenForward(self);
             self.SetTraining(false);
-            return pycyxwiz_bindings::SequenceForward(self, input, lengths);
+            return pycyxwiz_bindings::SequenceForward(self, input, pycyxwiz_bindings::ReadLengths(lengths));
         }, py::arg("input"), py::arg("lengths") = py::none(),
            "Run in evaluation mode with optional input lengths. Leaves the model in eval mode.")
 
@@ -2782,7 +2790,10 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("save", &cyxwiz::SequentialModel::Save,
              py::arg("path"),
              "Save model to file")
-        .def("load", &cyxwiz::SequentialModel::Load,
+        .def("load", [](cyxwiz::SequentialModel& self, const std::string& path) {
+            pycyxwiz_bindings::TakeTokenForward(self);
+            return self.Load(path);
+        },
              py::arg("path"),
              "Load model weights from file")
 
