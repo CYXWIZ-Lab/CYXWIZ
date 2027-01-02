@@ -257,14 +257,14 @@ void TestAudit(const std::string& path) {
     request.path = path;
     request.settings.selection = {"/floats", ""};
     const auto unlabeled = Run(request, Hdf5TableStatus::Ok);
-    Check(HasAuditIssue(unlabeled, DatasetAuditSeverity::Warning, "missing_label_column"),
-          "unlabeled source is accepted with a warning");
+    Check(HasAuditIssue(unlabeled, DatasetAuditSeverity::Info, "missing_label_column") && unlabeled.audit->WarningCount() == 0,
+          "unlabeled source is accepted, which the audit says without a warning");
     Check(unlabeled.audit->dataset_name == "HDF5 source" && unlabeled.audit->sample_count == 3 &&
               unlabeled.audit->feature_count == 1, "private candidate audit reports counts");
     request.settings.selection.label_path = "/exact_labels";
     const auto labeled = Run(request, Hdf5TableStatus::Ok);
     Check(labeled.audit->class_count == 3 &&
-              !HasAuditIssue(labeled, DatasetAuditSeverity::Warning, "missing_label_column"),
+              !HasAuditIssue(labeled, DatasetAuditSeverity::Info, "missing_label_column"),
           "adjacent uint64 labels above float64 precision remain distinct audit classes");
     const auto labels = std::static_pointer_cast<arrow::UInt64Array>(labeled.read.table->column(1)->chunk(0));
     Check(labels->Value(0) == 9007199254740992ULL && labels->Value(1) == 9007199254740993ULL &&

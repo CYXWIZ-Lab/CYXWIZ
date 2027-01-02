@@ -701,6 +701,44 @@ int main() {
     }
 
     {
+        // Named pins of the Data Loader give the loss its targets: a table
+        // without a label column is no fault then, and it has no classes.
+        auto input = MakeNode(1, gui::NodeType::DataInput, "Rows");
+        input.parameters["file_category"] = "tabular";
+        input.parameters["dataset_name"] = "rows";
+        auto loader = MakeNode(2, gui::NodeType::DataLoader, "Loader");
+        std::vector<gui::properties_truth::DatasetTruthFact> facts(1);
+        facts[0].dataset_name = "rows";
+        facts[0].backing_store = "ArrowDataset";
+        facts[0].found = true;
+        facts[0].rows = 40;
+        facts[0].has_labels = true;
+        facts[0].has_class_count = true;
+        facts[0].columns = {"text", "file"};
+        gui::NodeLink link;
+        link.id = 1;
+        link.from_node = 1;
+        link.to_node = 2;
+        const std::vector<gui::NodeLink> links = {link};
+        const auto resolve = [&] {
+            const std::vector<gui::MLNode> nodes = {input, loader};
+            return gui::properties_truth::ResolveNodeTruth(input, gui::properties_truth::NodeTruthContext{&nodes, &links, &facts});
+        };
+        Check(resolve().has_issue, "without pins a table needs its label column");
+        loader.parameters["pins"] = "text: text(text); audio: sound(file)";
+        auto report = resolve();
+        Check(!report.has_issue && report.properties.size() == 1 && report.properties[0].label == "Label column" &&
+                  HasStatus(report.properties[0], gui::properties_truth::TruthStatus::OK) &&
+                  report.properties[0].message.find("pins give the loss its targets") != std::string::npos,
+              "with named pins no label column is missing, and no row counts 0 classes");
+        input.parameters["label_column"] = "gone";
+        Check(resolve().has_issue, "a label the table lacks is still a fault beside pins");
+        input.parameters.erase("label_column");
+        facts[0].found = false;
+        Check(!resolve().has_issue, "before the table is loaded the label is no fault either");
+    }
+
+    {
         // An image folder is labelled by its class folders or labels CSV: no
         // "Label column" row, before or after loading.
         auto input = MakeNode(1, gui::NodeType::DataInput, "Image input");

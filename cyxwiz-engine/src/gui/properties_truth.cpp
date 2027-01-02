@@ -2896,6 +2896,13 @@ void MarkIssues(NodeTruthReport& report) {
     }
 }
 
+// Whether a Data Loader this Data Input feeds gives the graph named pins.
+bool ReadByNamedPins(const MLNode& data_input, const NodeTruthContext& context) {
+    if (!context.nodes || !context.links) return false;
+    const auto loaders = DataLoadersOf(data_input, *context.nodes, *context.links);
+    return std::any_of(loaders.begin(), loaders.end(), [](const MLNode* loader) { return HasSavedPins(*loader); });
+}
+
 PropertyTruth BuildDatasetClassesTruth(const DatasetTruthFact& fact) {
     PropertyTruth classes;
     classes.label = "Dataset classes";
@@ -3487,8 +3494,18 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
             true,
             true);
 
+        // A Data Loader with named pins gives the loss its targets by a pin:
+        // no column has to be the label, and there are no classes to count.
+        const bool pins_answer = label_truth.effective_value.empty() && ReadByNamedPins(node, context);
+        if (pins_answer) {
+            label_truth.statuses.clear();
+            AddStatus(label_truth, TruthStatus::OK);
+            label_truth.message = "None: the Data Loader's pins give the loss its targets.";
+        }
+
+        // The Data row says whether the table is loaded.
         const DatasetTruthFact* fact = FindDatasetFact(node, context);
-        if (fact) {
+        if (fact && !pins_answer) {
             if (!fact->found) {
                 AddStatus(label_truth, TruthStatus::Missing);
                 label_truth.message = fact->message.empty()

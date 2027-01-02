@@ -998,9 +998,9 @@ void AuditArrowLabels(DatasetAuditResult& result,
                       const std::string& label_column,
                       const DatasetAuditOptions& options) {
     if (label_column.empty()) {
-        result.Add(DatasetAuditSeverity::Warning,
+        result.Add(DatasetAuditSeverity::Info,
                    "missing_label_column",
-                   "No label column is configured.");
+                   "No column is the label.");
         return;
     }
     if (!table) return;
@@ -1215,9 +1215,9 @@ DatasetAuditResult DatasetAudit::AuditParquet(
     }
 
     if (label_column.empty()) {
-        result.Add(DatasetAuditSeverity::Warning,
+        result.Add(DatasetAuditSeverity::Info,
                    "missing_label_column",
-                   "No label column is configured.");
+                   "No column is the label.");
     } else {
         const auto columns = dataset->GetColumnNames();
         if (std::find(columns.begin(), columns.end(), label_column) == columns.end()) {

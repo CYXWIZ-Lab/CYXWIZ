@@ -503,7 +503,7 @@ ColumnsView BuildColumnsView(const ColumnsFacts& facts) {
     if (view.rows.empty()) return view;
     const auto label = std::find_if(view.rows.begin(), view.rows.end(), [](const ColumnRow& row) { return row.use == ColumnUse::Label; });
     if (label != view.rows.end()) view.label_line = "The label is '" + label->name + "'.";
-    else if (!facts.fixed) view.label_line = "No column is the label: every column in use is an input. A graph with a loss needs one.";
+    else if (!facts.fixed) view.label_line = "No column is the label: every column in use is an input. A loss needs one, unless a pin gives it its targets.";
     if (!facts.split_label.empty() && (label == view.rows.end() || label->name != facts.split_label))
         view.label_line += " The Data Split of the graph takes '" + facts.split_label + "' instead.";
     else if (label == view.rows.end() && !facts.fixed && facts.label_note.empty())
