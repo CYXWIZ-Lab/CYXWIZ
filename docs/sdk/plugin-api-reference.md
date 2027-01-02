@@ -123,7 +123,7 @@ Plugin Manager card and in the log. A `signature` field left in an older
 | `description`, `author`, `license`, `homepage`, `repository` | string | Stored; the Plugin Manager card shows `description` and `author` |
 | `capabilities` | array of strings | What the plugin says it provides (table below). Informational: the Engine finds interfaces through `QueryInterface` whatever this says |
 | `permissions` | array of strings | What it may do (table below) |
-| `dependencies` | array of `{"id", "version"}` | Plugins that must run before yours. `version`: empty or `*` (any), `1.2.0` (exactly), `>=`, `>`, `<=`, `<`, `^1.2.0` (at least, same major; same minor below 1.0), `~1.2.0` (at least, same major.minor); several separated by spaces must all hold (`>=1.0 <2.0`). Your plugin does not start when a dependency is not installed, has another version or failed; the reason shows in the Install dialog, Plugin Manager and the log ("needs com.acme.base >=2.0.0; version 1.4.0 is installed"). When a dependency has not started yet (it waits for its permissions), yours waits and starts right after it |
+| `dependencies` | array of `{"id", "version"}` | Plugins that must run before yours. `version`: empty or `*` (any), `1.2.0` (exactly), `>=`, `>`, `<=`, `<`, `^1.2.0` (at least, same major; same minor below 1.0), `~1.2.0` (at least, same major.minor); several separated by spaces must all hold (`>=1.0 <2.0`). Your plugin does not start when a dependency is not installed, has another version or failed; the reason shows in the Install dialog, Plugin Manager and the log ("needs com.acme.base >=2.0.0; version 1.4.0 is installed"). When a dependency has not started yet (it waits for its permissions), yours waits and starts right after it. In a signed [add-on](../install/add-ons.md#add-ons-that-need-another-add-on) every id listed here (not the versions) goes into the pack, so the CyxWiz Installer selects, installs and uninstalls the add-ons that belong together. It offers your add-on only when the same signed release offers every add-on it needs, or that one is installed already. An id must start with `a-z` or `0-9` and have only `a-z`, `0-9`, `.`, `-` and `_` (128 characters at most): with any other id, packaging the add-on fails |
 | `programs` | array of objects | Programs the plugin brings and the Engine starts for it (API 1.8; [Programs](#programs-a-plugin-brings-iprogramservice-api-18)). A wrong entry refuses the plugin |
 | `platforms` | `{"windows": {"library": ...}, "linux": ..., "macos": ...}` | The library path for each platform, relative to the folder |
 | `library` | string | Used when `platforms` has no entry for this platform. Without either, the first `.dll` (`.so`, `.dylib`) directly in the folder is used |
@@ -1278,7 +1278,7 @@ that counts primes, stops it and shows its answer.
 | `CyxWiz::Backend` | The backend's import library alone |
 | `cyxwiz_plugin_folder(<target> [FOLDER <dir>])` | Puts the library in `<dir>/bin` for every configuration and copies `plugin.json` from the current source folder to `<dir>` (default `<build>/<target>`). With MSVC every configuration uses the release C++ runtime (`MultiThreadedDLL`), so Debug builds load. Needs policy CMP0091, which `cmake_minimum_required(VERSION 3.15)` or later turns on |
 | `CyxWizSDK_VERSION` | The SDK version (0.2.0) |
-| `CyxWizSDK_PLUGIN_API_VERSION` | The plugin API version (1.8) |
+| `CyxWizSDK_PLUGIN_API_VERSION` | The plugin API version (1.9) |
 | `CyxWizSDK_TEMPLATE_DIR` | The template plugin's folder |
 
 <!-- excerpt: cmake/sdk/CyxWizPluginHelpers.cmake -->
@@ -1332,23 +1332,33 @@ PowerShell, Command Prompt and shell forms, and the CyxWiz 1.0.7 commands,
 which has no `cyxwiz-cli`). In a source build run
 `bin/Release/cyxwiz-plugin-check` directly, with ArrayFire on `PATH`.
 
+A plugin with `dependencies` is checked with those plugins running: give
+their folders on the same command line, in any order. Each folder is still
+checked in its own turn.
+
 For each folder it:
 
 1. reads `plugin.json` (*FAIL plugin.json: ...*);
-2. loads the library the way the Engine does, API version and
+2. starts the plugins that `dependencies` names, and those they need in turn,
+   each once, from the folders given (*needs &lt;id&gt;: started from
+   &lt;folder&gt; for this check*);
+3. loads the library the way the Engine does, API version and
    fingerprint included (*FAIL the plugin did not load: &lt;reason&gt;*);
-3. grants `FileSystem`, `Network`, `SystemCommands` and `Python`, when
+4. grants `FileSystem`, `Network`, `SystemCommands` and `Python`, when
    `plugin.json` declares them, for this run only, saving nothing
    (*permission X: granted for this check only (the Engine asks the user)*);
-4. initialises the plugin (*FAIL the plugin did not initialise: ...*);
-5. for each trainable node: calls `InferOutputShape` with the default
+   a plugin started in step 2 gets the same (*permission X of &lt;id&gt;:
+   ...*);
+5. initialises the plugin (*FAIL the plugin did not initialise: ...*). When a
+   needed plugin is not among the folders, the line says which folder to add;
+6. for each trainable node: calls `InferOutputShape` with the default
    settings for each sample shape the gradient check uses (`[3]` and
    `[4, 5]`), prints *node ...: refuses a [4, 5] input ...* for one it
    refuses, then runs the gradient check on the accepted shapes
    ([developer guide](guides/trainable-nodes.md#8-the-gradient-check));
    prints *ok node ...* or *FAIL node ...* (*refuses every input shape the
    check uses* when it accepts neither);
-6. lists the plugin's dataset formats and analytics (*ok dataset format
+7. lists the plugin's dataset formats and analytics (*ok dataset format
    ...*, *ok analytic ...*); steps each environment and holds it against its
    contract ([below](#what-the-check-asks-of-an-environment); *ok environment
    ...*, *FAIL environment ...*, or *note environment ...* for a part it could
@@ -1359,7 +1369,7 @@ For each folder it:
    &lt;reason&gt;* for each node, format or analytic the Engine refused, and
    *FAIL the plugin registered no nodes, dataset formats, analytics,
    environments or panels, and brings no programs* when there is none;
-7. for each `--open <file>`, when the plugin adds a dataset format: picks
+8. for each `--open <file>`, when the plugin adds a dataset format: picks
    the format as Data Input does (extension, then `CanLoad`), reads every
    batch, validates the table, prints *ok open &lt;file&gt; as &lt;format&gt;:
    &lt;rows&gt; rows, &lt;columns&gt; columns in &lt;n&gt; batches* and the column
@@ -1367,7 +1377,7 @@ For each folder it:
    answer (*ok analytic &lt;name&gt; on &lt;file&gt; (&lt;columns&gt;): ...*), or a
    *FAIL open ...* / *FAIL analytic ...* line with the reason
    ([data plugin guide](guides/data-plugins.md#7-test-and-debug));
-8. unloads the plugin.
+9. unloads the plugin, then those started for it, the last one first.
 
 The last line is *cyxwiz-plugin-check: all plugins pass* or
 *cyxwiz-plugin-check: FAILED*. Exit code 0 when every folder and file

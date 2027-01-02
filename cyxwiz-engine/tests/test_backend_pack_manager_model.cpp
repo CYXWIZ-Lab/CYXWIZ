@@ -140,6 +140,12 @@ void TestInstallerChoices() {
       cyxwiz::BackendPackInstallChoice::Custom, records);
   Check(!empty_custom.valid,
         "Custom must require an explicit optional-pack choice");
+  auto updating = records;
+  updating.back().update_available = true;
+  Check(cyxwiz::ResolveBackendPackInstallerSelection(
+            cyxwiz::BackendPackInstallChoice::Custom, updating)
+            .valid,
+        "A CPU base update needs no optional pack with it");
   const auto explicit_base = cyxwiz::ResolveBackendPackInstallerSelection(
       cyxwiz::BackendPackInstallChoice::Custom, records, {"base-v1"});
   Check(!explicit_base.valid,
@@ -1191,6 +1197,228 @@ void TestInstallerAddOnExecution() {
         "A damaged add-on goes to the helper's repair, the others to install");
 }
 
+// Add-ons that go together are uninstalled in the plan's order; the first
+// failure ends it and the message says, by name, what did not finish and what
+// is still installed.
+void TestInstallerUninstallsTogether() {
+  cyxwiz::BackendPackInstallerPlan plan;
+  plan.remove_pack_ids = {"world-editor-v1", "robot-worlds-v1"};
+  plan.remove_names = {{"world-editor-v1", "World Editor"},
+                       {"robot-worlds-v1", "Robot Worlds"}};
+  RecordingInstallerPlatform platform;
+  const auto done = cyxwiz::installer::ExecuteInstallerPlan(platform, plan);
+  Check(done.succeeded &&
+            platform.calls == std::vector<std::string>{"remove:world-editor-v1",
+                                                       "remove:robot-worlds-v1"} &&
+            done.message == "world-editor-v1 completed\n"
+                            "robot-worlds-v1 completed",
+        "Both are uninstalled, the needing add-on first");
+
+  RecordingInstallerPlatform first;
+  first.failing_id = "world-editor-v1";
+  const auto neither = cyxwiz::installer::ExecuteInstallerPlan(first, plan);
+  Check(!neither.succeeded &&
+            first.calls == std::vector<std::string>{"remove:world-editor-v1"} &&
+            neither.message ==
+                "world-editor-v1 failed\nThe removal of World Editor did not "
+                "finish. Still installed: Robot Worlds.",
+        "The first failure stops the rest: " + neither.message);
+
+  RecordingInstallerPlatform second;
+  second.failing_id = "robot-worlds-v1";
+  const auto one_left = cyxwiz::installer::ExecuteInstallerPlan(second, plan);
+  Check(!one_left.succeeded &&
+            one_left.message ==
+                "world-editor-v1 completed\nrobot-worlds-v1 failed\nThe "
+                "removal of Robot Worlds did not finish.",
+        "The last one is not called installed: " + one_left.message);
+
+  plan.remove_pack_ids = {"robot-worlds-v1"};
+  RecordingInstallerPlatform lone;
+  lone.failing_id = "robot-worlds-v1";
+  Check(cyxwiz::installer::ExecuteInstallerPlan(lone, plan).message ==
+            "robot-worlds-v1 failed",
+        "One pack alone keeps its message");
+}
+
+// The one of an add-on's packs that its card shows: the update, the installed
+// one, one that can be installed, a deliverable one, any; the first listed of
+// two alike. The records are named by that order.
+void TestOfferedAddOnPack() {
+  std::vector<cyxwiz::BackendPackManagerRecord> packs(5);
+  for (std::size_t index = 0; index < packs.size(); ++index) {
+    packs[index].pack_kind = cyxwiz::BackendPackRecordKind::Plugin;
+    packs[index].plugin_id = "com.example.z-worlds";
+    packs[index].pack_id = std::to_string(index);
+    packs[index].delivery_metadata_available = index < 4;
+  }
+  packs[0].update_available = packs[0].installed = true;
+  packs[1].installed = packs[1].active = true;
+  packs[2].catalog_support = cyxwiz::BackendPackCatalogSupport::Supported;
+  packs[2].compatibility.emplace();
+  packs[2].compatibility->eligibility =
+      cyxwiz::runtime::BackendPackEligibility::Compatible;
+  packs[2].compatibility->install_recommendation = cyxwiz::runtime::
+      BackendPackInstallRecommendation::AvailableAfterVerification;
+  do {
+    std::vector<cyxwiz::BackendPackManagerRecord> listed;
+    for (const auto &pack : packs) {
+      listed.push_back(pack);
+      const auto first = std::min_element(
+          listed.begin(), listed.end(), [](const auto &left, const auto &right) {
+            return left.pack_id < right.pack_id;
+          });
+      const auto *offered =
+          cyxwiz::OfferedAddOnPack(listed, "com.example.z-worlds");
+      Check(offered == &*first, "Offered: pack " + offered->pack_id +
+                                    " instead of " + first->pack_id);
+      auto twice = listed;
+      twice.insert(twice.end(), listed.begin(), listed.end());
+      Check(cyxwiz::OfferedAddOnPack(twice, "com.example.z-worlds") ==
+                &twice[static_cast<std::size_t>(first - listed.begin())],
+            "Of two alike the first listed is offered");
+    }
+  } while (std::next_permutation(packs.begin(), packs.end(),
+                                 [](const auto &left, const auto &right) {
+                                   return left.pack_id < right.pack_id;
+                                 }));
+  auto elsewhere = packs;
+  for (auto &pack : elsewhere)
+    pack.installed_for_other_base = true;
+  Check(cyxwiz::OfferedAddOnPack(elsewhere, "com.example.z-worlds") ==
+                nullptr &&
+            cyxwiz::OfferedAddOnPack(packs, "com.example.other") == nullptr,
+        "Packs for another base, or of another add-on, are no offers");
+}
+
+// The plan installs a needed add-on before the one that needs it, and stops
+// before the second when the first fails.
+void TestPlanInstallsByNeed() {
+  const auto add_on = [](const std::string &name,
+                         std::vector<std::string> needs) {
+    cyxwiz::BackendPackManagerRecord record;
+    record.pack_kind = cyxwiz::BackendPackRecordKind::Plugin;
+    record.plugin_id = "com.example." + name;
+    record.pack_id = name + "-v1";
+    record.plugin_requires = std::move(needs);
+    record.catalog_support = cyxwiz::BackendPackCatalogSupport::Supported;
+    record.delivery_metadata_available = true;
+    record.download_size_bytes = 10;
+    record.compatibility.emplace();
+    record.compatibility->eligibility =
+        cyxwiz::runtime::BackendPackEligibility::Compatible;
+    record.compatibility->install_recommendation = cyxwiz::runtime::
+        BackendPackInstallRecommendation::AvailableAfterVerification;
+    return record;
+  };
+  // The list is in no helpful order, and neither are the pack ids
+  std::vector records{add_on("a-tools", {"com.example.m-editor"}),
+                      add_on("b-alone", {}),
+                      add_on("m-editor", {"com.example.z-worlds"}),
+                      add_on("z-worlds", {})};
+  cyxwiz::BackendPackInstallerSelection selection;
+  selection.valid = true;
+  selection.pack_ids = {"a-tools-v1", "b-alone-v1"};
+  const std::vector<std::string> expected{"b-alone-v1", "z-worlds-v1",
+                                          "m-editor-v1", "a-tools-v1"};
+  const auto plan = cyxwiz::BuildBackendPackInstallerPlan(selection, records);
+  Check(plan.valid && plan.plugin_pack_ids == expected &&
+            plan.download_size_bytes == 40 &&
+            plan.needed_plugin_packs.size() == 2 &&
+            plan.needed_plugin_packs.at("z-worlds-v1") ==
+                std::vector<std::string>{"com.example.a-tools"},
+        "Needed add-ons come first, the rest by pack id: " + plan.message);
+  std::reverse(records.begin(), records.end());
+  std::reverse(selection.pack_ids.begin(), selection.pack_ids.end());
+  Check(cyxwiz::BuildBackendPackInstallerPlan(selection, records)
+                .plugin_pack_ids == expected,
+        "The order does not follow the list");
+
+  // A fresh installation takes them in the same order, after the base
+  auto fresh = records;
+  for (auto &record : fresh)
+    record.companion_base_id = "base-v1";
+  cyxwiz::BackendPackManagerRecord base;
+  base.backend = "cpu";
+  base.pack_id = "base-v1";
+  base.catalog_support = cyxwiz::BackendPackCatalogSupport::Supported;
+  base.delivery_metadata_available = true;
+  base.download_size_bytes = 1000;
+  base.compatibility = records.front().compatibility;
+  fresh.push_back(base);
+  const auto fresh_plan = cyxwiz::BuildBackendPackInstallerPlan(
+      selection, fresh, cyxwiz::CyxWizInstallerMode::FreshInstall);
+  Check(fresh_plan.valid && fresh_plan.install_base &&
+            fresh_plan.plugin_pack_ids == expected &&
+            fresh_plan.needed_plugin_packs == plan.needed_plugin_packs &&
+            fresh_plan.download_size_bytes == 1040 &&
+            fresh_plan.message ==
+                "Install the required CyxWiz Engine/CPU base and 4 add-ons; "
+                "every compute route requires local verification",
+        "A fresh installation installs the needed add-ons too: " +
+            fresh_plan.message);
+  RecordingInstallerPlatform platform;
+  Check(cyxwiz::installer::ExecuteInstallerPlan(platform, fresh_plan)
+                .succeeded &&
+            platform.calls ==
+                std::vector<std::string>{"base:base-v1", "plugin:b-alone-v1",
+                                         "plugin:z-worlds-v1",
+                                         "plugin:m-editor-v1",
+                                         "plugin:a-tools-v1"},
+        "The base goes first");
+
+  // A needed add-on the plan would refuse blocks the need with its own reason:
+  // one that is damaged while the update policy keeps the installed version
+  using Disposition = cyxwiz::runtime::BackendPackUpdateDisposition;
+  for (const auto disposition :
+       {Disposition::SamePackage, Disposition::Upgrade, Disposition::Downgrade,
+        Disposition::Ambiguous, Disposition::Unknown}) {
+    auto damaged = records;
+    for (auto &record : damaged) {
+      if (record.pack_id != "z-worlds-v1")
+        continue;
+      record.installed = true;
+      record.installed_pack_id = "z-worlds-v0";
+      record.update_available = disposition == Disposition::Upgrade;
+      record.update_decision = cyxwiz::runtime::BackendPackUpdateDecision{
+          disposition, "The update policy's words"};
+      record.files_checked = true;
+      record.files_error = "No trusted signature";
+      Check(cyxwiz::CanPlanInstallPack(record) ==
+                (disposition == Disposition::SamePackage ||
+                 disposition == Disposition::Upgrade),
+            "Only the same package or an upgrade is installed over another");
+    }
+    const auto needs = cyxwiz::ResolveAddOnNeeds(damaged, damaged.back());
+    const auto repair = cyxwiz::BuildBackendPackInstallerPlan(selection, damaged);
+    Check(needs.blocked.empty() == repair.valid,
+          "The walk of the needs and the plan agree: " + repair.message);
+    const bool refused = disposition != Disposition::SamePackage &&
+                         disposition != Disposition::Upgrade;
+    Check(repair.valid != refused &&
+              (!refused ||
+               repair.message.ends_with("com.example.z-worlds add-on, which is "
+                                        "damaged and cannot be repaired now.")),
+          "The plan names the need, not the update policy: " + repair.message);
+    // Ticked itself, it is refused in the policy's words
+    cyxwiz::BackendPackInstallerSelection itself;
+    itself.valid = true;
+    itself.pack_ids = {"z-worlds-v1"};
+    const auto update = cyxwiz::BuildBackendPackInstallerPlan(itself, damaged);
+    Check(update.valid != refused &&
+              (update.message == "The update policy's words") == refused,
+          "A ticked pack that the update policy refuses: " + update.message);
+  }
+
+  RecordingInstallerPlatform failing;
+  failing.failing_id = "z-worlds-v1";
+  const auto failed = cyxwiz::installer::ExecuteInstallerPlan(failing, plan);
+  Check(!failed.succeeded &&
+            failing.calls == std::vector<std::string>{"plugin:b-alone-v1",
+                                                      "plugin:z-worlds-v1"},
+        "An add-on is not installed when the one it needs failed");
+}
+
 // An installed add-on is damaged when its check found a file that differs.
 // (The repair plan is tested on real catalog records in
 // test_addon_pack_presentation.)
@@ -1409,6 +1637,9 @@ int main(int argc, char** argv) {
   TestInstallerPlanExecution();
   TestInstallerBaseUpdateExecution();
   TestInstallerAddOnExecution();
+  TestInstallerUninstallsTogether();
+  TestOfferedAddOnPack();
+  TestPlanInstallsByNeed();
   TestDamagedAddOnRecord();
   std::cout << "Backend pack manager model tests passed\n";
   return 0;

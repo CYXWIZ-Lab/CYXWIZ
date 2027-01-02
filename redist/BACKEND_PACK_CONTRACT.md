@@ -490,6 +490,8 @@ Its manifest uses envelope `schema_version` 2 with the same
 - `pack_id`, `pack_kind=plugin_pack`, `plugin_id` (the `plugin.json` id) and
   `package_version`;
 - optionally `plugin_name` and `plugin_description` (see below);
+- optionally `plugin_requires`, the plugin IDs of the add-ons it needs (see
+  below);
 - `platform` and `architecture`;
 - compatible CyxWiz release minimum/maximum;
 - the companion base ID (required: the plugin uses that base's shared
@@ -527,7 +529,37 @@ cases for both suites. Anything else fails closed, in packaging and in
 the verifier, which apply one fixed list of code points
 (`display_text` in `redist/scripts/backend_pack_contract.py`,
 `IsPluginDisplayText` in the bootstrapper) and run the same cases
-(`redist/tests/fixtures/plugin_display_text_cases.json`). They are the only
+(`redist/tests/fixtures/plugin_display_text_cases.json`).
+
+`plugin_requires` is an array of the plugin IDs of the add-ons this plugin
+needs. Packaging writes it from `dependencies` in `plugin.json`, whose entries
+are `{"id", "version"}`: the IDs only, sorted by bytes, each once. A plugin
+without dependencies leaves the field out; an empty array is refused, as an
+empty name is. Each entry obeys the identifier rule of `plugin_id`, and the
+pack's own `plugin_id` is never in the array. Anything else fails closed, in
+packaging (`plugin_requires` in `redist/scripts/backend_pack_contract.py`) and
+in the verifier (`ReadPluginRequires` in the bootstrapper), which run the same
+cases (`redist/tests/fixtures/plugin_requires_cases.json`).
+
+The rule for a plugin's author and for a release:
+
+- Every ID in `dependencies` becomes an entry of `plugin_requires`. There is
+  no way to list a dependency and keep it out of the pack.
+- An ID that is not a canonical lower-case identifier (`a-z` or `0-9` first,
+  then up to 127 of `a-z`, `0-9`, `.`, `_`, `-`) fails packaging: no pack is
+  built. The ID is not changed to lower case for you.
+- The Installer offers an add-on only when the same signed release offers
+  every add-on it needs, through the chain, or that one is installed already
+  for this CPU base and its files are intact. A release therefore publishes
+  the packs of all the plugins that its plugins depend on.
+
+The field says which add-ons belong together, so that the Installer selects,
+orders, and uninstalls them together. It carries no versions: the version rule
+stays in the signed `plugin.json`, which the Engine checks when the plugin
+starts. An ID the catalog does not offer does not make the manifest invalid;
+the Installer then does not offer the pack that needs it, and says why.
+
+`plugin_name`, `plugin_description` and `plugin_requires` are the only
 optional fields: every other field is required and no further field is
 accepted.
 
@@ -537,9 +569,9 @@ A reader checks the signed body against an exact set of keys, so a manifest
 with a field the reader does not know is refused by that reader. This is what
 makes a later field safe to rely on, and it sets a rule for adding one:
 
-- `plugin_name` and `plugin_description` are the last fields added to
-  envelope schema 2 without a schema change. That was possible only because
-  no release had shipped a reader of plugin packs before them.
+- `plugin_name`, `plugin_description` and `plugin_requires` are the last
+  fields added to envelope schema 2 without a schema change. That was possible
+  only because no release had shipped a reader of plugin packs before them.
 - From the first release that ships plugin packs, envelope schema 2 is
   closed. A new signed field, optional or not, needs a new envelope
   `schema_version`, so that every older client refuses the manifest as a

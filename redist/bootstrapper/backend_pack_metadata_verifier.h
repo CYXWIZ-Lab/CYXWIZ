@@ -99,6 +99,10 @@ struct VerifiedBackendPackManifest {
     // pack made before the manifest carried them.
     std::string plugin_name;
     std::string plugin_description;
+    // The plugin ids of the add-ons a plugin pack needs, from its plugin.json:
+    // sorted, each once, never its own. Empty when it needs none. Ids only:
+    // the Engine checks the versions when the plugin starts.
+    std::vector<std::string> plugin_requires;
     std::string package_version;
     std::string platform;
     std::string architecture;

@@ -669,6 +669,8 @@ if(CYXWIZ_ENABLE_CUDA)
             cyxwiz_add_neural_provider_module(cyxwiz-nvidia-provider
                 SOURCES src/algorithms/providers/nvidia_cublas_provider.cpp
                 LIBRARIES CUDA::cudart_static CUDA::cublas CUDA::nvrtc CUDA::cuda_driver)
+            include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CyxWizCudaAttention.cmake")
+            cyxwiz_embed_attention_ptx(cyxwiz-nvidia-provider)
             if(MSVC)
                 # cudart_static.lib names the static CRT; the module uses the DLL CRT.
                 target_link_options(cyxwiz-nvidia-provider PRIVATE /NODEFAULTLIB:LIBCMT)

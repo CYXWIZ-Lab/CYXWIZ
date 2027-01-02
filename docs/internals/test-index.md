@@ -853,7 +853,7 @@ In `cyxwiz-backend/python/tests/`. Run with `python -m pytest cyxwiz-backend/pyt
 | `test_python_optimize` | Pycyxwiz.optimize and pycyxwiz.calculus against the Python truth. |
 | `test_python_rl_host` | Pycyxwiz.rl's plugin host, _cyxwiz_envs: it loads, and says what does not fit. |
 | `test_python_rl_training` | Pycyxwiz.rl trains a graph with the Engine's own learners. |
-| `test_python_system` | Pycyxwiz.system: the Engine's memory figures. |
+| `test_python_system` | Check the current device and the Engine's memory figures. |
 | `test_python_terms` | Reward terms of a reinforcement-learning task (pycyxwiz.nodes.reward_term). |
 | `test_python_text` | Pycyxwiz.text against the Python truth. |
 | `test_python_utilities` | Pycyxwiz.utilities against Python's own libraries. |

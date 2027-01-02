@@ -10677,6 +10677,15 @@ add_test(NAME plugin_check_permissions
                  -DPLUGIN=${CMAKE_SOURCE_DIR}/plugins/examples/activation_nodes
                  -DWORK=${CMAKE_CURRENT_BINARY_DIR}/plugin_check_permissions
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_check_permissions.cmake)
+# A plugin that needs another is checked with it running (the same example,
+# needing the motor_environment one).
+add_test(NAME plugin_check_dependencies
+         COMMAND ${CMAKE_COMMAND} -DCHECK=$<TARGET_FILE:cyxwiz-plugin-check>
+                 -DPLUGIN=${CMAKE_SOURCE_DIR}/plugins/examples/activation_nodes
+                 -DNEEDED=${CMAKE_SOURCE_DIR}/plugins/examples/motor_environment
+                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/plugin_check_dependencies
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_check_dependencies.cmake)
+set_tests_properties(plugin_check_dependencies PROPERTIES TIMEOUT 600)
 # --open reads files through the data plugin example and runs its analytic
 # (TOFIX181; needs the data_formats example built, as the ALL build does).
 add_test(NAME plugin_check_open

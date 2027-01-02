@@ -435,7 +435,7 @@ void ReferenceAttentionBackward(const AttentionCase& c, const af::array& Q, cons
     dV = af::reorder(dv, 1, 0, 2, 3);
 }
 
-void RunAttentionBackward(const AttentionCase& c) {
+void RunAttentionBackward(const AttentionCase& c, bool check_delta = false) {
     cyxwiz::NeuralOpRequest request;
     request.op = cyxwiz::NeuralOp::AttentionForward;
     request.target = cyxwiz::CaptureCurrentNeuralDeviceTarget();
@@ -489,6 +489,13 @@ void RunAttentionBackward(const AttentionCase& c) {
     INFO(c.label << ": " << status.detail);
     REQUIRE(status.ok);
     CHECK(g_host_syncs == ExpectedHostSyncs(inputs.size()));
+    if (check_delta) {
+        // The separate delta kernel reduces across the head width for each query.
+        REQUIRE(grads.size() == 4);
+        const auto delta = grads[3].GetSemanticArray();
+        const auto expected = af::sum(forward[0].GetSemanticArray() * dO, 0);
+        CHECK(af::allTrue<bool>(af::abs(delta - af::moddims(expected, delta.dims())) < 5e-5f));
+    }
     af::array rq = Q, rk = K, rv = V, rgo = dO, rs = slopes;
     af::array g_q = grads[0].GetSemanticArray(), g_k = grads[1].GetSemanticArray(), g_v = grads[2].GetSemanticArray();
         ReferenceBackend reference;
@@ -527,13 +534,18 @@ TEST_CASE("CUDA attention survives the first general device operation",
     if (cyxwiz::NeuralProviderRegistry::Instance().ListServing(target).empty())
         SKIP("No device-resident CUDA provider");
 
-    const AttentionCase attention{"padded d8", 2, 4, 4, 8, 8, 8, 0, false, 0, 0.0f, false, {8, 3}};
-    RunAttentionForward(attention);
-    RunAttentionBackward(attention);
+    // Cross the 128-row block boundary for both query and key launches.
+    // Switching to an odd width exercises runtime compilation even when
+    // the provider ships d8. Revisit d8 after the general module loads.
+    const auto check = [](const AttentionCase& c) {
+        RunAttentionForward(c);
+        RunAttentionBackward(c, true);
+    };
+    check({"padded d8, partial blocks", 2, 2, 2, 129, 137, 8, 0, false, 0, 0.0f, false, {137, 65}});
+    check({"padded causal d13 GQA", 2, 4, 2, 17, 23, 13, 6, true, 0, 0.0f, false, {23, 11}});
     const bool probe_ran = RunProbe(AF_BACKEND_CUDA, af::getDevice(), "cuda after attention");
     REQUIRE(probe_ran);
-    RunAttentionForward(attention);
-    RunAttentionBackward(attention);
+    check({"padded d8 after probe", 2, 4, 4, 8, 8, 8, 0, false, 0, 0.0f, false, {8, 3}});
 }
 
 TEST_CASE("Fused attention forward matches the materialized reference on CUDA",

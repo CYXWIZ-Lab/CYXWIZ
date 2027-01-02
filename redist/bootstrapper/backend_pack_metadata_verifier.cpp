@@ -7,7 +7,6 @@
 #include <openssl/evp.h>
 
 #include <algorithm>
-#include <cctype>
 #include <fstream>
 #include <limits>
 #include <memory>
@@ -21,24 +20,29 @@ namespace {
 
 using Json = nlohmann::json;
 
+// ASCII only: <cctype> answers for the C locale of the process, in which the
+// bytes of other letters can count as letters too.
+bool IsDigit(char c) { return c >= '0' && c <= '9'; }
+bool IsLowerOrDigit(char c) { return (c >= 'a' && c <= 'z') || IsDigit(c); }
+bool IsLetterOrDigit(char c) {
+    return IsLowerOrDigit(c) || (c >= 'A' && c <= 'Z');
+}
+
 bool IsIdentifier(const std::string& value) {
-    if (value.empty() || value.size() > 128 ||
-        !std::isalnum(static_cast<unsigned char>(value.front()))) {
+    if (value.empty() || value.size() > 128 || !IsLowerOrDigit(value.front())) {
         return false;
     }
-    return std::all_of(value.begin(), value.end(), [](unsigned char c) {
-        return std::islower(c) || std::isdigit(c) || c == '.' || c == '_' ||
-               c == '-';
+    return std::all_of(value.begin(), value.end(), [](char c) {
+        return IsLowerOrDigit(c) || c == '.' || c == '_' || c == '-';
     });
 }
 
 bool IsVersion(const std::string& value) {
-    if (value.empty() || value.size() > 64 ||
-        !std::isalnum(static_cast<unsigned char>(value.front()))) {
+    if (value.empty() || value.size() > 64 || !IsLetterOrDigit(value.front())) {
         return false;
     }
-    return std::all_of(value.begin(), value.end(), [](unsigned char c) {
-        return std::isalnum(c) || c == '.' || c == '_' || c == '+' ||
+    return std::all_of(value.begin(), value.end(), [](char c) {
+        return IsLetterOrDigit(c) || c == '.' || c == '_' || c == '+' ||
                c == '-';
     });
 }
@@ -52,7 +56,7 @@ bool IsUtc(const std::string& value) {
     for (std::size_t i = 0; i < value.size(); ++i) {
         if (i == 4 || i == 7 || i == 10 || i == 13 || i == 16 || i == 19)
             continue;
-        if (!std::isdigit(static_cast<unsigned char>(value[i]))) return false;
+        if (!IsDigit(value[i])) return false;
     }
     return true;
 }
@@ -300,8 +304,8 @@ bool DecodeBase64Url(
     std::size_t expected_size,
     std::vector<unsigned char>& output) {
     if (encoded.empty() || encoded.find('=') != std::string::npos ||
-        !std::all_of(encoded.begin(), encoded.end(), [](unsigned char c) {
-            return std::isalnum(c) || c == '-' || c == '_';
+        !std::all_of(encoded.begin(), encoded.end(), [](char c) {
+            return IsLetterOrDigit(c) || c == '-' || c == '_';
         })) {
         return false;
     }
@@ -439,10 +443,7 @@ bool ParseNumericVersion(
             wildcard = true;
             return !parts.empty();
         }
-        if (part.empty() ||
-            !std::all_of(part.begin(), part.end(), [](unsigned char c) {
-                return std::isdigit(c);
-            }))
+        if (part.empty() || !std::all_of(part.begin(), part.end(), IsDigit))
             return false;
         try {
             const auto parsed = std::stoul(part);
@@ -582,6 +583,25 @@ bool ReadConflicts(const Json& conflicts, VerifiedBackendPackManifest& output,
     return true;
 }
 
+// The add-ons a plugin pack needs: absent, or plugin ids, sorted, each once and
+// never the pack's own (plugin_requires in backend_pack_contract.py; both
+// suites run redist/tests/fixtures/plugin_requires_cases.json).
+bool ReadPluginRequires(const Json& signed_body,
+                        VerifiedBackendPackManifest& output,
+                        std::string& error) {
+    output.plugin_requires.clear();
+    if (!signed_body.contains("plugin_requires")) return true;
+    if (!ReadIdentifierArray(signed_body["plugin_requires"], output.plugin_requires, error) ||
+        output.plugin_requires.empty() ||
+        !std::is_sorted(output.plugin_requires.begin(), output.plugin_requires.end()) ||
+        std::binary_search(output.plugin_requires.begin(), output.plugin_requires.end(),
+                           output.plugin_id)) {
+        error = "Plugin pack requirements are invalid";
+        return false;
+    }
+    return true;
+}
+
 // Components, licenses and archive: the same rules for every manifest schema.
 bool ReadPayloadInventory(const Json& signed_body,
                           VerifiedBackendPackManifest& output,
@@ -659,11 +679,12 @@ bool VerifyPluginManifestBody(
     const std::string& client_version, const std::string& platform,
     const std::string& architecture) {
     std::string pack_kind;
-    // The plugin's own name and description are additive: a pack made before
-    // them has neither. Every other field is exact.
-    const std::size_t optional_fields =
-        (signed_body.is_object() && signed_body.contains("plugin_name") ? 1 : 0) +
-        (signed_body.is_object() && signed_body.contains("plugin_description") ? 1 : 0);
+    // The plugin's own name, its description and the plugins it needs are
+    // additive: a pack made before them has none. Every other field is exact.
+    std::size_t optional_fields = 0;
+    for (const char* field : {"plugin_name", "plugin_description", "plugin_requires"}) {
+        if (signed_body.is_object() && signed_body.contains(field)) ++optional_fields;
+    }
     if (!HasExactKeys(
             signed_body,
             {"pack_id", "pack_kind", "plugin_id", "package_version", "platform",
@@ -701,6 +722,7 @@ bool VerifyPluginManifestBody(
         return false;
     }
     output.kind = BackendPackManifestKind::PluginPack;
+    if (!ReadPluginRequires(signed_body, output, error)) return false;
     if (!ReadReleaseRange(signed_body["cyxwiz_release"], output, error) ||
         (!installed_evidence &&
          (!VersionAtLeast(client_version, output.minimum_cyxwiz_release) ||
