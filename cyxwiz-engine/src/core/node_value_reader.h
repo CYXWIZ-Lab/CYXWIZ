@@ -25,6 +25,19 @@ bool ReadNodeNumber(const std::string& text, Number& out) {
     return true;
 }
 
+// Locale-independent decimal settings in saved graphs and the properties editor.
+// Floating from_chars requires macOS 26. Some libraries round underflow to zero.
+template <typename Number>
+bool ReadNodeDecimal(const std::string& text, Number& out) {
+    if (text.empty() || text.front() == '+' || text.find_first_not_of("0123456789eE.+-") != std::string::npos)
+        return false;
+    Number value{};
+    if (!ReadNodeNumber(text, value) || !std::isfinite(value)) return false;
+    if (value == 0 && text.find_first_of("123456789") < text.find_first_of("eE")) return false;
+    out = value;
+    return true;
+}
+
 // Reads one node's parameters; keeps the first one that cannot be used.
 struct NodeValueReader {
     const std::map<std::string, std::string>& parameters;

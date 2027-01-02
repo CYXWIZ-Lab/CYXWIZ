@@ -31,12 +31,7 @@ template <class T> T Number(const MLNode &n, const char *key, T lo, T hi) {
     const auto parsed = std::from_chars(v.data(), v.data() + v.size(), x);
     valid = parsed.ec == std::errc{} && parsed.ptr == v.data() + v.size();
   } else {
-    // Floating from_chars requires macOS 26. Keep the saved decimal syntax
-    // independent of locale and reject nonzero values that underflow to zero.
-    valid = !v.empty() && v.front() != '+' &&
-            v.find_first_not_of("0123456789eE.+-") == std::string::npos &&
-            ReadNodeNumber(v, x) && std::isfinite(x) &&
-            (x != 0 || v.find_first_of("123456789") >= v.find_first_of("eE"));
+    valid = ReadNodeDecimal(v, x);
   }
   Require(valid && x >= lo && x <= hi,
           std::string("Check ") + key + " (" + std::to_string(lo) + " to " +
