@@ -6865,7 +6865,7 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
             // A data loader, split and supervised batch size do not describe this run.
             const auto* trainer = cyxwiz::NodeMetadataRegistry::Instance().GetMetadata(config.loss_type);
             compile_result_issues_.push_back({cyxwiz::IssueLevel::Info, -1, trainer ? trainer->name : "Language Training",
-                "Connections and settings verified. Use Local Debug to check the files and selected device."});
+                "Connections and settings verified. Use Local Debug to check the files and selected device.", {}});
             if (accepted) *accepted = std::move(config);
             return;
         }

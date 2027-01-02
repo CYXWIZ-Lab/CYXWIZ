@@ -7,6 +7,7 @@
 #include "properties_node_editors.h"
 #include "../core/file_dialogs.h"
 #include "../core/node_metadata_registry.h"
+#include "../core/node_value_reader.h"
 #include <charconv>
 #include <limits>
 #include "node_editor.h"
@@ -590,8 +591,7 @@ void LanguageProperties(MLNode& node, const cyxwiz::NodeMetadata& metadata,
         } else {
             ui::FieldLabel(title);
             double x = 0;
-            auto parsed = std::from_chars(value.data(), value.data() + value.size(), x);
-            if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || !std::isfinite(x))
+            if (!cyxwiz::ReadNodeNumber(value, x) || !std::isfinite(x))
                 x = std::numeric_limits<double>::quiet_NaN();
             const bool integral = spec.type == "int";
             const double high = key == "seed" ? double(UINT32_MAX) : key == "passes" ? 12 :
