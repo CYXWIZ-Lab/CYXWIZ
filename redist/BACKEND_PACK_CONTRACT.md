@@ -541,6 +541,18 @@ packaging (`plugin_requires` in `redist/scripts/backend_pack_contract.py`) and
 in the verifier (`ReadPluginRequires` in the bootstrapper), which run the same
 cases (`redist/tests/fixtures/plugin_requires_cases.json`).
 
+The rule for a plugin's author and for a release:
+
+- Every ID in `dependencies` becomes an entry of `plugin_requires`. There is
+  no way to list a dependency and keep it out of the pack.
+- An ID that is not a canonical lower-case identifier (`a-z` or `0-9` first,
+  then up to 127 of `a-z`, `0-9`, `.`, `_`, `-`) fails packaging: no pack is
+  built. The ID is not changed to lower case for you.
+- The Installer offers an add-on only when the same signed release offers
+  every add-on it needs, through the chain, or that one is installed already
+  for this CPU base and its files are intact. A release therefore publishes
+  the packs of all the plugins that its plugins depend on.
+
 The field says which add-ons belong together, so that the Installer selects,
 orders, and uninstalls them together. It carries no versions: the version rule
 stays in the signed `plugin.json`, which the Engine checks when the plugin

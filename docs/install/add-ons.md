@@ -119,6 +119,10 @@ A needed add-on that is installed already is not downloaded again. When it is
 damaged, has an update, or was installed for another CyxWiz Engine release,
 it is repaired, updated or reinstalled in the same run.
 
+A needed add-on comes from the same signed release as the one that needs it,
+or is installed already. A plugin in a plugin folder does not count, even with
+the same id.
+
 When a needed add-on cannot be installed, the add-on that needs it cannot be
 ticked either. Its card names the missing one and says why, for example that
 the current signed release does not offer it, or that it is damaged and the
