@@ -5,7 +5,6 @@
 // Pure: no device, no files.
 
 #include "core/class_balance.h"
-#include "core/gcc_diagnostics.h"
 #include "core/row_order.h"
 #include "cyxwiz/portable_random.h"
 
@@ -38,11 +37,12 @@ void* operator new(std::size_t bytes) {
     if (void* memory = std::malloc(bytes ? bytes : 1)) return memory;
     throw std::bad_alloc();
 }
-// GCC sees the free of the one and not the malloc of the other.
-CYXWIZ_GCC_IGNORE_BEGIN("-Wmismatched-new-delete")
-void operator delete(void* memory) noexcept { std::free(memory); }
-void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
-CYXWIZ_GCC_IGNORE_END
+void operator delete(void* memory) noexcept {
+    // Seen as std::free, GCC 11 pairs it with the caller's new (-Wmismatched-new-delete), whatever is ignored here.
+    void (*volatile release)(void*) = std::free;
+    release(memory);
+}
+void operator delete(void* memory, std::size_t) noexcept { operator delete(memory); }
 
 namespace {
 
