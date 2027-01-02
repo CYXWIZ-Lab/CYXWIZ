@@ -104,26 +104,17 @@ void DataInputDialog::SetSource(const std::string& path) {
         RescanFolder();
         sequence_tagging_ = false;
         paired_speech_ = false;
-        switch (folder_scan_.kind) {
-            case data_input::FolderKind::Images:
-                file_category_ = FileCategory::Image;
-                if (folder_scan_.class_names.empty()) image_layout_ = ImageLayout::FlatWithCSV;
-                break;
-            case data_input::FolderKind::Audio:
-                file_category_ = FileCategory::Audio;
-                // A flat folder: noises or rooms have no labels to ask for.
-                if (folder_scan_.class_names.empty())
-                    audio_layout_ = node_editor_ && node_ &&
-                                            cyxwiz::RecordingsInputIds(node_editor_->GetNodes(), node_editor_->GetLinks())
-                                                .count(node_->id)
-                                        ? AudioLayout::NoLabels
-                                        : AudioLayout::FlatWithCSV;
-                break;
-            case data_input::FolderKind::Text:
-                file_category_ = FileCategory::Text;
-                text_layout_ = TextLayout::CorpusSubdirs;
-                break;
-            case data_input::FolderKind::Unknown: break;
+        const bool flat = folder_scan_.class_names.empty();
+        const bool noises_or_rooms =
+            folder_scan_.kind == data_input::FolderKind::Audio && node_editor_ && node_ &&
+            cyxwiz::RecordingsInputIds(node_editor_->GetNodes(), node_editor_->GetLinks()).count(node_->id) > 0;
+        if (const auto use = data_input::UseOfFolder(folder_scan_.kind, flat, noises_or_rooms)) {
+            file_category_ = use->category;
+            // With class folders the layout stays as chosen: the labels can
+            // also come from a CSV then
+            if (file_category_ == FileCategory::Text) text_layout_ = static_cast<TextLayout>(use->layout);
+            else if (flat && file_category_ == FileCategory::Image) image_layout_ = static_cast<ImageLayout>(use->layout);
+            else if (flat) audio_layout_ = static_cast<AudioLayout>(use->layout);
         }
     } else {
         // A file is a table (or a text document set): its rows get a use.
@@ -166,8 +157,13 @@ void DataInputDialog::RenderFileSource() {
     // === 1. Source =========================================================
     SectionTitle("1. Source");
     RenderSourceChoice();
+    RenderHubOffer();
     if (CloudSourceChosen()) {
         RenderCloudSource();
+        return;
+    }
+    if (HubSourceChosen()) {
+        RenderHubSource();
         return;
     }
     FieldLabel("File or folder");
@@ -257,6 +253,7 @@ void DataInputDialog::RenderFileSource() {
     } else {
         ImGui::TextColored(t.text_faint, "Choose a file (a table) or a folder (images, audio or text).");
     }
+    RenderHubOrigin();
     if (is_file && format_options_open_ && !paired_speech_) RenderFormatOptions();
     if (is_file && IsHdf5Source()) {
         SyncHdf5InspectorSource();

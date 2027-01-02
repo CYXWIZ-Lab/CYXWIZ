@@ -186,6 +186,7 @@ Properties::~Properties() = default;
 
 void Properties::SetSelectedNode(MLNode* node) {
     selected_node_ = node;
+    selected_node_id_ = node ? node->id : -1;
 }
 
 bool Properties::ConfigureNode(MLNode* node) {
@@ -197,7 +198,7 @@ bool Properties::ConfigureNode(MLNode* node) {
         node_editor_->OpenNodeConfiguration(node->id);
         return true;
     }
-    selected_node_ = node;
+    SetSelectedNode(node);
     show_window_ = true;
     if (node_editor_) node_editor_->Navigation().FocusInspector(StudioPage::Properties);
 
@@ -209,6 +210,7 @@ bool Properties::ConfigureNode(MLNode* node) {
     if (!active_dialog_) {
         return false;
     }
+    dialog_node_id_ = node->id;
     active_dialog_->SetNodeEditor(node_editor_);
     if (auto* workbench = dynamic_cast<SqlWorkbenchDialog*>(active_dialog_.get())) {
         workbench->SetOpenTableCallback(open_table_);
@@ -218,11 +220,11 @@ bool Properties::ConfigureNode(MLNode* node) {
 }
 
 void Properties::ClearSelection() {
-    selected_node_ = nullptr;
+    SetSelectedNode(nullptr);
 }
 
 void Properties::ClearNodeReferences() {
-    selected_node_ = nullptr;
+    SetSelectedNode(nullptr);
     active_dialog_.reset();
     view_valid_ = false;
 }
@@ -364,6 +366,9 @@ void Properties::RenderSettingsRows(MLNode& node, const SettingsRows& settings) 
 void Properties::Render() {
     if (!show_window_) return;
 
+    // A node added since the editor named this one can have moved its list
+    if (node_editor_ && selected_node_id_ >= 0) selected_node_ = node_editor_->GetNodeForConfiguration(selected_node_id_);
+
     if (ImGui::Begin("Properties", &show_window_)) {
         if (!selected_node_) {
             RenderEmpty();
@@ -400,6 +405,10 @@ void Properties::Render() {
 
     // Render active configuration dialog (if open)
     if (active_dialog_ && active_dialog_->IsOpen()) {
+        // A node added while the dialog is open (a download adds Data Inputs)
+        // can move the editor's node list.
+        if (MLNode* node = node_editor_ ? node_editor_->GetNodeForConfiguration(dialog_node_id_) : nullptr)
+            active_dialog_->RebindNode(node);
         if (!active_dialog_->Render()) {
             // Dialog was closed
             active_dialog_.reset();

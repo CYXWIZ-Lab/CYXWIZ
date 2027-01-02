@@ -58,8 +58,11 @@ Download a Kaggle dataset with the `kaggle` Python package and save it as
 files the Engine can load. Needs a Kaggle account and API token (see the
 script's header).
 
+The built-in way needs no script: choose **Kaggle** as the source in a Data
+Input node's dialog.
+
 **Use when:**
-- The data you want is published on Kaggle
+- You want to download and prepare a Kaggle dataset in Python
 
 The Engine copies these files next to its executable, under
 `scripts/templates/`.

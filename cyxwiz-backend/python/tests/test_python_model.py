@@ -112,6 +112,68 @@ check(raises(lambda: selected.add_reshape([1, 0]), "positive"),
       "zero extent refused before changing the model")
 check(selected.size() == 2, "invalid sample operations were not appended")
 
+# Device lengths must mask the same steps for attention and the token loss.
+# The engine counts one step for an entirely padded row.
+bert = cyx.Sequential()
+check(raises(lambda: bert.add_embedding(65536, 65536), "indexable"), "oversized embedding refused")
+check(raises(lambda: bert.add_positional_encoding(4, 0), "positive"), "zero positional limit refused")
+check(raises(lambda: bert.add_transformer_encoder(4, 3), "divisible"), "invalid head count refused")
+check(raises(lambda: bert.add_transformer_encoder(4, 2, 2**30), "indexable"), "oversized FFN refused")
+check(raises(lambda: bert.add_transformer_encoder(4, 2, dropout=1e-100), "dropout"), "dropout underflow refused")
+check(bert.size() == 0, "invalid encoder layers were not appended")
+bert.add_embedding(8, 4, padding_idx=7)
+bert.add_positional_encoding(4, 3)
+bert.add_transformer_encoder(4, 2, 6, dropout=0.0)
+bert.add_time_distributed(4, 2)
+ids = cyx.Tensor.zeros([2, 3], cyx.DataType.Int32)
+for pos, token in enumerate([1, 1, 7, 7, 7, 7]):
+    ids.set(pos, token)
+lengths = cyx.token_lengths(ids, 7)
+targets = cyx.mask_token_targets(cyx.Tensor.ones([2, 3], cyx.DataType.Int32), lengths)
+check(values_of(targets) == [1, 1, -100, 1, -100, -100], "padding mask keeps the first step of an empty row")
+check(raises(lambda: bert.forward(cyx.Tensor.zeros([2, 3]), lengths), "Int32"), "float token IDs refused")
+check(raises(lambda: bert.forward(ids, [4, 1]), "steps"), "length beyond the input refused")
+check(raises(lambda: bert.forward(cyx.Tensor.zeros([1, 3], cyx.DataType.Int32), lengths), "dimensions"),
+      "lengths from another batch refused")
+scores = bert.predict(ids, lengths)
+check(list(scores.shape()) == [2, 3, 2] and worst(values_of(scores), values_of(bert.predict(ids, [2, 1]))) < 1e-5,
+      "inferred and explicit attention lengths agree")
+dy = cyx.Tensor.ones([2, 3, 2])
+bert.train()
+bert.forward(ids, lengths)
+check(raises(lambda: bert.forward(ids, [2, 0]), "steps") and
+      raises(lambda: bert.backward(dy), "training forward"), "invalid lengths clear the prior forward")
+class TruncatingNumber:
+    def __int__(self):
+        return 2
+
+
+for bad_length in (2**40 + 2, -2**40 + 2, 2**90, 2.5, "2", True, TruncatingNumber()):
+    bert.forward(ids, lengths)
+    check(raises(lambda: bert.forward(ids, [bad_length, 1]), "Int32") and
+          raises(lambda: bert.backward(dy), "training forward"), "invalid length conversion clears the prior forward")
+    check(raises(lambda: cyx.mask_token_targets(targets, [bad_length, 1]), "Int32"),
+          "token masking refuses invalid lengths before narrowing")
+bert.forward(ids, lengths)
+bert.predict(ids, lengths)
+bert.train()
+check(raises(lambda: bert.backward(dy), "training forward"), "prediction clears the prior forward")
+bert.forward(ids, lengths)
+bert.set_parameters(bert.get_parameters())
+check(raises(lambda: bert.backward(dy), "training forward"), "weight reload clears the prior forward")
+bert.forward(ids, lengths)
+check(raises(lambda: bert.backward(cyx.Tensor.ones([2, 3])), "shape") and
+      raises(lambda: bert.backward(dy), "training forward"), "invalid gradient consumes the prior forward")
+bert.forward(ids, lengths)
+bert.backward(dy)
+check(raises(lambda: bert.backward(dy), "training forward"), "backward cannot reuse consumed token activations")
+bert.forward(ids, lengths)
+loss = bert.train_batch(ids, targets, cyx.CrossEntropyLoss(), cyx.Adam(), lengths)
+check(raises(lambda: bert.backward(dy), "training forward"), "train_batch owns its backward operation")
+gradients = bert.get_gradients()
+check(0 <= loss.at(0) < float("inf") and len(gradients) == 19, "BERT token loss and all gradients produced")
+check(values_of(gradients["layer0.weight"])[-4:] == [0, 0, 0, 0], "padding row has no embedding gradient")
+
 # ---- Summary: the shared counter, as torch.utils.flop_counter / 2 ----------------
 c = torch_truth["mlp"]
 model = mlp(c["weights"])

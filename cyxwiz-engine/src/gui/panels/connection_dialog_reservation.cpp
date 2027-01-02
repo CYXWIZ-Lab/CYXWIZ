@@ -5,13 +5,22 @@
 
 #include "../icons.h"
 #include "../ui_buttons.h"
+#include "../ui_platform.h"
+#include "../ui_tokens.h"
+#include "../ui_widgets.h"
 #include "auth/auth_client.h"
+#include "core/graph_compiler_dataset_hooks.h"
+#include "core/hub_source_presentation.h"
+#include "core/project_manager.h"
 
 #include <imgui.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <ctime>
+#include <functional>
+#include <string>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -62,6 +71,18 @@ void KeyValueTable(const char* id, const ReservationDetails& rows, int pairs_per
     }
     ImGui::EndTable();
 }
+
+// The user's yes to sending files: for one start, also when that one throws
+class Allowance {
+public:
+    explicit Allowance(bool& allowed) : allowed_(allowed) { allowed_ = true; }
+    ~Allowance() { allowed_ = false; }
+    Allowance(const Allowance&) = delete;
+    Allowance& operator=(const Allowance&) = delete;
+
+private:
+    bool& allowed_;
+};
 
 }  // namespace
 
@@ -349,6 +370,57 @@ void ConnectionDialog::RenderStopTrainingPopup() {
         }
         ImGui::EndPopup();
     }
+}
+
+bool ConnectionDialog::AskBeforeSending(const std::string& graph_json, const std::string& resume_job_id,
+                                        std::function<void()> start) {
+    auto sent = DownloadedJobFiles(graph_json, ProjectManager::Instance().GetProjectRoot(), GraphDatasetSourcePath);
+    // The files are the ones just asked about: a table that has another one's
+    // place since then is asked about too
+    if (send_allowed_ && send_graph_ == graph_json && send_files_ == sent) return false;
+    send_files_ = std::move(sent);
+    const auto before = job_files_.find(resume_job_id);
+    const auto files = before == job_files_.end() ? send_files_ : FilesNotAllowed(send_files_, before->second);
+    if (files.empty()) return false;
+    send_question_ = hub_source_view::BuildSendQuestion(
+        files, reserved_node_.name.empty() ? active_reservation_.node_endpoint : reserved_node_.name);
+    send_graph_ = graph_json;
+    send_start_ = std::move(start);
+    show_send_question_ = true;
+    return true;
+}
+
+void ConnectionDialog::RememberSentFiles(const std::string& job_id) {
+    if (send_files_.empty()) return;
+    auto& allowed = job_files_[job_id];
+    const auto more = FilesNotAllowed(send_files_, allowed);
+    allowed.insert(allowed.end(), more.begin(), more.end());
+}
+
+void ConnectionDialog::RenderSendQuestion() {
+    if (!send_start_) return;
+    const std::string title = send_question_.title;
+    if (show_send_question_) {
+        ImGui::OpenPopup(title.c_str());
+        show_send_question_ = false;
+    }
+    ui::DialogOptions options;
+    options.size = ImVec2(560.0f, 300.0f);
+    if (!ui::BeginDialog(title.c_str(), options)) return;
+    const auto& t = ui::CurrentTokens();
+    ImGui::PushTextWrapPos(0.0f);
+    for (const auto& line : send_question_.lines) ImGui::TextUnformatted(line.c_str());
+    ImGui::PopTextWrapPos();
+    ui::NoticeLine(hub_source_view::kSendWarning, t.warning);
+    if (!send_question_.rules_url.empty() && ui::LinkButton(send_question_.rules_label.c_str()))
+        ui::OpenUrl(send_question_.rules_url);
+    const auto answer = ui::EndDialog(send_question_.confirm.c_str());
+    if (answer == ui::DialogResult::None) return;
+    // The start asks anew when the graph or its files are others by now
+    const auto start = std::exchange(send_start_, nullptr);
+    if (answer != ui::DialogResult::Primary) return;
+    const Allowance allowance(send_allowed_);
+    start();
 }
 
 void ConnectionDialog::RenderReservationReceipt() {

@@ -34,6 +34,8 @@ ToolbarPanel::ToolbarPanel()
 
 }
 
+ToolbarPanel::~ToolbarPanel() { closing_->store(true); }
+
 void ToolbarPanel::ApplyVerifiedComputePathEvidence() {
     if (!compute_path_evidence_pending_->load()) return;
     // A mark takes effect at once for every reader of the provider registry:

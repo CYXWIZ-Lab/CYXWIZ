@@ -13,6 +13,7 @@ This directory contains public sample inputs and integration examples. Examples 
 - `cyxgraph/speech/` — a [tiny text to speech model](cyxgraph/speech/README.md): train it on made-up recordings, then make it speak. [One real voice](cyxgraph/speech/REAL_VOICE.md) is the full-size model, trained on LJSpeech (a script downloads it).
 - `cyxgraph/noise_removal/` — a [small noise removal model](cyxgraph/noise_removal/README.md): train it on spoken digits under made-up noises, then clean a recording it never heard.
 - `cyxgraph/speaker_verification/` — [tell people apart by voice](cyxgraph/speaker_verification/README.md): train on Mini LibriSpeech (a script downloads it), then compare two recordings.
+- `cyxgraph/downloaded_dataset/` — a [graph that reads a downloaded file](cyxgraph/downloaded_dataset/README.md): the project ships without its data, and the Data Input fetches one public file from Hugging Face when you press Download again.
 - `cyxgraph/time_to_event/` — [time to an event](cyxgraph/time_to_event/README.md): a network, a Cox model, boosted trees and a blend on made-up rows, and a model exported to score new rows without the Engine.
 - `data/` — small redistributable input samples used by examples and the Engine build.
 - `python/` and `python_tests/` — Python API examples and parity checks.

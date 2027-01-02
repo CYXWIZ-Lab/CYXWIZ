@@ -1,5 +1,8 @@
 // Checks BERT sequence and token classifiers, training gradients, padding and optional ONNX inference.
+#include "../src/core/arrow_dataset.h"
 #include "../src/core/bert_encoder_contract.h"
+#include "../src/core/graph_compiler_dataset_hooks.h"
+#include <arrow/api.h>
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/model_builder.h"
@@ -545,6 +548,76 @@ std::vector<float> CheckBertOnnx(cyxwiz::IExecutableModel& model, const cyxwiz::
 }
 #endif
 
+void TestPreparedSequenceTable(std::vector<gui::MLNode> nodes, std::vector<gui::NodeLink> links) {
+    for (auto& n : nodes) {
+        if (n.type != gui::NodeType::DataInput) continue;
+        n.parameters["dataset_name"] = "prepared_bert";
+        n.parameters["file_category"] = "tabular";
+    }
+    const auto compile = [&](bool reordered, bool floating) {
+        arrow::Int64Builder ids;
+        arrow::DoubleBuilder decimals;
+        for (int i = 0; i < 40; ++i) {
+            Check(ids.Append(i % 2).ok() && decimals.Append(i + 0.5).ok(), "Append prepared BERT row");
+        }
+        std::shared_ptr<arrow::Array> integers, fractions;
+        Check(ids.Finish(&integers).ok() && decimals.Finish(&fractions).ok(), "Finish prepared BERT columns");
+        arrow::FieldVector fields;
+        arrow::ArrayVector columns;
+        for (int i = 0; i < 8; ++i) {
+            const auto& values = floating && i == 3 ? fractions : integers;
+            fields.push_back(arrow::field("tok_" + std::to_string(i), values->type()));
+            columns.push_back(values);
+        }
+        if (reordered) std::swap(fields[1], fields[2]);
+        fields.push_back(arrow::field("label", arrow::int64()));
+        columns.push_back(integers);
+        auto table = arrow::Table::Make(arrow::schema(fields), columns);
+        auto data = std::make_shared<cyxwiz::ArrowDataset>(table, "prepared_bert");
+        auto hooks = cyxwiz::GetGraphCompilerDatasetHooks();
+        auto registered = hooks;
+        registered.is_dataset_registered = [](const std::string& name) { return name == "prepared_bert"; };
+        cyxwiz::SetGraphCompilerDatasetHooks(std::move(registered));
+        auto previous = cyxwiz::GetGraphDatasetCatalog();
+        auto catalog = previous;
+        catalog.arrow_dataset = [data](const std::string& name) { return name == "prepared_bert" ? data : nullptr; };
+        cyxwiz::SetGraphDatasetCatalog(std::move(catalog));
+        auto result = cyxwiz::GraphCompiler{}.Compile(nodes, links, /*allow_unloaded_data=*/false);
+        cyxwiz::SetGraphDatasetCatalog(std::move(previous));
+        cyxwiz::SetGraphCompilerDatasetHooks(std::move(hooks));
+        return result;
+    };
+    const auto wide = compile(false, false);
+    Check(wide.is_valid && !wide.sequence_batch.enabled && wide.token_padding && wide.token_padding->pad_id == 0,
+          "BERT prepared table needs one class per row and padding lengths: " + wide.error_message);
+    Check(!compile(true, false).is_valid, "Refuse reordered BERT steps");
+    Check(!compile(false, true).is_valid, "Refuse fractional BERT steps before Float32 conversion");
+    for (auto& n : nodes)
+        if (n.type == gui::NodeType::Embedding) n.parameters["num_embeddings"] = "16777217";
+    Check(!compile(false, false).is_valid, "Refuse BERT vocabulary beyond exact Float32 IDs");
+    for (auto& n : nodes)
+        if (n.type == gui::NodeType::Embedding) n.parameters["num_embeddings"] = "2147483648";
+    Check(!compile(false, false).is_valid, "Report overflowing BERT vocabulary as a compiler error");
+    for (auto& n : nodes)
+        if (n.type == gui::NodeType::Embedding) n.parameters["num_embeddings"] = "128";
+    const auto input = std::find_if(nodes.begin(), nodes.end(), [](const auto& n) {
+        return n.type == gui::NodeType::DataInput;
+    });
+    Check(input != nodes.end(), "Starter needs a data input");
+    auto edge = std::find_if(links.begin(), links.end(), [&](const auto& link) { return link.from_node == input->id; });
+    Check(edge != links.end(), "Starter needs a connected data input");
+    auto norm = Node(9901, gui::NodeType::Normalize, "Normalize",
+                     {Pin(9902, gui::PinType::Dataset, "Data", true)},
+                     {Pin(9903, gui::PinType::Dataset, "Data", false)});
+    norm.parameters = {{"mean", "1"}, {"std", "1"}};
+    const auto before = Link(9904, edge->from_node, edge->from_pin, norm.id, 9902);
+    edge->from_node = norm.id;
+    edge->from_pin = 9903;
+    nodes.push_back(std::move(norm));
+    links.push_back(before);
+    Check(HasIssueText(compile(false, false), "normalize BERT token IDs"), "Refuse normalization of BERT IDs");
+}
+
 // Run the saved starter with two complete sequences. The head reads token 0
 // of each row, and only that token receives a gradient at the encoder output.
 void TestSavedSequenceClassifier(const char* dump_path) {
@@ -557,6 +630,8 @@ void TestSavedSequenceClassifier(const char* dump_path) {
     if (!cyxwiz::test::LoadExampleGraph(path, nodes, links, error)) Check(false, path.string() + ": " + error);
     const auto config = cyxwiz::GraphCompiler{}.Compile(nodes, links, /*allow_unloaded_data=*/true);
     Check(config.is_valid && config.bert_encoder_graph.has_cls_extraction, "BERT starter: " + config.error_message);
+    Check(config.sequence_batch.tag_column.empty(), "The CLS label is a row target, never a tag column");
+    TestPreparedSequenceTable(nodes, links);
     auto built = cyxwiz::BuildExecutableFromConfig(config);
     Check(built.ok() && built.loss && built.optimizer, "BERT starter build: " + built.error_message);
     auto& model = *built.model;
@@ -655,6 +730,42 @@ void TestSavedSequenceClassifier(const char* dump_path) {
 #ifdef CYXWIZ_HAS_ONNX_EXPORT
     Check(matches, "BERT ONNX Runtime logits differ from native");
 #endif
+}
+
+void TestSavedTokenColumns() {
+    using T = gui::NodeType;
+    const auto path = cyxwiz::test::FindRepoRoot() / "examples/cyxgraph/task51_bert_encoder_contracts"
+                                                   "/bert_token_classifier_contract.cyxgraph";
+    std::vector<gui::MLNode> nodes;
+    std::vector<gui::NodeLink> links;
+    std::string error;
+    if (!cyxwiz::test::LoadExampleGraph(path, nodes, links, error)) Check(false, path.string() + ": " + error);
+    const auto input = std::find_if(nodes.begin(), nodes.end(), [](const auto& n) { return n.type == T::DataInput; });
+    const auto split = std::find_if(nodes.begin(), nodes.end(), [](const auto& n) { return n.type == T::DataSplit; });
+    Check(input != nodes.end() && split != nodes.end(), "BERT token starter needs a source and a split");
+    const auto compile = [&] { return cyxwiz::GraphCompiler{}.Compile(nodes, links, /*allow_unloaded_data=*/true); };
+    const auto saved = compile();
+    Check(saved.is_valid && saved.sequence_batch.enabled && saved.sequence_batch.token_column == "token_ids" &&
+              saved.sequence_batch.tag_column == "tag_ids" && saved.sequence_batch.max_sequence_length == 8,
+          "Saved BERT token classifier should read its aligned labels without requiring ner_tags: " + saved.error_message);
+    split->parameters["label_column"] = "split_tags";
+    Check(compile().sequence_batch.tag_column == "split_tags", "The connected split's label wins");
+    input->parameters["tag_column"] = "explicit_tags";
+    Check(compile().sequence_batch.tag_column == "explicit_tags", "Explicit tag mapping wins over table labels");
+    input->parameters.erase("tag_column");
+    input->parameters["causal_lm"] = "true";
+    const auto causal = compile();
+    Check(causal.sequence_batch.create_causal_lm_targets && causal.sequence_batch.tag_column.empty(),
+          "Causal targets must not acquire a tag mapping");
+    input->parameters.erase("causal_lm");
+    for (auto& n : nodes) {
+        n.name = "NER";
+        n.parameters.erase("model_family");
+        n.parameters.erase("bert_style");
+    }
+    const auto ner = compile();
+    Check(ner.is_valid && ner.sequence_batch.enabled && ner.sequence_batch.tag_column.empty(),
+          "An ordinary tagging graph keeps the default ner_tags column even with an encoder");
 }
 
 void TestBertTokenClassificationGraphContract() {
@@ -933,6 +1044,7 @@ int main(int argc, char** argv) {
     Check(argc == 1 || (argc == 3 && std::string(argv[1]) == "--dump-bert"),
           "usage: test_bert_encoder_contracts [--dump-bert trace.json]");
     TestBertSequenceClassificationGraphContract();
+    TestSavedTokenColumns();
     TestBertTokenClassificationGraphContract();
     TestRegressionHeadsAreNoClassifier();
     TestBertGraphRejectsUnsupportedSegmentIds();

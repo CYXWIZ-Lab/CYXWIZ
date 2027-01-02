@@ -2,6 +2,7 @@
 
 #include "loaders/data_loader.h"
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,16 @@ struct FolderScan {
 // Walks the folder (one level of class subfolders, their files recursively)
 // up to max_files files and names the kind most of them are.
 FolderScan ScanFolder(const std::string& path, int max_files = 200000);
+// How a Data Input reads such a folder: its category, and the setting that says
+// where the labels are, with its value (an ImageLayout, AudioLayout or
+// TextLayout). `flat`: no class subfolders. `unlabeled`: recordings that need
+// no labels, an Audio Augmentation's noises or rooms. Nothing for Unknown.
+struct FolderUse {
+    cyxwiz::loaders::FileCategory category = cyxwiz::loaders::FileCategory::Tabular;
+    const char* layout_key = "";
+    int layout = 0;
+};
+std::optional<FolderUse> UseOfFolder(FolderKind kind, bool flat, bool unlabeled = false);
 
 bool IsPreviewSupported(cyxwiz::loaders::FileCategory file_category);
 // Rows and columns (header rows, row limit, column list) is for files read as rows;

@@ -183,6 +183,29 @@ void CheckCloudSource() {
     Check(s.note.find("without a copy here") != std::string::npos, "cloud note: " + s.note);
 }
 
+// Files chosen on Kaggle or Hugging Face: nothing to apply until they are here
+void CheckHubSource() {
+    const std::string choose = "Choose the files to download. Nothing is downloaded before you press Download.";
+    StripInput in;
+    in.kind = "Table file";
+    in.hub = "Kaggle";
+    Strip s = BuildStrip(in);
+    Check(s.title == "No file or folder chosen" && s.state == "Not loaded" && s.detail == "Kaggle" && s.note == choose,
+          "hub: nothing chosen yet: " + s.detail + ", " + s.note);
+    in.hub_downloading = true;
+    s = BuildStrip(in);
+    Check(s.note == "Files are being downloaded from Kaggle.", "hub: downloading: " + s.note);
+
+    // A node that has a file keeps showing it
+    in = SentimentCsv();
+    in.hub = "Hugging Face";
+    s = BuildStrip(in);
+    Check(s.title == "sentiment_mental_health.csv" && s.detail == "CSV table" && s.note == choose,
+          "hub: the node's own file stays shown: " + s.detail);
+    in.loaded = true;
+    Check(BuildStrip(in).tone == LoadTone::Loaded, "hub: a loaded set stays loaded");
+}
+
 // The links an Apply removed with the node's paired speech pins are shown in
 // every state, in order, under the note.
 void CheckRemovedLinks() {
@@ -204,6 +227,7 @@ int main() {
     CheckLoadingAndFailed();
     CheckLoaded();
     CheckCloudSource();
+    CheckHubSource();
     std::cout << "data input presentation: strip states, facts and holding. OK\n";
     return 0;
 }

@@ -598,9 +598,6 @@ GetPipelineFailClosedRuntimeCapabilities() {
         {"CIFAR10Dataset", "legacy CIFAR10Dataset graph execution is not implemented; placeholder metadata creation is disabled",
          gui::NodeType::CIFAR10Dataset, std::nullopt, true,
          PipelineBackendPrimitiveEvidence::ProvenNodePrimitive},
-        {"KaggleDataset", "legacy KaggleDataset graph execution is not implemented; placeholder metadata creation is disabled",
-         gui::NodeType::KaggleDataset, std::nullopt, true,
-         PipelineBackendPrimitiveEvidence::ProvenNodePrimitive},
         {"AugmentationPreset", "Augmentation Preset is a training image transform: it compiles into image transform ops the image batcher runs on the ArrayFire device between Resize and Normalize; PipelineExecutor image transforms are not implemented",
          gui::NodeType::AugmentationPreset, std::nullopt, false,
          PipelineBackendPrimitiveEvidence::ProvenNodePrimitive},
@@ -853,7 +850,6 @@ GetPipelineSourceRuntimeCapabilities() {
         {"ImageFolderDataset"},
         {"MNISTDataset"},
         {"CIFAR10Dataset"},
-        {"KaggleDataset"},
         {"ParquetInput"},
     };
     return capabilities;

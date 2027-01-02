@@ -1,4 +1,5 @@
 #include "cyxmodel_archive.h"
+#include "../portable_name.h"
 #include "../sha256_digest.h"
 
 #include <cyxwiz/utilities.h>
@@ -59,11 +60,7 @@ std::string PortablePath(const std::string& name, const CyxModelArchiveLimits& l
         const auto part = folded.substr(begin, end == std::string::npos ? end : end - begin);
         Require(!part.empty() && part != "." && part != ".." && part.back() != '.' && part.back() != ' ',
                 "unsafe asset path component: " + name);
-        const auto stem = part.substr(0, part.find('.'));
-        const bool device = stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" ||
-            (stem.size() == 4 && (stem.substr(0,3) == "com" || stem.substr(0,3) == "lpt") &&
-             stem[3] >= '1' && stem[3] <= '9');
-        Require(!device, "reserved asset path: " + name);
+        Require(!IsDeviceName(part), "reserved asset path: " + name);
         if (end == std::string::npos) break;
         begin = end + 1;
     }

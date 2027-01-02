@@ -1,8 +1,7 @@
 // The Data Input dialog's CyxCloud source (TOFIX164 slice 4b.1, mockup
-// approved 2026-10-22): the source choice above the file field, the dataset
-// picker and file list of the signed-in account, the Detected line and what
-// the graph remembers. Words and rules come from
-// core/cloud_source_presentation; this file only draws and lists.
+// approved 2026-10-22): the dataset picker and file list of the signed-in
+// account, the Detected line and what the graph remembers. Words and rules
+// come from core/cloud_source_presentation; this file only draws and lists.
 #include "node_config_dialog.h"
 #include "ui_buttons.h"
 #include "ui_tokens.h"
@@ -10,6 +9,7 @@
 #include "../core/cloud_connection.h"
 #include "../core/cloud_dataset_file_format.h"
 #include "../core/cloud_datasets_presentation.h"
+#include "../core/data_input_parameters.h"
 #include "data_input_capabilities.h"
 #include "../core/engine_config.h"
 #include "../network/datastream_client.h"
@@ -249,15 +249,6 @@ view::Input DataInputDialog::CloudInput() const {
     return in;
 }
 
-void DataInputDialog::RenderSourceChoice() {
-    static const char* const kKinds[] = {"This computer", "CyxCloud"};
-    int kind = source_kind_ == SourceKind::CyxCloud ? 1 : 0;
-    if (cyxwiz::ui::SegmentedControl("##source_kind", kKinds, 2, &kind)) {
-        source_kind_ = kind == 1 ? SourceKind::CyxCloud : SourceKind::ThisComputer;
-        has_changes_ = true;
-    }
-}
-
 void DataInputDialog::RenderCloudSource() {
     const auto& t = cyxwiz::ui::CurrentTokens();
     PollCloudLists();
@@ -267,8 +258,8 @@ void DataInputDialog::RenderCloudSource() {
     cloud_can_apply_ = v.can_apply;
     cloud_apply_blocked_reason_ = v.apply_blocked_reason;
 
-    // The connection line, beside the source control.
-    ImGui::SameLine();
+    // The connection line, beside the source control when there is room.
+    cyxwiz::ui::NextInRow(v.connection.c_str(), cyxwiz::ui::ButtonSize::Small, true);
     ImGui::TextColored(ToneColor(v.connection_tone), "%s", v.connection.c_str());
     if (v.offer_try_again) {
         ImGui::SameLine();
@@ -281,8 +272,11 @@ void DataInputDialog::RenderCloudSource() {
         }
     }
     if (v.offer_open_browser) {
-        ImGui::SameLine();
-        ImGui::TextColored(t.text_faint, "(upload with the command: cyxcloud dataset put)");
+        // On the next line when the row, which holds four source choices, has
+        // no room left for it.
+        const char* hint = "(upload with the command: cyxcloud dataset put)";
+        cyxwiz::ui::NextInRow(hint, cyxwiz::ui::ButtonSize::Small, true);
+        ImGui::TextColored(t.text_faint, "%s", hint);
     }
 
     if (input.connected) {
@@ -410,6 +404,7 @@ void DataInputDialog::ApplyCloudSource() {
     p.erase("file_path");
     p.erase("folder_path");
     p.erase("type");
+    for (const char* key : cyxwiz::data_input_origin::kKeys) p.erase(key);  // they are of a file on this computer
     if (p["dataset_name"].empty() || p["dataset_name"] != loaded_dataset_name_) {
         p["dataset_name"] = data_input::GenerateDatasetName(chosen.file_name, "");
     }

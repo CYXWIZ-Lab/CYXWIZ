@@ -1311,7 +1311,6 @@ void NodeMetadataRegistry::InitializeCatalogPreviewNodes() {
         {NodeType::ImageFolderDataset, NodeCategory::DataSources, "Image Folder Dataset", {"image", "folder", "dataset"}},
         {NodeType::MNISTDataset, NodeCategory::DataSources, "MNIST Dataset", {"mnist", "dataset"}},
         {NodeType::CIFAR10Dataset, NodeCategory::DataSources, "CIFAR-10 Dataset", {"cifar", "dataset"}},
-        {NodeType::KaggleDataset, NodeCategory::DataSources, "Kaggle Dataset", {"kaggle", "dataset"}},
         {NodeType::PluginCustom, NodeCategory::Plugin, "Custom Plugin Node", {"plugin", "custom", "extension"}},
     };
 
@@ -1340,6 +1339,8 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "Configure and load a project dataset through the Data Input dialog",
         "The dialog owns source discovery, parsing options, schema inspection, "
         "column roles, preview, and loading. The node emits one Dataset artifact. "
+        "The source is a file or folder of this computer, a file in CyxCloud, or files that the dialog downloads "
+        "from Kaggle or Hugging Face into the project's datasets folder, where the node then reads them. "
         "A table file is used as a table, text, token tagging, a time series, or paired speech "
         "(recordings with the text spoken in them, checked row by row). "
         "Paired speech gives its parts on the Data Loader after it (through a Data Split, or linked straight), "
@@ -1358,7 +1359,7 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "",
         {}, {{"Dataset", PinType::Dataset, true,
               "Loaded dataset with source, schema, column-role, row-count, and backing-store metadata."}},
-        {{"file_path", "file", "", "Initial file selected by the dialog", {}, "*.csv;*.tsv;*.parquet;*.feather;*.fea;*.arrow;*.ipc;*.zip;*.txt"},
+        {{"file_path", "file", "", "The file it reads, chosen in the dialog: one on this computer, or one downloaded into the project from Kaggle or Hugging Face", {}, "*.csv;*.tsv;*.parquet;*.feather;*.fea;*.arrow;*.ipc;*.zip;*.txt"},
          {"file_type", "enum", "auto", "Input format", {"auto", "csv", "tsv", "parquet", "feather", "arrow", "ipc", "zip_text", "txt"}, ""},
          {"archive_member", "string", "", "ZIP text: exact member paths, one per line; original UTF-8 rows in selection order with SHA-256 provenance; up to 4096 selections / 64 MiB combined text. Text file in a ZIP: the one file to read (empty = the ZIP's only file)", {}, ""},
          {"configured", "bool", "false", "Whether the dialog has applied a source contract", {}, "", "", "", false, false,
