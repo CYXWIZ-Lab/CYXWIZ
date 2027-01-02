@@ -1,6 +1,7 @@
 #include "machine_account.h"
 
 #include "core/jwt_expiry.h"
+#include "core/lent_devices.h"
 #include "core/node_devices.h"
 #include "core/processor.h"
 #include "core/utf8_text.h"
@@ -336,8 +337,16 @@ nlohmann::json MachineAccount::Describe(const core::NodeMemory& memory) const {
     auto processors = nlohmann::json::array();
     auto lent = nlohmann::json::array();
     const int threads = core::ProcessorThreads();
+    auto devices = memory.devices;
+    if (const auto paths = core::GetLentPaths(); paths && core::LentProblem().empty()) {
+        for (std::size_t i = 0; i < devices.size(); ++i) {  // one that does not work closed in is left out
+            devices[i].lent = devices[i].lent && std::any_of(paths->begin(), paths->end(), [&](const auto& path) {
+                                  return path.device == i;
+                              });
+        }
+    }
     // Without the checks: here it only counts what there is, and what of it is lent
-    for (const auto& device : core::DescribeDevices(find_devices_(), threads, memory.devices, {})) {
+    for (const auto& device : core::DescribeDevices(find_devices_(), threads, devices, {})) {
         const auto& choice = device.choice;
         const auto number = choice.gpu ? cards.size() : processors.size();
         if (choice.gpu) {

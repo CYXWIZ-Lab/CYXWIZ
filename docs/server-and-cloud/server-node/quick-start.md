@@ -25,9 +25,9 @@ In this tutorial you build a node, put it online, and train the small
 example graph `examples/server-node/blobs_remote.cyxgraph` on it.
 
 > **Experimental. Use only machines and networks you control.** A server
-> node accepts some jobs without checking who sent them, and it runs every
-> job inside its own process with no sandbox. Do not open its ports to the
-> internet. Read [Security notes](../security.md) first.
+> node accepts some jobs without checking who sent them, and on Linux and macOS
+> it runs every job with its own rights and no sandbox. Do not open its ports to
+> the internet. Read [Security notes](../security.md) first.
 
 **You need:**
 

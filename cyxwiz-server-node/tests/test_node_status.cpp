@@ -140,6 +140,13 @@ TEST_CASE("What only the owner can solve comes with the next step", "[node_statu
         step = "Check the devices, or choose again what you lend.";
         kind = NodeStep::CheckOrChoose;
     }
+    SECTION("the program that trains jobs is gone") {
+        facts.program_problem = "the program that trains jobs, cyxwiz-node-job, is missing";
+        facts.program_next_step = step = "Install the node again.";
+        title = "Needs attention";
+        text = "Nobody can reserve this machine: the program that trains jobs, cyxwiz-node-job, is missing.";
+        kind = NodeStep::None;
+    }
     SECTION("the disk has no room for a job") {
         facts.disk_problem = "the disk of this node is full, up to what it keeps free for its owner";
         title = "Needs attention";
@@ -183,6 +190,41 @@ TEST_CASE("A node without a port for its models works on, and says so", "[node_s
     status = StatusOf(facts, kNow);
     CHECK(status.state == NodeState::Training);
     CHECK(Says(status.text, "It serves no models: "));
+}
+
+TEST_CASE("A node whose jobs are not closed in works on, and says so", "[node_status]") {
+    auto facts = Working();
+    facts.jobs_are_open = true;
+    for (const int jobs : {0, 1}) {
+        facts.jobs = jobs;
+        const auto status = StatusOf(facts, kNow);
+        CHECK(status.state == (jobs ? NodeState::Training : NodeState::Online));
+        CHECK(Says(status.text, " Jobs are not closed in here (jobs.closed_in): the program that trains them has all of your rights."));
+    }
+}
+
+TEST_CASE("A node that only tries whether jobs can be closed in says that", "[node_status]") {
+    auto facts = Working();
+    facts.checking = facts.trying = true;
+    facts.check_step = "Card: a job closed in";
+    const auto status = StatusOf(facts, kNow);
+    CHECK(status.state == NodeState::Checking);
+    CHECK(Says(status.text, "can be closed in. No job gets in until it knows. Now: Card: a job closed in"));
+
+    facts.reserved_until = kNow + 600;  // a job of whoever has it could not begin
+    const auto reserved = StatusOf(facts, kNow);
+    CHECK(reserved.state == NodeState::Training);
+    CHECK(Says(reserved.text, "waits for a job. The node tries its device first, and no job gets in until that is done."));
+}
+
+TEST_CASE("A node says on which device jobs are not closed in, and which it left out", "[node_status]") {
+    auto facts = Working();
+    facts.open_devices = {"Card"};
+    facts.left_out = {"Processor"};
+    const auto status = StatusOf(facts, kNow);
+    CHECK(status.state == NodeState::Online);
+    CHECK(Says(status.text, " Jobs on Card are not closed in: they have all the rights of your Windows account."));
+    CHECK(Says(status.text, " Processor is not lent: it passed its check, but does not work closed in."));
 }
 
 TEST_CASE("Offline by choice is no missing server, and says so while that is away too", "[node_status]") {

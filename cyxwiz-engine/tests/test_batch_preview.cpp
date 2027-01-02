@@ -7,6 +7,7 @@
 
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/batch_preview_source.h"
+#include "../src/core/gcc_diagnostics.h"
 #include "../src/core/training_batcher_setup.h"
 #include "../src/core/training_checkpoint.h"
 

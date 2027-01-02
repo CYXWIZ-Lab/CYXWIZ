@@ -12,6 +12,7 @@
 #include "../src/core/test_predictions_metrics.h"
 #include "../src/gui/data_studio/test_table_selection.h"
 #include "../src/core/test_results_export.h"
+#include "../src/core/test_regression_rows.h"
 #include "../src/core/test_results_presentation.h"
 #include "../src/core/model_export_presentation.h"
 #include "../src/core/model_open_presentation.h"
@@ -195,6 +196,39 @@ void CheckEvaluationTables() {
     Check(tables.confusion->num_rows() == 0 && tables.per_class->num_rows() == 0, "regression: no class tables");
     Check(text(tables.worst_rows, "dataset_row", 0) == "10" && Contains(text(tables.worst_rows, "error", 0), "3"),
           "regression worst rows: the largest error first");
+
+    // Mean absolute errors 1, 2, 4, missing, 2. Seven measured pairs
+    // contribute a total signed error of 14, including the second targets.
+    const float missing = std::numeric_limits<float>::quiet_NaN();
+    r.regression_width = 2;
+    r.regression_truth = {0, 0, 1, 1, 2, 2, 3, 3, 4, 4};
+    r.regression_predictions = {1, 1, 2, 4, missing, 6, missing, missing, 6, 6};
+    r.row_ids = {8, 4, 93, -1, 22};
+    const std::vector<std::string> expected{"94", "5", "23", "9", "(null)"};
+    Check(BuildView(r, nullptr).largest_errors == std::vector<int>({2, 1, 4, 0, 3}), "full row order breaks ties by test order");
+    for (size_t limit = 0; limit <= 6; ++limit) {
+        Check(BuildTestEvaluationTables(r, limit, tables, error), "bounded ranking " + error);
+        Check(text(tables.metrics, "metric", 2) == "bias" && std::stod(text(tables.metrics, "value", 2)) == 2.0,
+              "bias includes every measured pair regardless of the worst-row limit");
+        const size_t count = std::min(limit, expected.size());
+        Check(tables.worst_rows->num_rows() == static_cast<int64_t>(count), "bounded regression row count");
+        for (size_t i = 0; i < count; ++i)
+            Check(text(tables.worst_rows, "dataset_row", static_cast<int>(i)) == expected[i],
+                  "bounded ranking agrees with the full order even at a tie");
+    }
+    Check(text(tables.worst_rows, "predicted", 0) == "(null)" && text(tables.worst_rows, "error", 0) == "(null)",
+          "missing first target stays null even when the second target ranks the row first");
+    r.row_ids[0] = (std::numeric_limits<int64_t>::max)();
+    Check(BuildTestEvaluationTables(r, 3, tables, error), "unselected rows need no one-based conversion");
+    Check(!BuildTestEvaluationTables(r, 4, tables, error) && Contains(error, "Int64"),
+          "the one-based row must fit the signed Arrow field");
+    --r.row_ids[0];
+    Check(BuildTestEvaluationTables(r, 4, tables, error) && text(tables.worst_rows, "dataset_row", 3) == "9223372036854775807",
+          "largest signed one-based row is representable");
+    r.regression_truth.pop_back();
+    r.regression_predictions.pop_back();
+    Check(!BuildTestEvaluationTables(r, 3, tables, error) && !error.empty() && !tables.worst_rows,
+          "a partial final regression row cannot enter the evaluation table");
 }
 
 // A regression run's kept rows: bias and the largest errors (TOFIX157).
@@ -228,6 +262,30 @@ void CheckRegressionRows() {
     m.regression_truth.clear();
     m.regression_predictions.clear();
     Check(BuildView(m, nullptr).largest_errors.empty(), "no kept rows: no largest errors");
+
+    m.regression_truth = {0, 1, 2, 2, 4, 3};
+    m.regression_predictions = {0, 1, missing, 2, 4, 2};
+    Check(RegressionRSquared(m) == 0.75, "average the two measured target scores 1 and 0.5");
+    m.regression_predictions[0] = missing;
+    Check(std::isnan(RegressionRSquared(m)), "one observed pair cannot define a target's R-squared");
+    m.regression_width = (std::numeric_limits<int>::max)();
+    Check(!KeptRegressionRows(m).count && KeptRegressionRows(m).problem, "width larger than the kept arrays is rejected");
+    const size_t sentinel = static_cast<size_t>((std::numeric_limits<int>::max)());
+    Check(RegressionRows{1, sentinel - 1}.FitsView() && !RegressionRows{1, sentinel}.FitsView() &&
+              !RegressionRows{1, sentinel + 1}.FitsView(), "avoid narrowing an oversized table or using the clipper sentinel");
+
+    const float high = (std::numeric_limits<float>::max)();
+    m.regression_width = 1;
+    m.total_samples = 2;
+    m.regression_truth = {0, 1};
+    m.regression_predictions = {high, high};
+    const auto extreme = BuildView(m, nullptr);
+    const auto score = std::find_if(extreme.chips.begin(), extreme.chips.end(), [](const auto& chip) {
+        return chip.text.rfind("R\xC2\xB2 ", 0) == 0;
+    });
+    Check(score != extreme.chips.end() &&
+              std::abs(std::strtod(score->text.c_str() + 4, nullptr) / RegressionRSquared(m) - 1.0) < 1e-4,
+          "a finite R-squared with over 64 digits retains its sign and magnitude");
 }
 
 // Run Test on a graph with two losses (TOFIX251 251.15): the loss chip is the
@@ -276,6 +334,20 @@ void CheckLargeCounts() {
     confusion.matrix[0][0] = 3000000000LL;
     confusion.matrix[1][0] = 5;
     Check(confusion.GetTotal() == 3000000005LL, "a confusion matrix counts past 2^31: " + std::to_string(confusion.GetTotal()));
+
+    TestingMetrics previous = m;
+    m.total_samples = (std::numeric_limits<int64_t>::max)();
+    previous.total_samples = m.total_samples - 1;
+    const auto samples = [](const Comparison& comparison) {
+        for (const auto& row : comparison.rows)
+            if (row.metric == "Samples") return row;
+        return ComparisonRow{};
+    };
+    const auto up = samples(CompareRuns(previous, m));
+    const auto down = samples(CompareRuns(m, previous));
+    Check(up.previous == "9,223,372,036,854,775,806" && up.latest == "9,223,372,036,854,775,807" &&
+              up.change == "+1" && down.change == "-1" && up.change_tone == Tone::Ok && down.change_tone == Tone::Warning,
+          "a one-sample difference at INT64_MAX is exact in both directions");
 }
 
 // ---- Results > Test (TOFIX129 D4), against scikit-learn (generate_evaluation_fixtures.py) ----
@@ -697,6 +769,49 @@ void CheckExports() {
     }
     Check(Contains(reg_csv.str(), "Index,Dataset row,True,Predicted,Error") && Contains(reg_csv.str(), "1,10,2,1,-1"),
           "regression csv rows");
+
+    const float high = (std::numeric_limits<float>::max)();
+    regression.regression_truth = {-high};
+    regression.regression_predictions = {high};
+    regression.row_ids = {0};
+    const auto csv_path = (dir / "reg.csv").string();
+    const auto json_path = (dir / "reg.json").string();
+    Check(WriteTestResultsCsv(regression, csv_path, &error), "large finite regression residual");
+    {
+        std::ifstream in(csv_path);
+        std::string line, row;
+        while (std::getline(in, line)) if (line.rfind("0,1,", 0) == 0) row = line;
+        Check(!row.empty() && std::stod(row.substr(row.rfind(',') + 1)) == 2.0 * high,
+              "CSV subtracts in double when two finite Float32 values differ by more than FLT_MAX");
+    }
+    regression.regression_width = 2;
+    regression.regression_truth = {1, 2, 3, 4};
+    regression.regression_predictions = {2, 1, std::numeric_limits<float>::quiet_NaN(), 4};
+    regression.row_ids = {(std::numeric_limits<int64_t>::max)(), -1};
+    Check(WriteTestResultsJson(regression, json_path, &error), "multi-target regression JSON");
+    {
+        std::ifstream in(json_path);
+        const auto json = nlohmann::json::parse(in);
+        const auto& data = json.at("rows");
+        Check(data.size() == 2 && data[0]["dataset_row"] == 9223372036854775808ULL &&
+                  data[0]["true"] == nlohmann::json::array({1, 2}) && data[0]["predicted"] == nlohmann::json::array({2, 1}) &&
+                  data[1]["true"] == nlohmann::json::array({3, 4}) && data[1]["predicted"][0].is_null() &&
+                  data[1]["predicted"][1] == 4 && !data[1].contains("dataset_row"),
+              "JSON keeps row and target order without wrapping a missing dataset ID");
+    }
+    regression.regression_truth.pop_back();
+    regression.regression_predictions.pop_back();
+    regression.row_ids = {0};
+    Check(RowPredictionRows(regression, RowPrediction::Value) == 0 &&
+              !RowPredictionsProblem(regression, RowPrediction::Value).empty() &&
+              RowPredictionsCsv(regression, RowPrediction::Value, "row", {"1"}).empty(),
+          "a partial final row must not be truncated in a prediction export");
+    Check(!WriteTestResultsCsv(regression, csv_path, &error) && !error.empty() &&
+              !WriteTestResultsJson(regression, json_path, &error) && !error.empty(),
+          "a partial final row is refused by both report formats");
+    regression.regression_truth.pop_back();
+    Check(!WriteTestResultsCsv(regression, csv_path, &error) && !WriteTestResultsJson(regression, json_path, &error),
+          "truth and prediction lengths must match");
     std::filesystem::remove_all(dir);
 }
 
@@ -795,6 +910,23 @@ void CheckRowPredictions() {
     Check(RowPredictionsCsv(regression, RowPrediction::Value, "key", {"7", "3"}) ==
               "key,prediction_1,prediction_2\n7,1.5,2.5\n3,3.5,4.5\n",
           "regression with two targets: a column each");
+
+    const auto path = dir / "finite_predictions.csv";
+    const std::vector<std::string> keys{"7", "3"};
+    Check(WriteRowPredictionsCsv(regression, RowPrediction::Value, "key", keys, path.string(), &error),
+          "write valid regression predictions before a rejected export");
+    const std::string original = Slurp(path);
+    for (float invalid : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                          -std::numeric_limits<float>::infinity()}) {
+        regression.regression_predictions.back() = invalid;
+        Check(RowPredictionsCsv(regression, RowPrediction::Value, "key", keys, 1) ==
+                  "key,prediction_1,prediction_2\n7,1.5,2.5\n" &&
+                  RowPredictionsCsv(regression, RowPrediction::Value, "key", keys).empty(),
+              "a preview reads only the requested rows and a complete CSV requires finite predictions");
+        Check(!WriteRowPredictionsCsv(regression, RowPrediction::Value, "key", keys, path.string(), &error) &&
+                  Contains(error, "test row 2, target 2 is not finite") && Slurp(path) == original,
+              "identify the invalid target without overwriting the previous predictions");
+    }
 
     // A classifier: the class by name (by number without names), or the probabilities.
     TestingMetrics classes = SentimentRun(true);

@@ -618,32 +618,28 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
     // Its accuracy is the decided classes' (the model's kept threshold or
     // calibration); without a kept decision the pass's own accuracy stands.
     if (!value_mode) {
-        const float pass_accuracy = GetMetrics().test_accuracy;
         const bool keep_pass_accuracy = config_.decision.Empty() && config_.metric_sampling == MetricSampling::None;
-        UpdateMetrics([pass_accuracy, keep_pass_accuracy](TestingMetrics& m) {
+        UpdateMetrics([keep_pass_accuracy](TestingMetrics& m) {
+            const float pass_accuracy = m.test_accuracy;
             FinishClassifierMetrics(m);
             // No rows kept (rows_note): no confusion matrix to decide from.
             if (keep_pass_accuracy || !m.rows_note.empty()) m.test_accuracy = pass_accuracy;
         });
     }
 
-    TestingMetrics final_metrics = GetMetrics();
-    float samples_per_sec = final_metrics.total_samples > 0 ?
-        static_cast<float>(static_cast<double>(final_metrics.total_samples) / total_time) : 0.0f;
-
     // Update final state
-    UpdateMetrics([total_time, samples_per_sec](TestingMetrics& m) {
+    UpdateMetrics([total_time](TestingMetrics& m) {
         m.total_time_seconds = total_time;
-        m.samples_per_second = samples_per_sec;
+        m.samples_per_second = m.total_samples > 0 && total_time > 0.0f
+            ? static_cast<float>(static_cast<double>(m.total_samples) / total_time) : 0.0f;
         m.is_testing = false;
         m.is_complete = true;
         m.status_message = "Testing complete";
     });
 
-    is_testing_.store(false);
-
-    // Log results
-    final_metrics = GetMetrics();
+    // The testing thread is the only writer until it releases is_testing_.
+    // Reading the log fields here avoids copying every prediction and layer.
+    const auto& final_metrics = metrics_;
     spdlog::info("TestExecutor: Testing complete");
     if (std::isfinite(final_metrics.test_loss)) spdlog::info("  Loss: {:.4f}", final_metrics.test_loss);
     if (final_metrics.measure)
@@ -659,11 +655,16 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         spdlog::info("  Macro F1: {:.4f}", final_metrics.macro_f1);
     }
     spdlog::info("  Samples: {}", final_metrics.total_samples);
-    spdlog::info("  Time: {:.2f}s ({:.0f} samples/sec)", total_time, samples_per_sec);
+    spdlog::info("  Time: {:.2f}s ({:.0f} samples/sec)", total_time, final_metrics.samples_per_second);
 
-    // Complete callback
+    // Direct callers can start another test inside their callback. Preserve
+    // an independent snapshot for them. TestManager consumes the result once.
     if (complete_cb) {
-        complete_cb(final_metrics);
+        const auto snapshot = GetMetrics();
+        is_testing_.store(false);
+        complete_cb(snapshot);
+    } else {
+        is_testing_.store(false);
     }
 }
 
@@ -948,7 +949,7 @@ MetricEvaluation TestExecutor::EvaluateTestRows(IBatcher& rows, int batch_size, 
     if (batch_limit_ > 0) {
         spec.max_rows = std::min(spec.max_rows, static_cast<size_t>(batch_limit_) * static_cast<size_t>(batch_size));
     }
-    const int total = GetMetrics().total_batches;
+    const int total = metrics_.total_batches;
     int batch_num = 0;
     return EvaluateMetricLearning(
         rows,
@@ -978,10 +979,9 @@ void TestExecutor::KeepRowMetrics(const MetricEvaluation& evaluation, TestingMet
 
 void TestExecutor::TestRowMetrics(IBatcher& rows, int batch_size, const TestBatchCallback& batch_cb) {
     const MetricEvaluation evaluation = EvaluateTestRows(rows, batch_size, /*nearest_neighbours=*/false, batch_cb);
-    const bool alone = MeasuresHeldOutClasses(GetMetrics().measure);
     UpdateMetrics([&](TestingMetrics& m) {
         KeepRowMetrics(evaluation, m);
-        if (alone) m.total_samples = static_cast<int64_t>(evaluation.rows);
+        if (MeasuresHeldOutClasses(m.measure)) m.total_samples = static_cast<int64_t>(evaluation.rows);
     });
     spdlog::info("TestExecutor: {}", DescribeMetricEvaluation(evaluation));
 }
@@ -1052,6 +1052,11 @@ void TestExecutor::Stop() {
 TestingMetrics TestExecutor::GetMetrics() const {
     std::lock_guard<std::mutex> lock(metrics_mutex_);
     return metrics_;
+}
+
+TestingMetrics TestExecutor::TakeMetrics() {
+    std::lock_guard<std::mutex> lock(metrics_mutex_);
+    return std::move(metrics_);
 }
 
 void TestExecutor::UpdateMetrics(const std::function<void(TestingMetrics&)>& updater) {

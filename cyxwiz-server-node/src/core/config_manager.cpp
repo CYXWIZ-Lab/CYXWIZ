@@ -39,6 +39,10 @@ void ForEachSetting(Visit&& visit, Config& c) {
     visit("training", "max_concurrent_jobs", c.max_concurrent_jobs);
     visit("training", "offered_while_in_use", c.offered_while_in_use);
 
+    visit("jobs", "closed_in", c.jobs_closed_in);
+    visit("jobs", "memory_mb", c.jobs_memory_mb);
+    visit("jobs", "disk_gb", c.jobs_disk_gb);
+
     visit("deployment", "enabled", c.deployment_enabled);
     visit("deployment", "memory_for_models_mb", c.memory_for_models_mb);
     visit("deployment", "again_after_restart", c.serve_models_again);
@@ -136,6 +140,21 @@ bool ConfigManager::Read(const std::string& path, NodeConfig& config, bool first
                              standard.max_concurrent_jobs);
             }
             config.max_concurrent_jobs = standard.max_concurrent_jobs;
+        }
+        // The libraries of a graphics card alone take 700 MB
+        constexpr int kLeastMemoryMb = 1024;
+        if (config.jobs_memory_mb != 0 && config.jobs_memory_mb < kLeastMemoryMb) {
+            if (first_read) {
+                spdlog::warn("jobs.memory_mb: {} is not {} or more, or 0 for half of this computer's memory; using {}",
+                             config.jobs_memory_mb, kLeastMemoryMb, standard.jobs_memory_mb);
+            }
+            config.jobs_memory_mb = standard.jobs_memory_mb;
+        }
+        if (config.jobs_disk_gb < 1) {
+            if (first_read) {
+                spdlog::warn("jobs.disk_gb: {} is not 1 or more; using {}", config.jobs_disk_gb, standard.jobs_disk_gb);
+            }
+            config.jobs_disk_gb = standard.jobs_disk_gb;
         }
         if (!IsLogLevel(config.log_level)) {
             if (first_read) {

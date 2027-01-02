@@ -3,6 +3,7 @@
 #include "../../core/compiled_node_presentation.h"
 #include "../../core/file_dialogs.h"
 #include "../../core/path_text.h"
+#include "../../core/test_regression_rows.h"
 #include "../../core/test_results_export.h"
 #include "../../core/test_results_presentation.h"
 #include "../../core/test_rows_table.h"
@@ -145,7 +146,7 @@ void RowErrorsView::StartTest(const Shown& shown, const Ranking& ranking) {
     const TestingMetrics& m = shown.metrics;
     const bool can_read = rows_ && m.row_ids.size() == m.row_errors.size();
     const bool pictures = can_read && form_.pictures;
-    values_kept_ = !pictures && test_report::RowsWithValues(m) == m.row_errors.size();
+    values_kept_ = !pictures && test_report::KeptRegressionRows(m).count == m.row_errors.size();
     kind_ = pictures ? Kind::Pictures : values_kept_ || can_read ? Kind::Numbers : Kind::Errors;
 }
 

@@ -1,6 +1,7 @@
 #include "crash_run_recorder.h"
 #include "training_run_scores_json.h"
 #include "debug_run_paths.h"
+#include "path_text.h"
 #include "probe_diagnostics.h"
 #include "atomic_json_file.h"
 #include "trace_stamp.h"
@@ -221,7 +222,6 @@ void CrashRunRecorder::StartTrainingRun(const TrainingConfiguration& config,
     metric_ = RunMetric::Unknown;
     last_train_ = {};
     domain_ = DomainName(config.preprocessing_domain);
-    file_path_ = CurrentRunPath().string();
     panel_events_.clear();
     active_ = true;
 
@@ -432,7 +432,7 @@ std::optional<CrashRunSummary> CrashRunRecorder::LoadLastRun() {
         summary.accuracy = j.value("accuracy", kNoAccuracy);
         summary.metric = ParseRunMetric(j.value("metric", ""));
         summary.last_train = j.value("last_train", RunScore{});
-        summary.file_path = path.string();
+        summary.file_path = PathText(path);
         summary.terminal_reason = j.value("terminal_reason", "");
         summary.failure_reason = j.value("failure_reason", "");
         summary.checkpoint_used = j.value("checkpoint_used", "");
@@ -457,7 +457,7 @@ std::optional<CrashRunSummary> CrashRunRecorder::LoadLastRun() {
         }
         return summary;
     } catch (const std::exception& e) {
-        spdlog::warn("CrashRunRecorder: failed to load {}: {}", path.string(), e.what());
+        spdlog::warn("CrashRunRecorder: failed to load {}: {}", PathText(path), e.what());
         return std::nullopt;
     }
 }

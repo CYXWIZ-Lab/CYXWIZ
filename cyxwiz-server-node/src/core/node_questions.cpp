@@ -61,14 +61,21 @@ std::string AskBeforeOtherServer(const NodeStatus& node, const std::string& serv
            "Then you sign in at the new server.";
 }
 
-std::string AskBeforeSignOut(const NodeStatus& node) {
+std::string AskBeforeSignOut(const NodeStatus& node, bool has_open_devices) {
     return (node.state == NodeState::Training ? kSomebody + CostOfLeaving() + Instead(node) + " " : "") +
            "Nobody can reserve this machine any more, and it leaves the devices of your account. What you lend stays chosen "
-           "for the next sign-in.";
+           "for the next sign-in" + (has_open_devices ? ", but for devices on which jobs are not closed in." : ".");
 }
 
 std::string AskBeforeLendingNothing(const NodeStatus& node) {
     return node.state == NodeState::Training ? kSomebody + CostOfLeaving() + Instead(node) : "";
+}
+
+// Only Windows closes jobs in, so that only there one can be asked not to
+std::string AskBeforeOpenJobs(const std::string& device) {
+    return "A job on the " + device + " runs with all the rights of your Windows account. A job that somebody made for it can "
+           "read, change and delete your files, and use your network.\n\n"
+           "Say yes only when you trust everybody who can reserve this machine.";
 }
 
 std::string AskBeforeStopJob(const std::string& job) {

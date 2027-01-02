@@ -4,6 +4,7 @@
 #include "graph_compiler.h"
 #include "async_task_manager.h"
 #include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <memory>
 #include <functional>
@@ -11,6 +12,11 @@
 #include <thread>
 
 namespace cyxwiz {
+
+// What a test reads, in words (TestingMetrics::tested_model and tested_dataset).
+struct TestedWords {
+    std::string model, dataset;
+};
 
 /**
  * TestManager - Centralized manager for model testing sessions
@@ -33,11 +39,17 @@ public:
     // Get current testing metrics (thread-safe)
     TestingMetrics GetCurrentMetrics() const;
 
-    // Get results from last completed test
-    const TestingMetrics& GetLastResults() const { return last_results_; }
+    // Published on the main thread. Keep the snapshot, rather than the
+    // borrowed reference, for work that can outlive the next publication.
+    const TestingMetrics& GetLastResults() const {
+        static const TestingMetrics empty;
+        return last_results_ ? *last_results_ : empty;
+    }
+    std::shared_ptr<const TestingMetrics> GetLastResultsSnapshot() const { return last_results_; }
+    uint64_t LastResultsSerial() const { return last_results_serial_; }
 
     // Check if we have results from a completed test
-    bool HasResults() const { return has_results_; }
+    bool HasResults() const { return static_cast<bool>(last_results_); }
 
     // Quick test (TOFIX129 G3): the next test stops after this many batches.
     void SetNextRunBatchLimit(int batches) { next_run_batch_limit_ = batches; }
@@ -49,6 +61,7 @@ public:
      * @param model Optional pre-trained model (if nullptr, builds from config)
      * @param trained The run that trained the model, when it is kept
      *        (TestExecutor::SetTrainedRun); nullopt for a model loaded from a file
+     * @param tested What is tested, in words, for its results (TestingMetrics)
      * @return true if testing started, false if already testing
      */
     bool StartTesting(
@@ -58,7 +71,8 @@ public:
         std::shared_ptr<IExecutableModel> model = nullptr,
         TestCompleteCallback on_complete = nullptr,
         std::optional<ProcessDeviceSelection> model_device = std::nullopt,
-        std::optional<TrainedRun> trained = std::nullopt
+        std::optional<TrainedRun> trained = std::nullopt,
+        TestedWords tested = {}
     );
 
     /**
@@ -89,7 +103,8 @@ private:
     void TestingThreadFunc(
         std::unique_ptr<TestExecutor> executor,
         int batch_size,
-        TestCompleteCallback on_complete
+        TestCompleteCallback on_complete,
+        TestedWords tested
     );
 
     std::atomic<bool> is_testing_{false};
@@ -101,13 +116,16 @@ private:
     int next_run_batch_limit_ = 0;  // consumed by the next Start*; 0 = full test
     std::unique_ptr<std::thread> testing_thread_;
 
-    // Cached metrics for thread-safe access
+    // Each tracking task holds only its own progress fields. The worker,
+    // last-result cache and queued callbacks share an immutable final result.
+    struct RunProgress;
     mutable std::mutex metrics_mutex_;
-    TestingMetrics cached_metrics_;
+    std::shared_ptr<RunProgress> progress_;
+    std::shared_ptr<const TestingMetrics> completed_;
 
     // Last completed test results
-    TestingMetrics last_results_;
-    bool has_results_ = false;
+    std::shared_ptr<const TestingMetrics> last_results_;
+    uint64_t last_results_serial_ = 0;
 
     // Callbacks
     TestingStartCallback on_testing_start_;

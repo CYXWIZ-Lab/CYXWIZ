@@ -649,6 +649,7 @@ private:
     bool show_device_selection_error_ = false;
     std::string device_selection_error_;
     std::string device_inventory_notice_;
+    std::string verification_start_error_;
     std::vector<int> device_selection_recommendation_indices_;
     bool devices_initialized_ = false;
     struct CachedDevice {

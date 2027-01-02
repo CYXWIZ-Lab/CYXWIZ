@@ -372,6 +372,11 @@ public:
     const TrainingConfiguration& GetConfig() const { return config_; }
 
 private:
+    // The manager owns its executor exclusively. After the blocking Test
+    // returns (or unwinds), it consumes the result before destroying it.
+    friend class TestManager;
+    TestingMetrics TakeMetrics();
+
     TrainingConfiguration config_;
     TestRoleBuilder test_role_;
     // A row id's file (images), from the built test role.

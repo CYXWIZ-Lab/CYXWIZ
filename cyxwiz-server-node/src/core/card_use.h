@@ -14,7 +14,7 @@ namespace cyxwiz::servernode::core {
 struct CardUse {
     float all = 0.0f;  // its busiest engine, as the Task Manager says it
     // For graphics and computing only: a video or a copy takes nothing from a training
-    float node = 0.0f;    // this program
+    float node = 0.0f;    // this program and those that train its jobs
     float others = 0.0f;  // all other programs together
     std::uint32_t busiest = 0;  // the process of those that uses the most; 0: none
 };
@@ -24,8 +24,8 @@ struct EngineUse {
     std::string name;
     double percent = 0.0;
 };
-// `card`: "luid_0x00000000_0x0000C787_"; `node`: the process that is the node
-CardUse UseOf(const std::vector<EngineUse>& lines, const std::string& card, std::uint32_t node);
+// `card`: "luid_0x00000000_0x0000C787_"; `node`: the processes that are the node
+CardUse UseOf(const std::vector<EngineUse>& lines, const std::string& card, const std::vector<std::uint32_t>& node);
 
 class CardCounters {
 public:

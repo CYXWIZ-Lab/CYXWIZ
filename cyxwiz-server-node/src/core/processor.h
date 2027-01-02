@@ -13,8 +13,8 @@ int ProcessorCores();         // each runs one thread or two; what the system do
 // Whether this system can keep a program to some of the threads. macOS cannot.
 bool CanLimitThreads();
 
-// Keeps this process, and the programs it starts from now on, to `threads` of
-// the processor's threads; 0 or more than it has: all of them. Counts at once.
+// Keeps this process, the programs that train its jobs and those it starts from now on, to
+// `threads` of the processor's threads; 0 or more than it has: all of them. Counts at once.
 // Returns what went wrong; empty: it is done.
 std::string UseThreads(int threads);
 int UsedThreads();  // how many this process may use now

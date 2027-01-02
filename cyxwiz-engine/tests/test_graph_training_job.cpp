@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <optional>
 #include <mutex>
+#include <new>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -705,8 +706,8 @@ int main() {
         using cyxwiz::TrainingFailureKind;
         Check(ClassifyTrainingFailure("ArrayFire Exception (Device out of memory:101)") == TrainingFailureKind::OutOfMemory,
               "an ArrayFire allocation failure is out of memory");
-        Check(ClassifyTrainingFailure("[CW-T-0501] Training failed. Detail: bad allocation") == TrainingFailureKind::OutOfMemory,
-              "the C++ library's own words for no memory (std::bad_alloc on Windows) are out of memory");
+        Check(ClassifyTrainingFailure(std::bad_alloc().what()) == TrainingFailureKind::OutOfMemory,
+              "no memory for the program itself is out of memory, as each system words it");
         Check(ClassifyTrainingFailure("device_preflight_failed: This route has no retained qualification evidence") ==
                   TrainingFailureKind::DeviceError,
               "a failed device preflight is a device error");

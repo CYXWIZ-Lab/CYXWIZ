@@ -3,6 +3,7 @@
 // the window and the commands ask the node.
 #pragma once
 
+#include "core/path_trial.h"
 #include "core/secret_file.h"
 
 #include <chrono>
@@ -27,6 +28,7 @@ struct ChosenDevice {
     std::uint64_t memory_lent_mb = 0;
     int cores_lent = 0;
     int priority = 0;
+    bool not_closed_in = false;  // lent also where jobs on it cannot be closed in
     bool operator==(const ChosenDevice&) const = default;
 };
 
@@ -55,6 +57,7 @@ struct NodeMemory {
     bool takes_part = false;
     std::int64_t offline_since = 0;  // by its owner's choice, who still lends it (Unix time); 0: not
     std::vector<ChosenDevice> devices;  // in the order the owner sees them
+    PathTrials trials;                  // which paths of this machine train closed in
     // This machine in its owner's account, at the accounts service
     std::string machine_id;
     std::string machine_key;      // renews the sign-in; empty: not registered there
@@ -74,7 +77,7 @@ public:
     ~NodeMemoryFile() { Finish(); }
 
     // Reads the file. What the node got at another server, or from another accounts
-    // service, is for those alone: only the choice of devices and the models are kept
+    // service, is for those alone: only what it knows of this machine and the models are kept
     // then, in the file after Save(). A file from before `accounts` was in it belongs to the ones
     // given here.
     NodeMemory Load(const std::string& server, const std::string& accounts);

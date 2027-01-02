@@ -372,7 +372,8 @@ void NodeMetadataRegistry::Initialize() {
     // Load template nodes from JSON files: resources/ beside the executable
     // (never the working folder, which a script run moves).
     const std::filesystem::path templates_path = core::ExecutableDirectory() / "resources" / "node_templates";
-    if (std::filesystem::exists(templates_path)) {
+    std::error_code not_open;  // the program of a node's job may be kept from looking there
+    if (std::filesystem::is_directory(templates_path, not_open)) {
         LoadTemplates(templates_path.string());
     }
 

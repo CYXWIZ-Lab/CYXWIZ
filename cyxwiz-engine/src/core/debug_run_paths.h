@@ -25,9 +25,13 @@ inline std::optional<std::filesystem::path>& TestRootOverride() {
 inline std::filesystem::path DefaultRoot() {
     // A test run (or anyone) can point run records elsewhere, so tests never
     // write the user's last training trace or debug runs.
-    if (const char* overridden = std::getenv("CYXWIZ_DEBUG_RUN_ROOT"); overridden && *overridden) {
-        return std::filesystem::path(overridden);
-    }
+#ifdef _WIN32
+    // Also a folder with letters that the system's code page lacks
+    const wchar_t* overridden = _wgetenv(L"CYXWIZ_DEBUG_RUN_ROOT");
+#else
+    const char* overridden = std::getenv("CYXWIZ_DEBUG_RUN_ROOT");
+#endif
+    if (overridden && *overridden) return std::filesystem::path(overridden);
     // The Engine's state folder (user_folders.h); empty when unknown.
     return UserFile(EngineStateDir(), "debug_runs");
 }

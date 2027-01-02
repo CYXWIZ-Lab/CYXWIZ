@@ -1,11 +1,13 @@
 #include "test_evaluation_tables.h"
 
 #include "test_results_presentation.h"
+#include "test_regression_rows.h"
 
 #include <arrow/api.h>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace cyxwiz {
 
@@ -28,16 +30,27 @@ std::shared_ptr<arrow::Table> Make(std::vector<std::shared_ptr<arrow::Field>> fi
 }
 
 // One test row's dataset row, counted from 1 as the Table Viewer counts.
-void AppendDatasetRow(arrow::Int64Builder& rows, const TestingMetrics& m, size_t i, size_t samples) {
-    if (m.row_ids.size() == samples) (void)rows.Append(m.row_ids[i] + 1);
-    else (void)rows.AppendNull();
+bool AppendDatasetRow(arrow::Int64Builder& rows, const TestingMetrics& m, size_t i, size_t samples, std::string& error) {
+    const int64_t id = m.row_ids.size() == samples ? m.row_ids[i] : -1;
+    if (id == (std::numeric_limits<int64_t>::max)()) {
+        error = "The one-based dataset row exceeds the Int64 range of the evaluation table.";
+        return false;
+    }
+    const auto status = id < 0 ? rows.AppendNull() : rows.Append(id + 1);
+    if (!status.ok()) error = status.ToString();
+    return status.ok();
 }
 
 }  // namespace
 
 bool BuildTestEvaluationTables(const TestingMetrics& m, size_t worst_rows, TestEvaluationTables& out, std::string& error) {
     out = {};
-    const test_report::View view = test_report::BuildView(m, nullptr);
+    const auto regression = test_report::KeptRegressionRows(m);
+    if (regression.problem || !regression.FitsView()) {
+        error = regression.problem ? regression.problem : "Too many regression rows for the test results ranking.";
+        return false;
+    }
+    std::vector<int> worst;
 
     arrow::StringBuilder metric;
     arrow::DoubleBuilder value;
@@ -48,12 +61,8 @@ bool BuildTestEvaluationTables(const TestingMetrics& m, size_t worst_rows, TestE
     if (m.regression_mode) {
         add("mae", m.test_mae);
         add("rmse", m.test_rmse);
-        const size_t n = m.regression_truth.size();
-        if (n && n == m.regression_predictions.size()) {
-            double bias = 0.0;
-            for (size_t i = 0; i < n; ++i) bias += static_cast<double>(m.regression_predictions[i]) - m.regression_truth[i];
-            add("bias", bias / static_cast<double>(n));
-        }
+        const double bias = test_report::RankRegressionRows(m, regression, worst_rows, worst);
+        if (std::isfinite(bias)) add("bias", bias);
     } else {
         add("accuracy", m.test_accuracy);
         add("macro_precision", m.macro_precision);
@@ -102,19 +111,27 @@ bool BuildTestEvaluationTables(const TestingMetrics& m, size_t worst_rows, TestE
     // Worst rows, in the panel's order.
     arrow::Int64Builder dataset_rows;
     if (m.regression_mode) {
-        arrow::DoubleBuilder truth, predicted, errors;
-        const size_t width = static_cast<size_t>(std::max(m.regression_width, 0));
-        const size_t samples = width ? m.regression_truth.size() / width : 0;
-        arrow::DoubleBuilder row_errors;
-        for (size_t r = 0; r < view.largest_errors.size() && r < worst_rows; ++r) {
-            const size_t i = static_cast<size_t>(view.largest_errors[r]);
-            AppendDatasetRow(dataset_rows, m, i, samples ? samples : m.row_errors.size());
-            if (!m.row_errors.empty()) (void)row_errors.Append(m.row_errors[i]);
-            if (samples == 0) continue;  // its values were not kept
-            const double y = m.regression_truth[i * width], p = m.regression_predictions[i * width];
-            (void)truth.Append(y);
-            (void)predicted.Append(p);
-            (void)errors.Append(p - y);
+        // A model whose answer is a row of numbers has an error a row, and may not
+        // have kept the values.
+        const bool own = !m.row_errors.empty();
+        const size_t samples = own ? m.row_errors.size() : regression.count;
+        const bool values = regression.count == samples;
+        arrow::DoubleBuilder row_errors, truth, predicted, errors;
+        const auto add_number = [](arrow::DoubleBuilder& to, double number) {
+            return (std::isfinite(number) ? to.Append(number) : to.AppendNull()).ok();
+        };
+        for (int row : worst) {
+            const size_t i = static_cast<size_t>(row);
+            if (!AppendDatasetRow(dataset_rows, m, i, samples, error)) return false;
+            bool built = !own || add_number(row_errors, m.row_errors[i]);
+            if (values) {
+                const double y = m.regression_truth[i * regression.width], p = m.regression_predictions[i * regression.width];
+                built = built && add_number(truth, y) && add_number(predicted, p) && add_number(errors, p - y);
+            }
+            if (!built) {
+                error = "A regression result column could not be built.";
+                return false;
+            }
         }
         std::vector<std::shared_ptr<arrow::Field>> fields{arrow::field("dataset_row", arrow::int64())};
         std::vector<std::shared_ptr<arrow::Array>> columns{Finish(dataset_rows)};
@@ -122,20 +139,21 @@ bool BuildTestEvaluationTables(const TestingMetrics& m, size_t worst_rows, TestE
             fields.push_back(arrow::field(name, arrow::float64()));
             columns.push_back(Finish(of));
         };
-        if (!m.row_errors.empty()) column("row_error", row_errors);
-        if (samples > 0 || m.row_errors.empty()) {
+        if (own) column("row_error", row_errors);
+        if (values) {
             column("true", truth);
             column("predicted", predicted);
             column("error", errors);
         }
         out.worst_rows = Make(std::move(fields), std::move(columns), error);
     } else {
+        const auto view = test_report::BuildView(m, nullptr);
         arrow::StringBuilder truth, predicted;
         arrow::DoubleBuilder confidence;
         const size_t samples = std::min(m.predictions.size(), m.ground_truth.size());
         for (size_t r = 0; r < view.mistakes.size() && r < worst_rows; ++r) {
             const size_t i = static_cast<size_t>(view.mistakes[r]);
-            AppendDatasetRow(dataset_rows, m, i, samples);
+            if (!AppendDatasetRow(dataset_rows, m, i, samples, error)) return false;
             (void)truth.Append(test_report::ClassName(m, m.ground_truth[i]));
             (void)predicted.Append(test_report::ClassName(m, m.predictions[i]));
             (void)confidence.Append(i < m.confidences.size() ? m.confidences[i] : std::nan(""));

@@ -72,8 +72,8 @@ flowchart TB
 - **Secrets stay on each machine**, readable by their owner only: the
   central server's ticket key, storage node keys and access secrets, sign-in files. Never in
   a repository, never in a log or a screenshot.
-- **Keep the lab private.** Jobs run without a sandbox and the traffic to a
-  node is not encrypted; see
+- **Keep the lab private.** Jobs run without a sandbox on Linux and macOS, and
+  the traffic to a node is not encrypted; see
   [Security notes](../server-and-cloud/security.md). Do not forward lab
   ports from the internet.
 - **Keep machine details out of shared files.** Host names, addresses,

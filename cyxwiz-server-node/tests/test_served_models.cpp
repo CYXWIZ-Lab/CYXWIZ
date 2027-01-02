@@ -914,6 +914,19 @@ TEST_CASE("Models take their memory out of what is lent", "[served_models][lent_
     }();
     REQUIRE(needs > 0);
 
+    SECTION("on one card, also through a path that is not lent any more") {
+        Lent lent(4000, 2000);
+        core::SetNodeDeviceMemory({{DeviceType::CUDA, 0, 4000 * kMegabyte, "NVIDIA GeForce GTX 1050 Ti", true},
+                                   {DeviceType::OPENCL, 0, 6000 * kMegabyte, "Intel(R) UHD Graphics 630", true},
+                                   {DeviceType::OPENCL, 1, 4000 * kMegabyte, "NVIDIA_GeForce_GTX_1050_Ti", true}});
+        core::SetLentPaths({{DeviceType::CUDA, 0, true, 4000}, {DeviceType::OPENCL, 1, true, 4000}});
+        CHECK(core::TakeForModel({"one", DeviceType::CUDA, 0, 900 * kMegabyte}, 0).empty());
+        CHECK(core::RoomOn(DeviceType::OPENCL, 1, 0).Free() == (4000 - 900) * kMegabyte);
+        core::SetLentPaths({{DeviceType::OPENCL, 1, true, 4000}});  // CUDA does not work closed in
+        CHECK(core::RoomOn(DeviceType::OPENCL, 1, 0).Free() == (4000 - 900) * kMegabyte);
+        CHECK(core::RoomOn(DeviceType::OPENCL, 0, 0).Free() == 6000 * kMegabyte);
+        core::GiveBackOfModel("one");
+    }
     SECTION("all together, no more than their owner allows") {
         const core::ModelClaim one{"one", DeviceType::CPU, 0, 900 * kMegabyte}, two{"two", DeviceType::CPU, 0, 700 * kMegabyte};
         Lent lent(6048);

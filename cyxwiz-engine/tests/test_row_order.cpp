@@ -5,6 +5,7 @@
 // Pure: no device, no files.
 
 #include "core/class_balance.h"
+#include "core/gcc_diagnostics.h"
 #include "core/row_order.h"
 #include "cyxwiz/portable_random.h"
 

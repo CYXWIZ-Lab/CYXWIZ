@@ -76,11 +76,14 @@ flowchart TB
   end
   subgraph NODE[Worker machine]
     D[cyxwiz-server-daemon]
+    J[cyxwiz-node-job<br/>one for each job]
     G[cyxwiz-server-gui<br/>GUI or TUI]
     TC2[cyxwiz-training-core]
     B2[(cyxwiz-backend)]
     G <-->|DaemonService, IPC on localhost| D
-    D --- TC2 --- B2
+    D <-->|node_job.proto, stdin and stdout| J
+    D --- TC2
+    J --- TC2 --- B2
   end
   S[CyxWiz server<br/>gRPC + HTTP sign-in API]
   C[CyxCloud gateway]
@@ -97,7 +100,8 @@ flowchart TB
 | `cyxwiz-backend` | Shared library: tensors on ArrayFire, layers, losses, optimizers, algorithms, devices, neural providers | `cyxwiz-backend/` |
 | `cyxwiz-training-core` | Static library shared by the Engine and the node: compiler, executors, batchers, checkpoints | `cmake/CyxWizTrainingCore.cmake` |
 | `pycyxwiz` | pybind11 module over the backend, used by scripts and Python nodes | `cyxwiz-backend/python/` |
-| `cyxwiz-server-daemon` | The worker process: job execution, deployment, inference, HTTP API, IPC | `cyxwiz-server-node/` |
+| `cyxwiz-server-daemon` | The worker process: takes and watches jobs, deployment, inference, HTTP API, IPC | `cyxwiz-server-node/` |
+| `cyxwiz-node-job` | Trains one job for the daemon, which starts it for that job. It opens no port and is given nothing of the node's sign-in; on Windows it runs in an AppContainer | `cyxwiz-server-node/` |
 | `cyxwiz-server-gui` | The operator's front end, a GUI or a terminal UI, talking to the daemon over IPC | `cyxwiz-server-node/` |
 | `cyxwiz-node` | The same for a terminal and for scripts: one command each time | `cyxwiz-server-node/` |
 | `cyxwiz-installer` | Installs the Engine and manages GPU packs | `cmake/CyxWizInstallerTargets.cmake` |

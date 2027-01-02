@@ -1,0 +1,145 @@
+// node_job.proto - What the server node and the program that trains one job for it
+// (cyxwiz-node-job) say to each other, over that program's stdin and stdout. It never
+// goes over a network, and both programs come from the same build.
+//
+// Each message comes after its length: four bytes, the lowest first. Text and paths are
+// `bytes`: what a system says of an error need not be UTF-8.
+
+syntax = "proto3";
+
+package cyxwiz.nodejob;
+
+option cc_enable_arenas = true;
+
+// What the node says
+message ToJob {
+    oneof said {
+        TrainingJob job = 1;       // after `ready`, once
+        Orders orders = 2;         // at any time after the job
+        Answer answer = 3;         // to memory_needed and checkpoint_written
+        SaveModel save_model = 4;  // after `ended`, once at most
+    }
+}
+
+// What the program says. In this order: ready, route_active, memory_needed (not always),
+// started, then batch, epoch and checkpoint_written as they come, ended, and model_written
+// when it was asked for the model. `ended` can come at any time after the job.
+message FromJob {
+    oneof said {
+        Ready ready = 1;
+        RouteActive route_active = 2;
+        MemoryNeeded memory_needed = 3;  // it waits for the answer
+        Started started = 4;
+        Batch batch = 5;
+        Epoch epoch = 6;
+        CheckpointWritten checkpoint_written = 7;  // it waits for the answer
+        Ended ended = 8;
+        ModelWritten model_written = 9;
+    }
+}
+
+message TrainingJob {
+    bytes graph_json = 1;
+    repeated DataFile data_files = 2;
+    int32 epochs = 3;      // 0: the graph's
+    int32 batch_size = 4;  // 0: the graph's
+    bytes checkpoint_folder = 5;
+    int32 checkpoint_every_steps = 6;  // 0: at the end of an epoch only
+    Route route = 7;  // none: the program chooses, as the node does at its start
+    // How the node trains on this computer: what its device check found (the JSON of that
+    // file) and the policy its owner chose (the number of ExecutionPolicy)
+    bytes verified_routes_json = 8;
+    optional int32 execution_policy = 9;
+    string log_level = 10;
+    // No job: it takes one step of the node's own small training on `route`, which shows whether
+    // jobs can train there as this program was started. Nothing else counts then.
+    bool is_trial = 11;
+}
+
+message DataFile {
+    bytes dataset_name = 1;
+    bytes path = 2;
+}
+
+message Route {
+    int32 device_type = 1;  // the number of DeviceType
+    int32 device_id = 2;
+    bytes physical_fingerprint = 3;  // empty: not known
+}
+
+// All of them each time
+message Orders {
+    bool stop = 1;
+    bool stop_with_checkpoint = 2;
+    bool pause = 3;
+}
+
+message Answer {
+    bool go_on = 1;
+    // Why not
+    int32 failure = 2;  // the number of TrainingFailureKind
+    bytes reason = 3;
+}
+
+message SaveModel {
+    bytes file = 1;
+}
+
+message Ready {
+    string problem = 1;  // why it cannot train here, though it runs
+}
+
+message RouteActive {}
+
+message MemoryNeeded {
+    uint64 bytes_needed = 1;
+}
+
+message Started {
+    int32 epochs = 1;
+    int32 batch_size = 2;
+}
+
+message Batch {
+    int32 epoch = 1;
+    int32 batch = 2;
+    int32 batches = 3;  // of an epoch
+}
+
+message Epoch {
+    int32 epoch = 1;
+    optional float loss = 2;  // none: it came to no number
+    float accuracy = 3;       // below 0: not known
+    optional float validation_loss = 4;
+    optional float validation_accuracy = 5;
+}
+
+message CheckpointWritten {
+    int32 epoch = 1;
+    int32 next_batch = 2;    // 0: the epoch is done
+    string model_sha256 = 3;  // empty: not known
+}
+
+message Ended {
+    enum How {
+        FAILED = 0;
+        FINISHED = 1;
+        STOPPED = 2;  // as the node told it
+    }
+    How how = 1;
+    int32 failure = 2;  // the number of TrainingFailureKind
+    bytes error = 3;
+    double prepare_seconds = 4;
+    double train_seconds = 5;
+    int64 batches_trained = 6;
+    int64 samples_trained = 7;
+    int32 tokens_per_sample = 8;
+    // The last epoch it knows the loss of: its checkpoint's, when it had none of its own to train
+    int32 last_epoch = 9;
+    optional float last_loss = 10;
+    optional float last_accuracy = 11;
+}
+
+message ModelWritten {
+    bytes problem = 1;  // empty: it is there
+}

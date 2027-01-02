@@ -1,6 +1,7 @@
 #include "test_results_export.h"
 
 #include "test_results_presentation.h"
+#include "test_regression_rows.h"
 
 #include <nlohmann/json.hpp>
 
@@ -115,6 +116,8 @@ double RiskNumber(double risk) {
 }  // namespace
 
 bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::string* error) {
+    const auto regression = test_report::KeptRegressionRows(m);
+    if (regression.problem) return Fail(error, regression.problem);
     std::ostringstream out;
     out << std::setprecision(6);
     out << "Test Results Summary\nMetric,Value\n";
@@ -178,10 +181,8 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
         }
     }
     // A regression's kept rows: true and predicted per target.
-    const size_t width = static_cast<size_t>(std::max(m.regression_width, 0));
-    if (m.regression_mode && width > 0 && !m.regression_truth.empty() &&
-        m.regression_truth.size() == m.regression_predictions.size()) {
-        const size_t rows = m.regression_truth.size() / width;
+    if (regression.count) {
+        const size_t rows = regression.count, width = regression.width;
         const bool by_dataset = m.row_ids.size() == rows;
         out << "\nRows\nIndex" << (by_dataset ? ",Dataset row" : "");
         for (size_t k = 0; k < width; ++k) {
@@ -192,12 +193,23 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
         out << (own_errors ? ",Row error\n" : "\n");
         for (size_t i = 0; i < rows; ++i) {
             out << i;
-            if (by_dataset) out << "," << DatasetRowNumber(m.row_ids[i]);
+            if (by_dataset) {
+                out << ",";
+                if (m.row_ids[i] >= 0) out << DatasetRowNumber(m.row_ids[i]);
+            }
             for (size_t k = 0; k < width; ++k) {
                 const float y = m.regression_truth[i * width + k], p = m.regression_predictions[i * width + k];
-                out << "," << y << "," << p << "," << (p - y);
+                out << ",";
+                if (std::isfinite(y)) out << Shortest(y);
+                out << ",";
+                if (std::isfinite(p)) out << Shortest(p);
+                out << ",";
+                if (std::isfinite(y) && std::isfinite(p)) out << Shortest(static_cast<double>(p) - y);
             }
-            if (own_errors) out << "," << m.row_errors[i];
+            if (own_errors) {
+                out << ",";
+                if (std::isfinite(m.row_errors[i])) out << Shortest(m.row_errors[i]);
+            }
             out << "\n";
         }
     } else if (m.regression_mode && !m.row_errors.empty()) {
@@ -206,8 +218,13 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
         out << "\nRows\nIndex" << (by_dataset ? ",Dataset row" : "") << ",Row error\n";
         for (size_t i = 0; i < m.row_errors.size(); ++i) {
             out << i;
-            if (by_dataset) out << "," << DatasetRowNumber(m.row_ids[i]);
-            out << "," << m.row_errors[i] << "\n";
+            if (by_dataset) {
+                out << ",";
+                if (m.row_ids[i] >= 0) out << DatasetRowNumber(m.row_ids[i]);
+            }
+            out << ",";
+            if (std::isfinite(m.row_errors[i])) out << Shortest(m.row_errors[i]);
+            out << "\n";
         }
     }
     // A time-to-event model's rows: each row's risk.
@@ -224,6 +241,8 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
 }
 
 bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std::string* error) {
+    const auto regression = test_report::KeptRegressionRows(m);
+    if (regression.problem) return Fail(error, regression.problem);
     nlohmann::json j;
     j["objective"] = Objective(m);
     j["quick_test"] = m.partial;
@@ -258,29 +277,34 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
         j["total_target_values"] = m.total_target_values;
         j["mae"] = m.test_mae;
         j["rmse"] = m.test_rmse;
-        const size_t width = static_cast<size_t>(std::max(m.regression_width, 0));
-        if (width > 0 && !m.regression_truth.empty() && m.regression_truth.size() == m.regression_predictions.size()) {
-            const size_t rows = m.regression_truth.size() / width;
-            nlohmann::json out_rows = nlohmann::json::array();
+        if (regression.count) {
+            const size_t rows = regression.count, width = regression.width;
+            nlohmann::json::array_t out_rows;
+            out_rows.reserve(rows);
             for (size_t i = 0; i < rows; ++i) {
-                nlohmann::json row = {
-                    {"true", std::vector<float>(m.regression_truth.begin() + static_cast<std::ptrdiff_t>(i * width),
-                                                m.regression_truth.begin() + static_cast<std::ptrdiff_t>((i + 1) * width))},
-                    {"predicted", std::vector<float>(m.regression_predictions.begin() + static_cast<std::ptrdiff_t>(i * width),
-                                                     m.regression_predictions.begin() + static_cast<std::ptrdiff_t>((i + 1) * width))}};
+                auto& row = out_rows.emplace_back();
+                nlohmann::json::array_t truth, predicted;
+                truth.reserve(width);
+                predicted.reserve(width);
+                for (size_t k = 0; k < width; ++k) {
+                    truth.emplace_back(m.regression_truth[i * width + k]);
+                    predicted.emplace_back(m.regression_predictions[i * width + k]);
+                }
+                row["true"] = std::move(truth);
+                row["predicted"] = std::move(predicted);
                 if (m.row_errors.size() == rows) row["row_error"] = m.row_errors[i];
-                if (m.row_ids.size() == rows) row["dataset_row"] = DatasetRowNumber(m.row_ids[i]);
-                out_rows.push_back(std::move(row));
+                if (m.row_ids.size() == rows && m.row_ids[i] >= 0) row["dataset_row"] = DatasetRowNumber(m.row_ids[i]);
             }
-            j["rows"] = out_rows;
+            j["rows"] = std::move(out_rows);
         } else if (!m.row_errors.empty()) {
-            nlohmann::json out_rows = nlohmann::json::array();
+            nlohmann::json::array_t out_rows;
+            out_rows.reserve(m.row_errors.size());
             for (size_t i = 0; i < m.row_errors.size(); ++i) {
-                nlohmann::json row = {{"row_error", m.row_errors[i]}};
-                if (m.row_ids.size() == m.row_errors.size()) row["dataset_row"] = DatasetRowNumber(m.row_ids[i]);
-                out_rows.push_back(std::move(row));
+                auto& row = out_rows.emplace_back();
+                row["row_error"] = m.row_errors[i];
+                if (m.row_ids.size() == m.row_errors.size() && m.row_ids[i] >= 0) row["dataset_row"] = DatasetRowNumber(m.row_ids[i]);
             }
-            j["rows"] = out_rows;
+            j["rows"] = std::move(out_rows);
         }
     } else if (m.Classifies()) {
         j["accuracy"] = m.test_accuracy;
@@ -382,9 +406,7 @@ size_t RowPredictionRows(const TestingMetrics& m, RowPrediction kind) {
     switch (kind) {
         case RowPrediction::Value:
             if (m.time_to_event_mode) return m.risks.size();
-            if (m.regression_mode && m.regression_width > 0)
-                return m.regression_predictions.size() / static_cast<size_t>(m.regression_width);
-            return 0;
+            return test_report::KeptRegressionRows(m).count;
         case RowPrediction::Class: return m.Classifies() ? m.predictions.size() : 0;
         case RowPrediction::Probability:
             return m.Classifies() && m.probability_classes > 0
@@ -404,6 +426,9 @@ std::string RowPredictionsProblem(const TestingMetrics& m, RowPrediction kind) {
     // A graph that reads several inputs keeps no per-row results, but a
     // time-to-event model's risks and rows come from its C-index pass.
     if (!m.rows_note.empty() && !m.time_to_event_mode) return m.rows_note;
+    if (m.regression_mode && !m.time_to_event_mode) {
+        if (const auto regression = test_report::KeptRegressionRows(m); regression.problem) return regression.problem;
+    }
     const size_t rows = RowPredictionRows(m, kind);
     if (rows == 0) {
         if (kind == RowPrediction::Probability)
@@ -429,15 +454,14 @@ std::string DefaultRowIdColumn(const std::vector<std::string>& columns, const st
     return {};
 }
 
-std::string RowPredictionsCsv(const TestingMetrics& m, RowPrediction kind, const std::string& id_column,
-                              const std::vector<std::string>& ids, size_t max_rows) {
-    if (!RowPredictionsProblem(m, kind).empty()) return {};
-    const size_t rows = RowPredictionRows(m, kind);
-    const size_t shown = max_rows == 0 ? rows : std::min(rows, max_rows);
-    // Every row's ID, or (a preview) at least the shown rows'.
-    if (max_rows == 0 ? ids.size() != rows : ids.size() < shown) return {};
+// Validate values while writing the requested rows. A live preview must not
+// scan millions of predictions every frame. A full export checks every row
+// before opening the destination.
+static std::string FormatRowPredictions(const TestingMetrics& m, RowPrediction kind, const std::string& id_column,
+                                        const std::vector<std::string>& ids, size_t shown, std::string* error) {
     std::string out = Field(id_column.empty() ? std::string("id") : id_column);
-    const size_t width = kind == RowPrediction::Value && m.regression_mode ? static_cast<size_t>(m.regression_width) : 1;
+    const size_t width = kind == RowPrediction::Value && m.regression_mode && !m.time_to_event_mode
+                             ? static_cast<size_t>(m.regression_width) : 1;
     const size_t classes = static_cast<size_t>(std::max(m.probability_classes, 0));
     if (kind == RowPrediction::Probability && classes > 2) {
         for (size_t k = 0; k < classes; ++k) out += "," + Field(ClassLabel(m, static_cast<int>(k)));
@@ -452,8 +476,18 @@ std::string RowPredictionsCsv(const TestingMetrics& m, RowPrediction kind, const
         switch (kind) {
             case RowPrediction::Value:
                 if (m.time_to_event_mode) out += "," + RiskText(m.risks[i]);
-                else
-                    for (size_t k = 0; k < width; ++k) out += "," + Shortest(m.regression_predictions[i * width + k]);
+                else {
+                    for (size_t k = 0; k < width; ++k) {
+                        const float prediction = m.regression_predictions[i * width + k];
+                        if (!std::isfinite(prediction)) {
+                            Fail(error, "regression prediction at test row " + std::to_string(i + 1) +
+                                        ", target " + std::to_string(k + 1) +
+                                        " is not finite. Check the model output and run the test again.");
+                            return {};
+                        }
+                        out += "," + Shortest(prediction);
+                    }
+                }
                 break;
             case RowPrediction::Class: out += "," + Field(ClassLabel(m, m.predictions[i])); break;
             case RowPrediction::Probability:
@@ -465,6 +499,16 @@ std::string RowPredictionsCsv(const TestingMetrics& m, RowPrediction kind, const
         out += "\n";
     }
     return out;
+}
+
+std::string RowPredictionsCsv(const TestingMetrics& m, RowPrediction kind, const std::string& id_column,
+                              const std::vector<std::string>& ids, size_t max_rows) {
+    if (!RowPredictionsProblem(m, kind).empty()) return {};
+    const size_t rows = RowPredictionRows(m, kind);
+    const size_t shown = max_rows == 0 ? rows : std::min(rows, max_rows);
+    // Every row's ID, or (a preview) at least the shown rows'.
+    if (max_rows == 0 ? ids.size() != rows : ids.size() < shown) return {};
+    return FormatRowPredictions(m, kind, id_column, ids, shown, nullptr);
 }
 
 size_t MissingRowIds(const std::vector<std::string>& ids) {
@@ -489,7 +533,8 @@ bool WriteRowPredictionsCsv(const TestingMetrics& m, RowPrediction kind, const s
         return Fail(error, "the ID column gave " + std::to_string(ids.size()) + " values for " +
                                std::to_string(RowPredictionRows(m, kind)) + " test rows");
     if (std::string problem = MissingRowIdsProblem(ids, id_column); !problem.empty()) return Fail(error, problem);
-    return WriteFile(path, RowPredictionsCsv(m, kind, id_column, ids), error);
+    const auto csv = FormatRowPredictions(m, kind, id_column, ids, ids.size(), error);
+    return !csv.empty() && WriteFile(path, csv, error);
 }
 
 }  // namespace cyxwiz

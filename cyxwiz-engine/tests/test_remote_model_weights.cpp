@@ -25,7 +25,7 @@ void Check(bool ok, const std::string& what) {
     if (!ok) throw std::runtime_error(what);
 }
 
-// JobExecutor::GetCurrentWeights uses native integers and actual Float32 bytes.
+// The node's job program writes native integers and actual Float32 bytes.
 template <class T>
 std::string Native(T value) {
     return {reinterpret_cast<const char*>(&value), sizeof(value)};

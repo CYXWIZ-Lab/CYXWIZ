@@ -1752,10 +1752,9 @@ MainWindow::MainWindow()
             }
         }
         if (data_studio_panel_) {
-            cyxwiz::TestingMetrics shown = metrics;
-            shown.tested_model = tested_model_;
-            shown.tested_dataset = tested_dataset_;
-            data_studio_panel_->GetTestView()->SetResults(std::move(shown), std::exchange(tested_rows_, nullptr));
+            data_studio_panel_->GetTestView()->SetResults(
+                metrics, success ? cyxwiz::TestManager::Instance().GetLastResultsSnapshot() : nullptr,
+                std::exchange(tested_rows_, nullptr));
             data_studio_panel_->ShowResults(cyxwiz::ResultsView::View::Test);
         }
         if (!success) {
@@ -7102,12 +7101,12 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     const auto& active_model_info = *snapshot.info;
     test_model_serial_ = active_model_info.serial;  // kept with the test's rows
     test_checkpoint_ = active_model_info.checkpoint_path;
-    tested_model_.clear();
+    cyxwiz::TestedWords tested;
     if (active_model_info.origin == cyxwiz::ActiveModelOrigin::LoadedCheckpoint) {
-        tested_model_ = cyxwiz::training_dashboard::ActiveModelWords("loaded_checkpoint_for_testing",
+        tested.model = cyxwiz::training_dashboard::ActiveModelWords("loaded_checkpoint_for_testing",
                                                                     active_model_info.checkpoint_metadata.epoch);
     } else if (const auto& run = snapshot.metrics) {
-        tested_model_ = cyxwiz::training_dashboard::ActiveModelWords(
+        tested.model = cyxwiz::training_dashboard::ActiveModelWords(
             run->active_model_provenance,
             run->restored_checkpoint_epoch > 0 ? run->restored_checkpoint_epoch : run->last_executed_epoch);
     }
@@ -7165,7 +7164,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     cyxwiz::NameSuppliedRoleLabels(nodes, config.dataset_roles);
     cyxwiz::ResolveSuppliedRoleInputs(config.dataset_roles);
     const bool own_test = config.dataset_roles.test.IsSupplied() && !config.dataset_roles.test.joined_to_training;
-    tested_dataset_ = own_test ? config.dataset_roles.test.dataset_name : dataset_name;
+    tested.dataset = own_test ? config.dataset_roles.test.dataset_name : dataset_name;
     spdlog::info("StartTestingFromGraph: dataset '{}', test part: {}", dataset_name,
                  own_test
                      ? "the supplied Test dataset '" + config.dataset_roles.test.dataset_name + "'"
@@ -7270,7 +7269,7 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     const bool started = cyxwiz::TestManager::Instance().StartTesting(
         std::move(config), cyxwiz::TestedRows::Noting(tested_rows_, recipe.make_test), test_batch_size, model, nullptr,
         active_model_info.model_device,
-        std::move(trained_run));
+        std::move(trained_run), std::move(tested));
 
     if (started) {
         spdlog::info("StartTestingFromGraph: testing started successfully");

@@ -487,6 +487,39 @@ void TestDeviceInventoryForDisplay() {
     Check(fastest && fastest->device_id == 0 && eligible && eligible->device_id == 1 &&
               !RecommendFastestVerifiedRoute(snapshot, [](DeviceType, int) { return false; }),
           "exclude unavailable or unverified routes before ranking remaining benchmarks");
+    // Selection follows an unambiguous physical device. An earlier run
+    // and the Verify action belong to their original index as well.
+    auto moved = InventoryDevice(DeviceType::CUDA, 1, "GPU0");
+    auto other = InventoryDevice(DeviceType::CUDA, 0, "gpu1");
+    std::vector<DeviceInfo> reordered{other, moved};
+    const PendingExecutionDeviceSelection saved{DeviceType::CUDA, 0, "gpu0"};
+    Check(DeviceCardForSelection(reordered, saved) == 1 &&
+              DeviceCardForSelection(reordered, std::nullopt) == -1,
+          "saved device follows its case-insensitive fingerprint, absent selection has no badge");
+    Check(DeviceCardForSelection(reordered, PendingExecutionDeviceSelection{DeviceType::CUDA, 0, {}}) == 0,
+          "legacy saved device follows the backend index");
+    Check(!MatchesRecordedDevice(other, saved.type, saved.device_id, saved.physical_fingerprint) &&
+              !MatchesRecordedDevice(moved, saved.type, saved.device_id, saved.physical_fingerprint) &&
+              MatchesRecordedDevice(first, saved.type, saved.device_id, "GPU0"),
+          "the last run cannot borrow a replacement card's metadata or move between ordinals");
+    Check(VerificationDeviceIndex(previous, 0, reordered) == -1 &&
+              VerificationDeviceIndex(previous, 1, {second, first}) == 0 &&
+              VerificationDeviceIndex(previous, 0, {}) == -1 &&
+              VerificationDeviceIndex(previous, -1, reordered) == -1 &&
+              VerificationDeviceIndex(previous, 1, {second, second}) == -1,
+          "Verify targets only the exact displayed route and never redirects an unresolved click");
+    moved.type = DeviceType::OPENCL;
+    reordered = {other, moved};
+    Check(DeviceCardForSelection(reordered, saved) == -1,
+          "same fingerprint from another backend must not inherit a CUDA badge");
+    moved.type = DeviceType::CUDA;
+    reordered = {first, moved};
+    Check(DeviceCardForSelection(reordered, saved) == -1, "ambiguous saved fingerprints give no badge");
+    auto anonymous = first;
+    anonymous.physical_fingerprint_known = false;
+    Check(DeviceCardForSelection(std::vector<DeviceInfo>{anonymous}, saved) == -1 &&
+              VerificationDeviceIndex(std::vector<DeviceInfo>{anonymous}, 0, {anonymous}) == 0,
+          "a device with no identity can be probed explicitly but cannot claim an identified selection");
     const auto fresh = DeviceInventoryForDisplay(true);
     const auto again = DeviceInventoryForDisplay(false);
     Check(detail::DeviceEnumerationCount() == before + 1 && fresh.size() == again.size(),

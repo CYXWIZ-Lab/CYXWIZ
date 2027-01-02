@@ -18,7 +18,7 @@ struct RemoteModelWeights {
     uint64_t num_parameters = 0;
 };
 
-// JobExecutor::SaveWeights writes native integers (including size_t)
+// The node's job program (WriteModel in node_job_main.cpp) writes native integers (including size_t)
 // and Float32 data. The sender must match this host's byte order and word size.
 // On failure, error describes the problem and result remains unchanged.
 bool ReadRemoteModelWeights(const std::filesystem::path& path, RemoteModelWeights& result,

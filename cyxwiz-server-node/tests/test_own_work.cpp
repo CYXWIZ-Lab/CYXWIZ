@@ -48,22 +48,25 @@ TEST_CASE("The use of a card is told apart by program", "[own_work]") {
         Line(7, kCard, 0, "3D", 40.0),  Line(8, kCard, 0, "3D", 12.0), Line(9, kCard, 0, "3D", 30.0),
         Line(8, kCard, 3, "", 20.0),    // NVIDIA's computing engine
         Line(8, kOtherCard, 0, "3D", 95.0)};
-    const auto use = UseOf(lines, kCard, 7);
+    const auto use = UseOf(lines, kCard, {7});
     CHECK(use.all == Approx(0.82f));
     CHECK(use.node == Approx(0.40f));
     CHECK(use.others == Approx(0.42f));
     CHECK(use.busiest == 8);  // 12 and 20, against 30
-    CHECK(UseOf(lines, kOtherCard, 7).others == Approx(0.95f));
-    CHECK(UseOf(lines, kOtherCard, 8).others == 0.0f);
-    CHECK(UseOf(lines, kOtherCard, 8).busiest == 0);
-    CHECK(UseOf({}, kCard, 7).all == 0.0f);
+    CHECK(UseOf(lines, kOtherCard, {7}).others == Approx(0.95f));
+    CHECK(UseOf(lines, kOtherCard, {8}).others == 0.0f);
+    CHECK(UseOf(lines, kOtherCard, {8}).busiest == 0);
+    CHECK(UseOf({}, kCard, {7}).all == 0.0f);
+    // The node's jobs train in programs of their own
+    CHECK(UseOf(lines, kCard, {7, 9}).node == Approx(0.70f));
+    CHECK(UseOf(lines, kCard, {7, 9}).others == Approx(0.20f));
 }
 
 TEST_CASE("A video, a copy and an impossible number are no work", "[own_work]") {
     std::vector<EngineUse> lines = {Line(8, kCard, 0, "3D", 9.0), Line(8, kCard, 1, "VideoDecode", 80.0),
                                     Line(8, kCard, 2, "Copy", 70.0), Line(8, kCard, 5, "VideoProcessing", 60.0),
                                     Line(8, kCard, 6, "NVENC_1", 65.0)};
-    auto use = UseOf(lines, kCard, 7);
+    auto use = UseOf(lines, kCard, {7});
     CHECK(use.all == Approx(0.80f));  // the Task Manager shows it all the same
     CHECK(use.others == Approx(0.09f));
 
@@ -71,11 +74,11 @@ TEST_CASE("A video, a copy and an impossible number are no work", "[own_work]") 
     lines.push_back(Line(9, kCard, 0, "3D", 18053983454039.0));
     lines.push_back(Line(9, kCard, 0, "3D", -3.0));
     lines.push_back({"no name of an engine", 50.0});
-    use = UseOf(lines, kCard, 7);
+    use = UseOf(lines, kCard, {7});
     CHECK(use.others == Approx(0.09f));
     CHECK(use.busiest == 8);
-    CHECK(UseOf({Line(8, kCard, 0, "3D", 100.4)}, kCard, 7).others == 1.0f);
-    CHECK(UseOf({Line(8, kCard, 0, "3D", 180.0)}, kCard, 7).others == 1.0f);  // a long computation, counted at its end
+    CHECK(UseOf({Line(8, kCard, 0, "3D", 100.4)}, kCard, {7}).others == 1.0f);
+    CHECK(UseOf({Line(8, kCard, 0, "3D", 180.0)}, kCard, {7}).others == 1.0f);  // a long computation, counted at its end
 }
 
 TEST_CASE("Three minutes of work make the card busy, and five quiet ones free it", "[own_work]") {

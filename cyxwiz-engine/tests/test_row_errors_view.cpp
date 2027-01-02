@@ -237,7 +237,7 @@ void TestTabs() {
     const auto t = Test(OfNumbers("Data: numbers(a, b, c, d, e, f); Labels: category(*label)", "Data", 6), nullptr);
     if (!t->error.empty()) return Check(false, "a test of numbers " + t->error);
     cyxwiz::TestView view;
-    view.SetResults(t->metrics, t->rows);
+    view.SetResults(t->metrics, nullptr, t->rows);
     Screen s([&] { view.Render(); });
     std::vector<std::string> tabs;
     ImGuiContext& g = *ImGui::GetCurrentContext();

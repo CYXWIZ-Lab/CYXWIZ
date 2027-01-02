@@ -36,6 +36,7 @@
 #include "../src/core/sparse_feature_dataset.h"
 #include "../src/core/split_partitioning.h"
 #include "../src/core/test_executor.h"
+#include "../src/core/test_manager.h"
 #include "../src/core/training_batcher_setup.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/training_recipe.h"
@@ -538,6 +539,35 @@ void TestChangedGraphOrDataRefused(const fs::path& work) {
 
     const Tested same = RunTest(config, recipe.make_test, trained.model, &*trained.run, 4);
     Check(same.complete, "the same graph tests (" + same.failure + ")");
+
+    // The manager hands the UI one immutable result, including the full
+    // class matrix and the nested inputs used by Explain. An explicit
+    // by-value read must still be an independent copy.
+    auto& tasks = cyxwiz::AsyncTaskManager::Instance();
+    tasks.Initialize(1);
+    auto& manager = cyxwiz::TestManager::Instance();
+    bool published = false;
+    Check(manager.StartTesting(config, recipe.make_test, 4, trained.model,
+        [&](const cyxwiz::TestingMetrics& rows) {
+            const auto saved = manager.GetLastResultsSnapshot();
+            published = saved && saved.get() == &rows && rows.ground_truth == same.truth && !rows.predictions.empty() &&
+                        !rows.class_probabilities.empty() && !rows.kept_inputs.empty() &&
+                        !rows.kept_inputs.front().values.empty() &&
+                        saved->predictions.data() == rows.predictions.data() &&
+                        saved->class_probabilities.data() == rows.class_probabilities.data() &&
+                        saved->kept_inputs.front().values.data() == rows.kept_inputs.front().values.data();
+        }, std::nullopt, trained.run), "the pets test starts on the manager worker");
+    manager.WaitForTestingStop();
+    tasks.ProcessCompletedCallbacks();
+    tasks.Shutdown();
+    Check(published, "the callback and published pets test share prediction, score and Explain storage");
+    if (published) {
+        const auto copy = manager.GetCurrentMetrics();
+        const auto& saved = manager.GetLastResults();
+        Check(copy.class_probabilities == saved.class_probabilities &&
+                  copy.class_probabilities.data() != saved.class_probabilities.data(),
+              "an explicit by-value metrics read keeps its own scores");
+    }
 
     auto loss_changed = config;
     loss_changed.loss_type = gui::NodeType::NLLLoss;

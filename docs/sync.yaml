@@ -64,7 +64,7 @@ server-and-cloud:
 # Remote jobs: the Engine side (network/, the remote training path) and the
 # node's job path. CyxCloud's code is in its own repository and is not tracked here.
 distributed-training:
-  code: [cyxwiz-engine/src/network/**, cyxwiz-server-node/src/job_execution_service*, cyxwiz-server-node/src/job_executor*, cyxwiz-server-node/src/node_job_*, cyxwiz-server-node/src/*dataset_fetcher*, cyxwiz-server-node/src/security/**, cyxwiz-protocol/proto/execution.proto, cyxwiz-protocol/proto/job.proto, cyxwiz-protocol/proto/reservation.proto, cyxwiz-protocol/proto/datastream.proto, cyxwiz-protocol/proto/cyxcloud_data.proto]
+  code: [cyxwiz-engine/src/network/**, cyxwiz-server-node/src/job_execution_service*, cyxwiz-server-node/src/job_executor*, cyxwiz-server-node/src/node_job_*, cyxwiz-server-node/src/job_program*, cyxwiz-server-node/src/*dataset_fetcher*, cyxwiz-server-node/src/security/**, cyxwiz-protocol/proto/execution.proto, cyxwiz-protocol/proto/node_job.proto, cyxwiz-protocol/proto/job.proto, cyxwiz-protocol/proto/reservation.proto, cyxwiz-protocol/proto/datastream.proto, cyxwiz-protocol/proto/cyxcloud_data.proto]
   synced_at: 107184c44
 
 concepts:

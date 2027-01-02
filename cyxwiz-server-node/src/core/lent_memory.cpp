@@ -43,7 +43,13 @@ bool SameDevice(cyxwiz::DeviceType type, int id, cyxwiz::DeviceType other_type, 
     };
     const auto one = known(type, id), other = known(other_type, other_id);
     if (one == devices.end() || other == devices.end() || one->gpu != other->gpu) return false;
-    return !one->gpu || (id == other_id && NameKey(one->name) == NameKey(other->name));
+    // Of several cards with one name the first is the first of each backend
+    const auto place = [&](const NodeDeviceMemory& card) {
+        return std::count_if(devices.begin(), devices.end(), [&](const auto& d) {
+            return d.type == card.type && d.gpu && d.device_id < card.device_id && NameKey(d.name) == NameKey(card.name);
+        });
+    };
+    return !one->gpu || (NameKey(one->name) == NameKey(other->name) && place(*one) == place(*other));
 }
 
 cyxwiz::ProcessDeviceSelection JobsDevice() {

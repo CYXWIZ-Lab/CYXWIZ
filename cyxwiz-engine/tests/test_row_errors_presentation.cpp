@@ -8,6 +8,7 @@
 #include "data_column_test_util.h"
 
 #include "../src/core/row_errors_presentation.h"
+#include "../src/core/test_regression_rows.h"
 #include "../src/core/test_results_presentation.h"
 #include "../src/core/test_rows_table.h"
 
@@ -176,7 +177,7 @@ void TestPictures() {
 
 void TestTable() {
     const auto m = TestOf({0.1f, 0.4f, kNone, 0.2f}, 3);
-    Check(cyxwiz::test_report::RowsWithValues(m) == 4 && cyxwiz::test_report::RowsWithValues(TestOf({0.1f, 0.2f})) == 0, "which rows a test kept the values of");
+    Check(cyxwiz::test_report::KeptRegressionRows(m).count == 4 && cyxwiz::test_report::KeptRegressionRows(TestOf({0.1f, 0.2f})).count == 0, "which rows a test kept the values of");
     const auto first = LargestFirst(m);
     std::string error;
     const auto table = cyxwiz::TestRowsTable(m, std::span(first).first(2), error);

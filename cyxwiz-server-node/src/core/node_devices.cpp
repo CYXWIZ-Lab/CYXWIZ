@@ -52,7 +52,7 @@ std::vector<ChosenDevice> CardsOf(const std::vector<NodeDeviceMemory>& known) {
 
 std::vector<NodeDevice> DescribeDevices(const std::vector<ChosenDevice>& found, int processor_threads,
                                         const std::vector<ChosenDevice>& chosen,
-                                        const cyxwiz::MachineCapability& machine) {
+                                        const cyxwiz::MachineCapability& machine, const PathTrials* trials) {
     std::vector<NodeDevice> devices;
     std::vector<OfferedDevice> all;
     const auto in_use = GetLentPaths().value_or(std::vector<LentPath>{});
@@ -65,6 +65,7 @@ std::vector<NodeDevice> DescribeDevices(const std::vector<ChosenDevice>& found, 
             device.choice.memory_lent_mb = choice->memory_lent_mb;
             device.choice.cores_lent = choice->cores_lent;
             device.choice.priority = choice->priority;
+            device.choice.not_closed_in = choice->not_closed_in;
             device.memory_for_jobs_mb = choice->memory_lent_mb;
             const auto path = std::find_if(in_use.begin(), in_use.end(), [&](const LentPath& one) {
                 return one.gpu && one.device == static_cast<std::size_t>(choice - chosen.data());
@@ -85,10 +86,27 @@ std::vector<NodeDevice> DescribeDevices(const std::vector<ChosenDevice>& found, 
     const auto routes = PathsForJobs(machine);
     const auto behind = DevicesBehind(all, routes);
     std::vector<std::optional<LentPath>> best;  // what jobs would use of each device
-    for (auto& device : all) {
-        device.lent = true;
-        best.push_back(ResolveLentDevices(all, routes).best[best.size()]);
-        device.lent = false;
+    for (size_t i = 0; i < all.size(); ++i) {
+        all[i].lent = true;
+        const auto path = [&](bool not_closed_in) {
+            all[i].not_closed_in = not_closed_in;
+            return ResolveLentDevices(all, routes, trials ? *trials : PathTrials{}).best[i];
+        };
+        const auto closed = path(false), open = path(true);
+        all[i].lent = false;
+        auto& device = devices[i];
+        if (trials && closed) {
+            device.closed_in_path = cyxwiz::DeviceTypeLabel(closed->type);
+            device.closed_in_tried = TrialOf(*trials, closed->type, closed->device_id) != nullptr;
+        }
+        if (open && open->open) {
+            device.open_path = cyxwiz::DeviceTypeLabel(open->type);
+            device.open_because = TrialOf(*trials, open->type, open->device_id)->why;
+            if (!closed && !device.choice.not_closed_in) device.choice.lent = false;
+        } else {
+            device.choice.not_closed_in = false;  // it works closed in now
+        }
+        best.push_back(device.choice.not_closed_in ? open : closed);
     }
     for (size_t r = 0; r < routes.size(); ++r) {
         if (behind[r] < 0) continue;
