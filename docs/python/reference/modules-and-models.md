@@ -156,6 +156,7 @@ Base class of every module. Subclass it in Python to write your own: define forw
 | `is_training(self: Module) -> bool` | Check if in training mode |
 | `parameter(self: Module, name: str) -> Tensor` | The current value of a learnable tensor |
 | `parameter_names(self: Module) -> list[str]` | Names of the parameters added with add_parameter |
+| `release_gradients(self: Module) -> None` | Let go of the gradients of the last backward once they are used; the next backward makes new ones. Define it when the module keeps its gradients itself instead of with set_gradient |
 | `set_gradient(self: Module, name: str, gradient: Tensor) -> None` | Store the loss gradient of a parameter; call it in backward |
 | `set_parameters(self: Module, params: Mapping[str, Tensor]) -> None` | Set module parameters |
 | `set_state(self: Module, name: str, value: Tensor) -> None` | Replace a state tensor (same shape) |

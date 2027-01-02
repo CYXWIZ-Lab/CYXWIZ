@@ -418,7 +418,8 @@ struct SqueezeExcitationBuild {
     SqueezeExcitationOptions options;
 };
 
-// VisitModelLayers' run of the builder: `model` holds one layer at a time.
+// VisitModelLayers' run of the builder: `model` holds one layer at a time, of
+// the first describe.size() layers.
 struct LayerWalk {
     const std::vector<bool>& describe;
     const BuiltLayerVisitor& visit;
@@ -433,7 +434,8 @@ bool BuildSequential(
     SequentialModel& model,
     const TrainingConfiguration& config,
     std::vector<BuiltModuleProvenance>* provenance,
-    const LayerWalk* walk = nullptr) {
+    const LayerWalk* walk = nullptr,
+    const ModelStageRange* stage = nullptr) {
     CYXWIZ_BUILDER_INFO("TrainingExecutor: Building model from {} layer configs", config.layers.size());
 
     if (provenance) {
@@ -485,9 +487,11 @@ bool BuildSequential(
 
     std::optional<size_t> table_module;  // the last Embedding, for a projection that shares its table
     size_t table_rows = 0, table_width = 0;
-    size_t dropped_modules = 0;  // by a walk, before this layer
+    size_t dropped_modules = 0;  // by a walk or before a stage, before this layer
     size_t dropped_bytes = 0;    // of them, not given back to the device yet
-    for (size_t i = 0; i < config.layers.size(); ++i) {
+    const size_t end_layer = walk ? walk->describe.size() : stage ? stage->end_layer : config.layers.size();
+    for (size_t i = 0; i < end_layer; ++i) {
+        const bool before_stage = stage && i < stage->first_layer;
         const auto& layer_cfg = config.layers[i];
         const size_t module_count_before = model.Size();
         // A layer a walk asks to describe: its module's name instead of the module
@@ -1188,10 +1192,14 @@ bool BuildSequential(
                             std::to_string(table_rows) + "); got " +
                             std::to_string(current_input_size) + " -> " + std::to_string(out_features));
                     }
-                    // A walk dropped the Embedding, and this holds nothing of its own
-                    if (walk) described = "TiedOutputProjection";
+                    // A walk dropped the Embedding, and so did the layers before a
+                    // stage; this holds and draws nothing of its own
+                    if (walk || before_stage) described = "TiedOutputProjection";
+                    else if (*table_module < dropped_modules)
+                        throw std::runtime_error(
+                            "TimeDistributed tie_embedding=true shares the table of an Embedding in an earlier stage");
                     else model.Add<TiedOutputProjectionModule>(
-                        dynamic_cast<EmbeddingModule&>(*model.GetModule(*table_module)), false);
+                        dynamic_cast<EmbeddingModule&>(*model.GetModule(*table_module - dropped_modules)), false);
                     CYXWIZ_BUILDER_INFO("  [{}] TiedOutputProjection({} -> {}) shares the Embedding table",
                                  i, current_input_size, out_features);
                     current_input_size = out_features;
@@ -2013,7 +2021,7 @@ bool BuildSequential(
             if (frozen_modules) CYXWIZ_BUILDER_INFO("  [{}] {} is frozen", i, layer_cfg.name);
         }
 
-        if (provenance) {
+        if (provenance && !before_stage) {
             const size_t module_count_after = model.Size();
             if (module_count_after == module_count_before) {
                 provenance->push_back({
@@ -2047,12 +2055,16 @@ bool BuildSequential(
             }
         }
 
-        if (walk) {
-            walk->visit(model, *provenance);
+        if (walk || before_stage) {
+            if (walk) walk->visit(model, *provenance);
             dropped_modules += described.empty() ? model.Size() : 1;
             for (const auto& [name, tensor] : model.GetParameters()) dropped_bytes += tensor.NumBytes();
-            model = SequentialModel{};
-            provenance->clear();
+            if (walk) {
+                model = SequentialModel{};
+                provenance->clear();
+            } else {
+                model.DropModules(dropped_modules);
+            }
             // ArrayFire keeps freed buffers, one set for each size: layers of
             // different sizes would add up to the model again.
             if (dropped_bytes >= kWalkKeepsBytes) {
@@ -2646,12 +2658,21 @@ std::map<size_t, size_t> CompiledLayerOfModule(const std::vector<BuiltModuleProv
     return layer_of_module;
 }
 
-BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels) {
+BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels,
+                                     const std::optional<ModelStageRange>& stage) {
     BuiltModel out;
+
+    if (stage && (stage->first_layer >= stage->end_layer || stage->end_layer > config.layers.size())) {
+        out.error_message = errors::FormatError(
+            errors::Training::ModelBuildFailed, "ModelBuilder cannot build the stage",
+            "layers " + std::to_string(stage->first_layer) + " to " + std::to_string(stage->end_layer) +
+                " are not a range of the model's " + std::to_string(config.layers.size()) + " layers");
+        return out;
+    }
 
     try {
         out.model = std::make_unique<SequentialModel>();
-        if (!BuildSequential(*out.model, config, &out.module_provenance)) {
+        if (!BuildSequential(*out.model, config, &out.module_provenance, nullptr, stage ? &*stage : nullptr)) {
             out.error_message = errors::FormatError(
                 errors::Compiler::UnsupportedTrainingNode,
                 "ModelBuilder could not add any supported trainable layers");

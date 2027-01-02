@@ -153,6 +153,22 @@ public:
     virtual std::map<std::string, Tensor> GetGradients() { return {}; }
 
     /**
+     * @brief Let go of the gradients of the last Backward
+     *
+     * Called once their reader has taken them, so that the device holds one
+     * layer's gradients at a time and not the whole model's: a batch worked
+     * through in pieces adds each layer's to a sum right after its Backward.
+     * Until the next Backward, which makes them anew, GetGradients has nothing
+     * to give: its tensors may be missing, empty or zero. Nothing else changes,
+     * neither the parameters nor what Forward kept for Backward.
+     *
+     * A module that keeps its gradients in members drops them here; one that
+     * wraps another module calls that module's. The default does nothing: the
+     * module still trains, and holds its gradients until the next Backward.
+     */
+    virtual void ReleaseGradients() {}
+
+    /**
      * @brief Check if module has trainable parameters
      */
     virtual bool HasParameters() const { return false; }
@@ -263,6 +279,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -300,6 +317,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -331,6 +349,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -365,6 +384,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -405,6 +425,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -620,6 +641,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override { return layer_->GetParameters(); }
     void SetParameters(const std::map<std::string, Tensor>& params) override { layer_->SetParameters(params); }
     std::map<std::string, Tensor> GetGradients() override { return layer_->GetGradients(); }
+    void ReleaseGradients() override { layer_->ReleaseGradients(); }
     bool HasParameters() const override { return true; }
     std::string GetName() const override { return layer_->GetName(); }
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
@@ -668,6 +690,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     // The gradients a backward computed elsewhere (a chain's fused kernels,
     // FusedMlp::BackwardIntoLayers), kept as Backward keeps its own
     // (LinearLayer::SetGradients).
@@ -698,6 +721,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override { return layer_->GetParameters(); }
     void SetParameters(const std::map<std::string, Tensor>& params) override { layer_->SetParameters(params); }
     std::map<std::string, Tensor> GetGradients() override { return layer_->GetGradients(); }
+    void ReleaseGradients() override { layer_->ReleaseGradients(); }
     bool HasParameters() const override { return true; }
     std::string GetName() const override { return layer_->GetName(); }
     float Scale() const { return layer_->Scale(); }
@@ -738,6 +762,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
@@ -824,6 +849,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
@@ -849,6 +875,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     void LoadPretrainedWeights(const Tensor& weights, bool freeze = false);
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
@@ -879,6 +906,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return use_bias_; }
     std::string GetName() const override;
     IncrementalDecoding GetIncrementalDecoding() const override { return IncrementalDecoding::PositionWise; }
@@ -908,6 +936,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
 
@@ -964,6 +993,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     IncrementalDecoding GetIncrementalDecoding() const override { return IncrementalDecoding::Stateful; }
@@ -1022,6 +1052,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -1081,6 +1112,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -1130,6 +1162,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -1182,6 +1215,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -1226,6 +1260,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -1290,6 +1325,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -1349,6 +1385,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -1620,6 +1657,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -1677,6 +1715,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
 
@@ -2070,6 +2109,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -2133,6 +2173,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return elementwise_affine_; }
     const std::vector<int>& NormalizedShape() const { return normalized_shape_; }
     float Epsilon() const { return eps_; }
@@ -2167,6 +2208,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return elementwise_affine_; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -2202,6 +2244,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return affine_; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -2231,6 +2274,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return affine_; }
     std::string GetName() const override;
 
@@ -2255,6 +2299,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -2304,6 +2349,7 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::map<std::string, Tensor> GetGradients() override;
+    void ReleaseGradients() override;
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
@@ -2399,6 +2445,15 @@ public:
      */
     Tensor Backward(const Tensor& grad_output);
 
+    // Takes one module's gradients, under the names GetGradients gives them.
+    using GradientReceiver = std::function<void(std::map<std::string, Tensor>&& gradients)>;
+    // Backward with each module's gradients given to `receive` right after that
+    // module's own backward and then released (Module::ReleaseGradients), last
+    // module first: what GetGradients would give after Backward, one module at
+    // a time. A frozen module's are released and not given. GetGradients has
+    // nothing to give afterwards, except from a module that does not release.
+    Tensor BackwardGivingGradients(const Tensor& grad_output, const GradientReceiver& receive);
+
     /** Backpropagate to, and through, the Linear first module without dX. */
     void BackwardSparseCsr(const LinearSparseCsrBatchView& input,
                            const Tensor& grad_output);
@@ -2485,6 +2540,22 @@ public:
      * @brief Get number of modules
      */
     size_t Size() const { return modules_.size(); }
+
+    // A model that is one stage of a bigger one, cut between consecutive
+    // modules (pipeline training): it holds that model's modules
+    // [FirstModuleIndex(), FirstModuleIndex() + Size()), and its parameter
+    // names keep that model's index ("layer<FirstModuleIndex() + i>"), so
+    // the stages' states put together are the whole model's. GetModule and
+    // Size count this model's own modules. 0 for a whole model.
+    size_t FirstModuleIndex() const { return first_module_index_; }
+    // Drops every module; the next one added is the bigger model's module
+    // `next_module_index`. The builder of a stage builds each layer before the
+    // stage (for its shapes and its random draws, in the whole model's order)
+    // and drops it.
+    void DropModules(size_t next_module_index) {
+        modules_.clear();
+        first_module_index_ = next_module_index;
+    }
 
     /**
      * @brief Get module at index
@@ -2575,7 +2646,15 @@ public:
     bool IsLayerTrainable(size_t layer_idx) const;
 
 private:
+    // The "layerN" of module i's parameters
+    std::string ParameterPrefix(size_t i) const { return "layer" + std::to_string(first_module_index_ + i) + "."; }
+    // Module i's part of GetGradients: nothing for a frozen module.
+    std::map<std::string, Tensor> ModuleGradients(size_t i);
+    // BackwardModules, and BackwardGivingGradients when `receive` is not null.
+    Tensor RunBackward(const Tensor& grad_output, size_t first, size_t end, const GradientReceiver* receive);
+
     std::vector<std::unique_ptr<Module>> modules_;
+    size_t first_module_index_ = 0;
     ForwardObserver forward_observer_;
     std::string model_name_;
     std::string model_description_;

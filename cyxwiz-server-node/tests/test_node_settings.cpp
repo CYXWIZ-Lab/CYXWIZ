@@ -227,8 +227,10 @@ TEST_CASE("The options of a node decide over its settings", "[settings]") {
     file.cyxwiz_server = "https://file.example.com";
     file.node_name = "Desk";
     const auto runs = WithOptions(file, options);
-    CHECK(runs.central_server == NodeConfig{"", "", "", "https://two.example.com"}.CentralAddress());
-    CHECK(runs.auth_api_url == NodeConfig{"", "", "", "https://two.example.com"}.AuthApiUrl());
+    NodeConfig two;
+    two.cyxwiz_server = "https://two.example.com";
+    CHECK(runs.central_server == two.CentralAddress());
+    CHECK(runs.auth_api_url == two.AuthApiUrl());
     CHECK(runs.http_api_port == 9000);
     CHECK(runs.node_name == "Desk");
     CHECK(WithOptions(file, {}).central_server == file.CentralAddress());

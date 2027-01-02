@@ -276,6 +276,9 @@ public:
     Tensor GetAlpha() const { return alpha_; }
     void SetAlpha(const Tensor& alpha);
     Tensor GetAlphaGradient() const { return grad_alpha_; }
+    // Lets go of the last Backward's gradient (GetAlphaGradient then gives it
+    // empty) once its owner has used it; the next Backward makes a new one.
+    void ReleaseGradients() { grad_alpha_ = Tensor(); }
 
 private:
     int num_parameters_;

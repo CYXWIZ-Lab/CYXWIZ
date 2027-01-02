@@ -41,6 +41,9 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "LSTM"; }
+    // Lets go of the last Backward's gradients (GetParameters then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients();
 
     void ResetState();
     void SetHiddenState(const Tensor& h0);
@@ -147,6 +150,9 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "RNN"; }
+    // Lets go of the last Backward's gradients (GetParameters then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients();
 
     void ResetState();
     Tensor GetHiddenState() const { return h_n_; }
@@ -235,6 +241,9 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "GRU"; }
+    // Lets go of the last Backward's gradients (GetParameters then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients();
 
     void ResetState();
     void SetHiddenState(const Tensor& h0);

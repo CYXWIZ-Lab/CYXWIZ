@@ -150,6 +150,8 @@ std::map<std::string, Tensor> LSTMModule::GetGradients() {
     return ModuleGradients(*layer_, bidirectional_);
 }
 
+void LSTMModule::ReleaseGradients() { layer_->ReleaseGradients(); }
+
 std::string LSTMModule::GetName() const {
     const int dirs = bidirectional_ ? 2 : 1;
     return std::string(bidirectional_ ? "Bi" : "") + "LSTM(" + std::to_string(input_size_) + " -> " +
@@ -190,6 +192,8 @@ void GRUModule::SetParameters(const std::map<std::string, Tensor>& params) {
 std::map<std::string, Tensor> GRUModule::GetGradients() {
     return ModuleGradients(*layer_, bidirectional_);
 }
+
+void GRUModule::ReleaseGradients() { layer_->ReleaseGradients(); }
 
 std::string GRUModule::GetName() const {
     const int dirs = bidirectional_ ? 2 : 1;
@@ -248,6 +252,8 @@ void RNNModule::SetParameters(const std::map<std::string, Tensor>& params) {
 std::map<std::string, Tensor> RNNModule::GetGradients() {
     return ModuleGradients(*layer_, bidirectional_);
 }
+
+void RNNModule::ReleaseGradients() { layer_->ReleaseGradients(); }
 
 std::string RNNModule::GetName() const {
     const int dirs = bidirectional_ ? 2 : 1;

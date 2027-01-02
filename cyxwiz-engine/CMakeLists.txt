@@ -306,7 +306,6 @@ set(ENGINE_SOURCES
     src/core/linear_algebra_presentation.cpp
     src/core/optimization_presentation.cpp
     src/core/utilities_presentation.cpp
-    src/core/system_metrics.cpp
     src/core/monitor_sampler.cpp
     src/core/monitor_presentation.cpp
     src/core/text_presentation.cpp
@@ -4477,6 +4476,24 @@ endif()
 set_target_properties(test_model_state_layout PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+
+# ===== Test: a layer stack cut into stages trains as the model unsplit (pipeline model parallelism) =====
+add_executable(test_model_stage_split
+    tests/test_model_stage_split.cpp
+)
+target_link_libraries(test_model_stage_split PRIVATE cyxwiz-training-core)
+target_include_directories(test_model_stage_split PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src
+)
+target_compile_definitions(test_model_stage_split PRIVATE
+    CYXWIZ_BATCH_PIECES_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/batch_pieces_pytorch.json"
+    CYXWIZ_CUT_ROUNDING_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/cut_rounding_pytorch.json"
+)
+set_target_properties(test_model_stage_split PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME test_model_stage_split COMMAND test_model_stage_split)
 
 # ===== Test: Round Update Codec (PyTorch reference fixtures) =====
 add_executable(test_round_update_codec
@@ -8990,6 +9007,13 @@ target_compile_definitions(test_round_training_session PRIVATE
 )
 add_test(NAME round_training_pytorch_parity COMMAND test_round_training_session)
 
+# ===== Test: a pipeline job's stages, with their traffic as bytes, train as the model unsplit =====
+add_executable(test_pipeline_stage_session
+    tests/test_pipeline_stage_session.cpp
+)
+configure_training_executor_harness(test_pipeline_stage_session)
+add_test(NAME test_pipeline_stage_session COMMAND test_pipeline_stage_session)
+
 # ===== Test: the learning rate range test vs PyTorch (TOFIX129 D11) =====
 set(CYXWIZ_LEARNING_RATE_RANGE_PYTORCH_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/learning_rate_range_pytorch.json")
@@ -10833,11 +10857,36 @@ endif()
 set_target_properties(test_model_cut_contract PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME model_cut_contract COMMAND test_model_cut_contract)
 
+# ===== Test: every built-in module gives the same gradients after it released them, and hands them over =====
+add_executable(test_release_gradients
+    tests/test_release_gradients.cpp
+    src/gui/node_type_import_registry.cpp
+)
+target_link_libraries(test_release_gradients PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_release_gradients PRIVATE /STACK:4194304)
+endif()
+set_target_properties(test_release_gradients PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME release_gradients COMMAND test_release_gradients)
+
 # ===== Test: the step stores each layer before the next: the same values, less memory =====
 add_executable(test_lean_optimizer_step tests/test_lean_optimizer_step.cpp)
 target_link_libraries(test_lean_optimizer_step PRIVATE cyxwiz-training-core)
 set_target_properties(test_lean_optimizer_step PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME lean_optimizer_step COMMAND test_lean_optimizer_step)
+
+# ===== Test: an optimizer's state in the host's memory: the same values, less on the device, no second copy =====
+add_executable(test_optimizer_state_in_host tests/test_optimizer_state_in_host.cpp)
+target_link_libraries(test_optimizer_state_in_host PRIVATE cyxwiz-training-core)
+set_target_properties(test_optimizer_state_in_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME optimizer_state_in_host COMMAND test_optimizer_state_in_host)
+
+# ===== Test: where a run keeps its optimizer's state, on made-up devices =====
+add_executable(test_optimizer_state_place tests/test_optimizer_state_place.cpp)
+target_link_libraries(test_optimizer_state_place PRIVATE cyxwiz-training-core)
+set_target_properties(test_optimizer_state_place PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME optimizer_state_place COMMAND test_optimizer_state_place)
 
 # Time and memory of training steps of a large Dense stack, on the test device (not in ctest).
 add_executable(bench_large_dense_step tests/bench_large_dense_step.cpp)

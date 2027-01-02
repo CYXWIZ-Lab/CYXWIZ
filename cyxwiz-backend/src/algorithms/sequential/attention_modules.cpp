@@ -140,6 +140,8 @@ std::map<std::string, Tensor> MultiHeadAttentionModule::GetGradients() {
     return grads;
 }
 
+void MultiHeadAttentionModule::ReleaseGradients() { layer_->ReleaseGradients(); }
+
 CrossAttentionModule::CrossAttentionModule(size_t embed_dim, size_t num_heads, float dropout, bool use_bias)
     : embed_dim_(embed_dim), num_heads_(num_heads) {
     layer_ = std::make_unique<MultiHeadAttentionLayer>(
@@ -227,6 +229,8 @@ std::map<std::string, Tensor> CrossAttentionModule::GetGradients() {
     }
     return grads;
 }
+
+void CrossAttentionModule::ReleaseGradients() { layer_->ReleaseGradients(); }
 
 std::string CrossAttentionModule::GetName() const {
     return "CrossAttention(embed_dim=" + std::to_string(embed_dim_) + ", heads=" + std::to_string(num_heads_) + ")";
@@ -418,6 +422,8 @@ void LinearAttentionModule::SetParameters(const std::map<std::string, Tensor>& p
 std::map<std::string, Tensor> LinearAttentionModule::GetGradients() {
     return grads_;
 }
+
+void LinearAttentionModule::ReleaseGradients() { grads_.clear(); }
 
 std::string LinearAttentionModule::GetName() const {
     return "LinearAttention(embed_dim=" + std::to_string(embed_dim_) + ", heads=" + std::to_string(num_heads_) +

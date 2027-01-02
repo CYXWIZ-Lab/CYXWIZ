@@ -2,6 +2,9 @@
 // without building the model is what the built model has, for every example and
 // layer type; its peak is held against real training steps on the test device;
 // and looking at a model larger than the device leaves the device almost empty.
+// A part of a model whose batch comes in pieces (ModelStage) is measured too:
+// less where its activations are most of it, and where its weights are, little
+// more than in one piece.
 //
 // How a step is measured: ArrayFire keeps what it allocated, so with its free
 // buffers given back before the step, its total after it is the step's peak
@@ -20,6 +23,7 @@
 #include "../src/core/execution_device_context.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/model_memory_estimate.h"
+#include "../src/core/model_stage.h"
 #include "../src/core/optimizer_step.h"
 #include "../src/core/provider_placement.h"
 #include "../../cyxwiz-backend/src/algorithms/providers/neural_attention_contract.h"
@@ -42,6 +46,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -432,8 +437,22 @@ void CheckStepSettings() {
     Check(adam.optimizer_bytes == 2 * weights &&
               adam.optimizer_step_bytes == (cpu || together ? 3 * weights : 1000 * 4 + 3 * 1000 * 1000 * 4),
           "Adam: three tensors a weight");
+    // Each matrix's moments in the host's memory; a bias's stay on the device.
+    // The step has a matrix's on the device: two, and three new ones.
+    constexpr uint64_t kMatrix = 1000 * 1000 * 4, kBias = 1000 * 4;
+    Check(adam.no_host_state.empty() && adam.host_state_bytes == 4 * kMatrix && adam.host_state_step_bytes == kBias + 5 * kMatrix,
+          "Adam's state in the host's memory: the matrices' moments, and one's on the device in the step");
+    Check(adam.DevicePeakBytes(false) == adam.total_bytes &&
+              adam.DevicePeakBytes(true) == adam.parameter_bytes + adam.gradient_bytes + adam.activation_bytes + 4 * kBias +
+                                                (std::max)(adam.backward_bytes, kBias + 5 * kMatrix) &&
+              adam.HostPeakBytes() == 5 * kMatrix,
+          "the device's peak without the matrices' moments, and the host's with them and a checkpoint's tensor");
+    Check(plain.no_host_state.find("SGD cannot") == 0 && plain.host_state_bytes == 0 && plain.host_state_step_bytes == 0,
+          "SGD keeps its state on the device, by name: " + plain.no_host_state);
     changed.grad_accum_steps = 4;
     const auto accumulated = EstimateTrainingMemory(changed);
+    Check(accumulated.host_state_step_bytes == adam.host_state_step_bytes + 2 * weights,
+          "accumulation counts in the step with the state in the host's memory too");
     Check(accumulated.optimizer_step_bytes == adam.optimizer_step_bytes + 2 * weights &&
               accumulated.backward_bytes == adam.backward_bytes + weights,
           "accumulation: 8 bytes a weight in the step, 4 in the backward pass");
@@ -452,6 +471,12 @@ void CheckStepSettings() {
     Check(LayerByLayerStepBytes(small, 2, true, true) == 9 * 3 * kSmall, "small tensors: three each until 64 MiB are stepped");
     Check(LayerByLayerStepBytes(large, 2, true, true) == kLarge, "a large tensor: one of its three at a time");
     Check(LayerByLayerStepBytes(large, 2, false, true) == 3 * kLarge, "an optimizer that does not take turns: all three");
+    // As test_optimizer_state_in_host.cpp measures them
+    Check(LayerByLayerStepBytes(small, 2, true, true, true) == 5 * kSmall && LayerByLayerStepBytes(large, 2, true, true, true) == 3 * kLarge &&
+              LayerByLayerStepBytes(large, 2, false, true, true) == 5 * kLarge,
+          "state in the host's memory: one tensor's on the device at a time, and its new values");
+    Check(LayerByLayerStepBytes({{"layer0.a", kLarge}, {"layer0.b", kSmall}}, 2, true, true, true) == 3 * kLarge,
+          "state in the host's memory: it goes back with no copy beside a new weight that waits for its layer's last");
     Check(LayerByLayerStepBytes(small, 2, true, false) == 3 * kSmall && LayerByLayerStepBytes(large, 2, true, false) == kLarge,
           "a device that gives old values back at once: the largest layer's new ones");
     Check(LayerByLayerStepBytes({{"layer0.a", 100}, {"layer0.b", 10}, {"layer1.a", 50}}, 2, true, false) == 300 &&
@@ -498,10 +523,86 @@ void CheckLargeModel() {
     Check(encoder_bytes > 250 * kMiB && most > 0 && most < encoder_bytes / 2, "one encoder at a time is on the device");
 }
 
+// One stage of a stack that is cut in two: the two hold the whole model's
+// weights, gradients, moments and values, and what crosses twice.
+void CheckStages() {
+    using Layers = std::vector<std::pair<T, std::map<std::string, std::string>>>;
+    const std::vector<std::tuple<std::string, std::string, Layers>> graphs{
+        {"Dense stack", "[32]",
+         {{T::Dense, {{"units", "64"}}}, {T::BatchNorm, {}}, {T::ReLU, {}}, {T::Dense, {{"units", "16"}}}, {T::Dense, {{"units", "4"}}}}},
+        {"images", "[8, 8, 3]",
+         {{T::Conv2D, {{"filters", "4"}, {"kernel_size", "3"}, {"padding", "1"}}}, {T::ReLU, {}}, {T::Flatten, {}}, {T::Dense, {{"units", "2"}}}}},
+        {"two LSTMs", "[32, 8]",
+         {{T::LSTM, {{"hidden_size", "16"}, {"return_sequences", "true"}}},
+          {T::LSTM, {{"hidden_size", "8"}, {"return_sequences", "false"}}}, {T::Dense, {{"units", "2"}}}}}};
+    for (const auto& [name, input, layers] : graphs) {
+        auto config = Chain(input, layers);
+        config.batch_size = 4;
+        config.optimizer_type = T::Adam;
+        const auto whole = EstimateTrainingMemory(config);
+        const size_t end = config.layers.size();
+        const ModelStageRange all{0, end};
+        const auto one = EstimateTrainingMemory(config, &all);
+        Check(whole.available && one.total_bytes == whole.total_bytes && one.PeakWithCheckpointBytes() == whole.PeakWithCheckpointBytes(),
+              name + ": one stage of every layer is the whole model");
+        for (size_t cut = 1; cut < layers.size(); ++cut) {
+            const std::string where = name + ", cut before layer " + std::to_string(cut) + ": ";
+            const ModelStageRange first{0, cut}, last{cut, end};
+            ModelLayers read;
+            std::string error;
+            Check(ReadModelLayers(config, read, error, &last) && !read.provenance.empty() &&
+                      read.provenance.front().compiled_layer_index == cut && read.provenance.back().compiled_layer_index == end - 1,
+                  where + "the last stage's layers only " + error);
+            const auto a = EstimateTrainingMemory(config, &first), b = EstimateTrainingMemory(config, read);
+            Check(a.available && b.available, where + "both stages have an estimate: " + a.unavailable_reason + b.unavailable_reason);
+            Check(a.parameter_bytes + b.parameter_bytes == whole.parameter_bytes &&
+                      a.gradient_bytes + b.gradient_bytes == whole.gradient_bytes &&
+                      a.optimizer_bytes + b.optimizer_bytes == whole.optimizer_bytes &&
+                      a.state_bytes + b.state_bytes == whole.state_bytes,
+                  where + "the stages hold the model's weights, gradients, moments and statistics between them");
+            Check(a.activation_bytes + b.activation_bytes == whole.activation_bytes + Count(config.layers[cut].input_shape) * 4 * 4,
+                  where + "what crosses is held on both sides");
+            Check((std::max)(a.backward_elements_per_sample, b.backward_elements_per_sample) == whole.backward_elements_per_sample &&
+                      (std::max)(a.checkpoint_bytes, b.checkpoint_bytes) == whole.checkpoint_bytes,
+                  where + "one of them has the largest layer");
+            Check(a.total_bytes < whole.total_bytes && b.total_bytes < whole.total_bytes, where + "each needs less than the whole");
+        }
+    }
+    const ModelStageRange past{0, 99};
+    Check(!EstimateTrainingMemory(Chain("[8]", {{T::Dense, {{"units", "2"}}}}), &past).available,
+          "a stage past the last layer has no estimate");
+}
+
 struct Measured {
     uint64_t total = 0;   // ArrayFire's, after the step: at least the peak
     uint64_t in_use = 0;  // the most seen during the step: at most the peak
 };
+
+// `one_step` over and over. `before`: what was held before its model was built.
+Measured MeasureRepeated(const DeviceBytes& before, const std::function<void()>& one_step) {
+    Measured most;
+    // The first step makes the moments. Each step after the second has the
+    // same peak; a busy machine can keep the watch from seeing it in one, so
+    // there are more until it has read often enough.
+    size_t readings = 0;
+    for (int step = 0; step < 5 || (readings < 300 && step < 100); ++step) {
+        if (step == 2) {
+            af::sync();
+            af::deviceGC();
+        }
+        std::optional<InUseWatch> watch;
+        if (step >= 2) watch.emplace();
+        one_step();
+        af::sync();
+        if (watch) {
+            const size_t seen = watch->Stop();
+            readings += watch->Readings();
+            if (seen > before.in_use) most.in_use = (std::max)(most.in_use, static_cast<uint64_t>(seen - before.in_use));
+        }
+        if (step == 2) most.total = HeldBytes().total - before.total;
+    }
+    return most;
+}
 
 // Real steps (MSE): forward, loss, backward, optimizer.
 Measured MeasureSteps(const TrainingConfiguration& config) {
@@ -522,17 +623,7 @@ Measured MeasureSteps(const TrainingConfiguration& config) {
         settings.regularization_l1 = config.regularization_l1;
         settings.regularization_l2 = config.regularization_l2;
         settings.joint_adam = &route;
-        // The first step makes the moments. Each step after the second has the
-        // same peak; a busy machine can keep the watch from seeing it in one, so
-        // there are more until it has read often enough.
-        size_t readings = 0;
-        for (int step = 0; step < 5 || (readings < 300 && step < 100); ++step) {
-            if (step == 2) {
-                af::sync();
-                af::deviceGC();
-            }
-            std::optional<InUseWatch> watch;
-            if (step >= 2) watch.emplace();
+        most = MeasureRepeated(before, [&] {
             Tensor batch = Tensor::Zeros(shape);
             const Tensor output = built.model->Forward(batch);
             const Tensor target = Tensor::Ones(output.Shape());
@@ -540,16 +631,132 @@ Measured MeasureSteps(const TrainingConfiguration& config) {
             built.model->Backward(built.loss->Backward(output, target));
             auto gradients = built.model->GetGradients();
             ApplyOptimizerStep(*built.model, *built.optimizer, gradients, settings);
-            af::sync();
-            if (watch) {
-                const size_t seen = watch->Stop();
-                readings += watch->Readings();
-                if (seen > before.in_use) most.in_use = (std::max)(most.in_use, static_cast<uint64_t>(seen - before.in_use));
-            }
-            if (step == 2) most.total = HeldBytes().total - before.total;
-        }
+        });
     }
     return most;
+}
+
+// Steps of one part of a model of Dense layers (MSE), its batch in pieces, every
+// piece's forward before the first backward: the most a part has to keep.
+Measured MeasurePart(const TrainingConfiguration& config, const ModelStageRange& part, size_t pieces) {
+    af::sync();
+    af::deviceGC();
+    const DeviceBytes before = HeldBytes();
+    std::string error;
+    const auto stage = ModelStage::Build(config, part, error, nullptr, pieces);
+    if (!stage) throw std::runtime_error(error);
+    stage->Model().SetTraining(true);
+    const size_t rows = static_cast<size_t>(config.batch_size);
+    // The batch and what comes from the other parts are in the host's memory
+    Batch batch;
+    batch.data = Tensor(std::vector<size_t>{rows, Count(config.layers[part.first_layer].input_shape)});
+    batch.data.MutableData<float>();
+    batch.size = rows;
+    const size_t count = stage->PiecesOf(rows);
+    std::vector<size_t> outputs;  // of each piece
+    return MeasureRepeated(before, [&] {
+        outputs.clear();
+        const auto forward = [&](const StagePiece& piece) {
+            const Tensor output = stage->IsFirst() ? stage->ForwardBatch(batch, piece) : stage->Forward(stage->RowsOf(batch.data, piece), piece);
+            outputs = output.Shape();
+            return output;
+        };
+        const auto host = [](const std::vector<size_t>& shape) {
+            Tensor values(shape);
+            std::fill_n(values.MutableData<float>(), values.NumElements(), 1.0f);
+            return values;
+        };
+        if (!stage->IsLast())
+            for (size_t p = 1; p <= count; ++p) forward({p, count});
+        for (size_t p = 1; p <= count; ++p) {
+            if (!stage->IsLast()) {
+                stage->Backward(host(outputs), {p, count}, 1.0);
+                continue;
+            }
+            const Tensor predictions = forward({p, count});
+            const Tensor targets = host(outputs);
+            TrainingStepInput step;
+            step.targets = &targets;
+            step.size = outputs[0];
+            stage->LossAndBackward(predictions, step, {p, count});
+        }
+        stage->Step();
+    });
+}
+
+// The estimate's optimizer step on this device: on the CPU without its queue an
+// old value is not kept until its work has run.
+uint64_t StepBytesHere(const TrainingConfiguration& config, const ModelLayers& layers, const ModelMemoryEstimate& estimate) {
+    if (af::getActiveBackend() != AF_BACKEND_CPU || cpu_queue) return estimate.optimizer_step_bytes;
+    std::map<std::string, uint64_t> trained;
+    for (const auto& tensor : layers.state) trained[tensor.name] = Count(*tensor.shape) * 4;
+    const bool adam = config.optimizer_type == T::Adam;
+    const size_t kept = estimate.optimizer_tensors_per_parameter;
+    return estimate.optimizer_step_bytes + LayerByLayerStepBytes(trained, kept, adam, false) -
+           LayerByLayerStepBytes(trained, kept, adam, true);
+}
+
+// A part's batch in pieces: what the estimate adds and takes away, and real steps.
+void CheckPieces() {
+    const auto stack = [](const std::string& units, size_t layers, int batch) {
+        std::vector<std::pair<T, std::map<std::string, std::string>>> dense(layers, {T::Dense, {{"units", units}}});
+        dense.back().second["units"] = "16";  // the targets, which are as wide, are not the model's memory
+        auto config = Chain("[" + units + "]", dense);
+        config.batch_size = batch;
+        config.optimizer_type = T::SGD;  // its step holds little: the backward pass is the peak
+        config.learning_rate = 0.001f;
+        return config;
+    };
+    const auto small = stack("16", 6, 8);
+    const ModelStageRange first{0, 2}, middle{2, 4}, last{4, 6}, whole{0, 6};
+    using Parts = std::vector<std::pair<std::string, ModelStageRange>>;
+    for (const auto& [name, part] : Parts{{"the first part", first}, {"a part in the middle", middle}, {"the last part", last}, {"the whole model", whole}}) {
+        const auto one = EstimateTrainingMemory(small, &part), four = EstimateTrainingMemory(small, &part, 4);
+        const uint64_t kept = part.first_layer == 2 ? 6 * 16 * 4 : 0;  // the inputs of the three other pieces
+        Check(four.activation_bytes == one.activation_bytes / 4 + kept, name + ": one piece's activations, and the inputs kept");
+        Check(four.gradient_bytes == one.gradient_bytes && four.parameter_bytes == one.parameter_bytes &&
+                  four.optimizer_bytes == one.optimizer_bytes,
+              name + ": its tensors are the same");
+        // One Dense: a weight of 16 x 16 and a bias of 16. In one piece a new
+        // weight's gradient; in several the layer's two, and those that are added.
+        const uint64_t passes = one.backward_elements_per_sample * 4;
+        Check(one.backward_bytes == passes * 8 + 256 * 4, name + ": one piece makes a new gradient");
+        const uint64_t adding = af::getActiveBackend() == AF_BACKEND_CPU ? 272 : 256;
+        Check(four.backward_bytes == passes * 2 + (272 + adding) * 4, name + ": a piece's gradients of a layer and their sum");
+    }
+
+    std::printf("  %-44s %8s %8s %8s %8s\n", "MiB", "estimate", "in use", "total", "/in use");
+    const bool cpu = af::getActiveBackend() == AF_BACKEND_CPU;
+    const auto measure = [&](const TrainingConfiguration& config, const std::string& name, const ModelStageRange& part, size_t pieces) {
+        ModelLayers layers;
+        std::string error;
+        Check(ReadModelLayers(config, layers, error, &part), name + ": " + error);
+        const auto estimate = EstimateTrainingMemory(config, layers, pieces);
+        const Measured measured = MeasurePart(config, part, pieces);
+        const uint64_t held = estimate.total_bytes - (std::max)(estimate.backward_bytes, estimate.optimizer_step_bytes);
+        const double total = static_cast<double>(held + (std::max)(estimate.backward_bytes, StepBytesHere(config, layers, estimate)));
+        const double ratio = total / static_cast<double>(measured.in_use);
+        const std::string what = name + ", pieces: " + std::to_string(pieces);
+        std::printf("  %-44s %8.1f %8.1f %8.1f %8.2f\n", what.c_str(), total / kMiB, measured.in_use / kMiB, measured.total / kMiB, ratio);
+        // Over in pieces: without its queue the CPU lets a sum's old value go at
+        // once, and a middle part has one input less when the sums are there.
+        if (!cpu || !cpu_queue) Check(ratio > 0.97 && ratio < 1.2, what + ": the estimate is " + std::to_string(ratio) + " of the peak");
+        return measured.in_use;
+    };
+    const auto wide_batch = stack("1024", 6, 4096), many_layers = stack("1024", 12, 64);
+    for (const auto& [name, part] : Parts{{"first part", first}, {"part in the middle", middle}, {"last part", last}}) {
+        const uint64_t one = measure(wide_batch, "4096 rows of 1024, " + name, part, 1);
+        const uint64_t four = measure(wide_batch, "4096 rows of 1024, " + name, part, 4);
+        if (!cpu || !cpu_queue) Check(four < one * 7 / 10, name + ": four pieces need less where the activations are most");
+    }
+    constexpr uint64_t kWeight = 1024 * 1024 * 4;
+    for (const auto& [name, part] : Parts{{"first 10 layers", {0, 10}}, {"10 in the middle", {1, 11}}, {"last 10", {2, 12}}}) {
+        const uint64_t one = measure(many_layers, "64 rows of 1024, " + name, part, 1);
+        const uint64_t four = measure(many_layers, "64 rows of 1024, " + name, part, 4);
+        if (!cpu || !cpu_queue)
+            Check(four < one + kWeight * 3 / 2, name + ": four pieces add no second set of gradients (" +
+                                                    std::to_string((static_cast<double>(four) - static_cast<double>(one)) / kMiB) + " MiB more)");
+    }
 }
 
 void CheckMeasured() {
@@ -696,15 +903,7 @@ void CheckMeasured() {
         const auto estimate = EstimateTrainingMemory(config, layers);
         const Measured measured = MeasureSteps(config);
         const uint64_t held = estimate.total_bytes - (std::max)(estimate.backward_bytes, estimate.optimizer_step_bytes);
-        uint64_t step = estimate.optimizer_step_bytes;
-        if (cpu && !cpu_queue) {  // the estimate is for the queue a run has
-            std::map<std::string, uint64_t> trained;
-            for (const auto& tensor : layers.state) trained[tensor.name] = Count(*tensor.shape) * 4;
-            const bool adam = config.optimizer_type == T::Adam;
-            const size_t kept = estimate.optimizer_tensors_per_parameter;
-            step += LayerByLayerStepBytes(trained, kept, adam, false);
-            step -= LayerByLayerStepBytes(trained, kept, adam, true);
-        }
+        const uint64_t step = StepBytesHere(config, layers, estimate);
         const double total = static_cast<double>(held + (std::max)(estimate.backward_bytes, step));
         const double ratio = total / static_cast<double>(measured.in_use);
         std::printf("  %-46s %8.1f %8.1f %8.1f %8.1f %8.1f %8.1f %8.2f %8.2f\n", c.name.c_str(), held / kMiB,
@@ -900,6 +1099,8 @@ int main() {
     run("step settings", CheckStepSettings);
     run("layers on a provider", CheckProviderLayers);
     run("large images", CheckLargeImages);
+    run("stages of a model", CheckStages);
+    run("a batch in pieces", CheckPieces);
     run("a large model", CheckLargeModel);
     run("measured steps", CheckMeasured);
     run("every layer", CheckFamilies);

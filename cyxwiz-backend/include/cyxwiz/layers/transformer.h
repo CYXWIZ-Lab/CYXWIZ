@@ -40,6 +40,9 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "TransformerEncoderLayer"; }
+    // Lets go of the last Backward's gradients (GetParameters then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    void ReleaseGradients();
     const MultiHeadAttentionLayer& GetSelfAttention() const { return *self_attn_; }
     // Borrow the inference layers without copying training gradients.
     struct BlockViews {
@@ -187,6 +190,11 @@ public:
     std::map<std::string, Tensor> GetParameters() override;
     void SetParameters(const std::map<std::string, Tensor>& params) override;
     std::string GetName() const override { return "TransformerDecoderLayer"; }
+    // Lets go of the last Backward's gradients (GetParameters then gives them
+    // empty) once their owner has used them; the next Backward makes new ones.
+    // The zero gradients of a cross attention the last Forward did not run stay:
+    // that Forward's Backward does not make them.
+    void ReleaseGradients();
     const MultiHeadAttentionLayer& GetSelfAttention() const { return *self_attn_; }
     float GetFeedForwardDropout() const { return ffn_dropout_->GetProbability(); }
 

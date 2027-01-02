@@ -29,6 +29,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 
 ## LayerNormLayer
 
@@ -76,6 +77,7 @@ RMSNorm (Zhang and Sennrich, arXiv:1910.07467): y = x / sqrt(mean(x^2) + eps) \*
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 
 ## GroupNormLayer
 
@@ -87,6 +89,7 @@ RMSNorm (Zhang and Sennrich, arXiv:1910.07467): y = x / sqrt(mean(x^2) + eps) \*
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 
 ## SequenceBatchNormLayer
 
@@ -105,4 +108,5 @@ BatchFirst reads and gives [N, L, C] instead: the same kernel, its input and out
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 - `SequenceTimeAxis Axis() const`

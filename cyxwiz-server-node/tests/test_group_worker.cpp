@@ -9,17 +9,14 @@
 
 #include "group_worker.h"
 #include "fake_cloud_gateway.h"
+#include "group_worker_fixture.h"
 
 #include "core/debug_run_paths.h"
-#include "core/execution_device_preferences.h"
-#include "core/sha256_digest.h"
 #include "../../cyxwiz-engine/tests/causal_lm_token_window_fixture.h"
-#include "../../cyxwiz-engine/tests/route_qualification_test_fixture.h"
+#include "../../cyxwiz-engine/tests/pipeline_rows_fixture.h"
 
 #include <catch2/catch_test_macros.hpp>
-#include <cyxwiz/device.h>
 
-#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
@@ -42,27 +39,8 @@ namespace {
 
 namespace fs = std::filesystem;
 namespace wire = cyxwiz::protocol;
-
-std::string Sha256Of(const std::string& bytes) {
-    cyxwiz::Sha256Hasher hasher;
-    std::string digest, error;
-    hasher.Update(bytes, error);
-    hasher.Finish(digest, error);
-    return digest;
-}
-
-void SelectArrayFireCpu() {
-    const auto devices = cyxwiz::Device::GetAvailableDevices();
-    const auto cpu = std::find_if(devices.begin(), devices.end(), [](const cyxwiz::DeviceInfo& device) {
-        return device.type == cyxwiz::DeviceType::CPU;
-    });
-    REQUIRE(cpu != devices.end());
-    cyxwiz::test::InstallQualifiedRouteSnapshot(devices);
-    cyxwiz::ClearPendingExecutionDeviceSelection();
-    cyxwiz::SetPendingExecutionDeviceSelection(cyxwiz::DeviceType::CPU, cpu->device_id);
-    cyxwiz::ClearSessionExecutionPolicy();
-    cyxwiz::SetSessionExecutionPolicy(cyxwiz::ExecutionPolicy::Strict);
-}
+using cyxwiz::servernode::test::Options;
+using cyxwiz::servernode::test::Sha256Of;
 
 struct ReceivedUpdate {
     wire::UpdateHeader header;
@@ -299,15 +277,355 @@ private:
     int rounds_;
 };
 
-cyxwiz::servernode::GroupWorkerOptions Options(int port, const std::string& ticket) {
-    cyxwiz::servernode::GroupWorkerOptions options;
-    options.coordinator_address = "127.0.0.1:" + std::to_string(port);
-    options.ticket = ticket;
-    options.node_version = "test";
-    options.select_device = SelectArrayFireCpu;
-    options.retry_seconds_max = 1.0;
-    return options;
-}
+// A pipeline job's coordinator that plays the other stage of a two-stage
+// model by script: it hands out the rows (the worker is the first stage) or
+// sends made-up activations (the worker is the last), and checks every
+// message that comes back. Each stage link starts from the last checkpoint the
+// worker sent whole; `links` says how each goes wrong.
+struct ScriptedLink {
+    uint64_t breaks_at = 0;      // in the middle of this step's traffic (0: it does not)
+    bool stale = false;          // ... the coordinator ends it, as when another stage dropped
+    bool cuts_restore = false;   // breaks in the middle of the state
+    bool damages = false;        // one byte of the state changes on the way
+    bool skips_restore = false;  // begins with a step
+};
+
+class ScriptedStageCoordinator final : public wire::TrainingGroupService::Service {
+public:
+    ScriptedStageCoordinator(std::string graph, std::string part) : graph_(std::move(graph)), part_(std::move(part)) {}
+
+    grpc::Status Join(grpc::ServerContext*, const wire::JoinRequest* request, wire::JoinResponse* response) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        ++joins;
+        if (gone && joins > 1) return grpc::Status(grpc::StatusCode::UNAVAILABLE, "nobody is there");
+        protocol_version = request->protocol_version();
+        response->set_worker_id("stage-worker");
+        response->set_session_token("stage-session-" + std::to_string(joins));
+        auto* job = response->mutable_job();
+        job->set_group_id("scripted-pipeline");
+        job->set_model_definition(graph_);
+        job->set_batch_size(kBatch);
+        job->mutable_sample()->set_local_path(part_);
+        job->mutable_sample()->set_rows(kRows);
+        auto* pipeline = job->mutable_pipeline();
+        pipeline->set_stage(first ? 0 : 1);
+        pipeline->set_stages(2);
+        pipeline->set_first_layer(first ? 0 : 2);
+        pipeline->set_end_layer(first ? 2 : 5);
+        pipeline->add_cut_layers(2);
+        pipeline->set_pieces(1);
+        pipeline->set_model_seed(other_job && joins > 1 ? 8 : 7);
+        pipeline->set_rejoin_seconds(rejoin_seconds);
+        auto* settings = response->mutable_settings();
+        settings->set_piece_bytes(64 * 1024);
+        settings->set_progress_seconds(1);
+        return grpc::Status::OK;
+    }
+
+    grpc::Status DescribeModel(grpc::ServerContext*, const wire::ModelDescription* request, wire::ModelAccepted*) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        descriptions.push_back(*request);
+        return grpc::Status::OK;
+    }
+
+    grpc::Status Leave(grpc::ServerContext*, const wire::LeaveRequest* request, wire::LeaveResponse*) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        leaves.push_back(*request);
+        return grpc::Status::OK;
+    }
+
+    grpc::Status StageLink(grpc::ServerContext*,
+                           grpc::ServerReaderWriter<wire::StageMessage, wire::StageMessage>* stream) override {
+        wire::StageMessage message;
+        ScriptedLink script;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (links_opened < links.size()) script = links[links_opened];
+            ++links_opened;
+        }
+        if (!stream->Read(&message) || !message.has_start() || message.start().session_token() != "stage-session-" + std::to_string(joins)) {
+            return Fail("the link did not begin with its session's start");
+        }
+        uint64_t from = 0;
+        bool over = false;
+        if (const grpc::Status status = Restore(*stream, script, from, over); !status.ok() || over) return status;
+        return first ? PlayLastStage(*stream, script, from) : PlayFirstStage(*stream, script, from);
+    }
+
+    static constexpr uint32_t kBatch = 8;
+    static constexpr uint64_t kRows = 48;
+    static constexpr uint64_t kSteps = 3;
+    bool first = true;          // the worker is the first stage, else the last
+    bool misfit = false;        // the activations sent are one value a row too wide
+    bool break_checkpoint = false;  // the link ends after a checkpoint's first piece
+    uint64_t last_step = 2;     // of a worker that is the last stage; a checkpoint every second one
+    double rejoin_seconds = 30.0;
+    bool gone = false;          // nobody answers after the first link
+    bool other_job = false;     // another seed when the worker joins again
+    std::vector<ScriptedLink> links;
+    std::mutex mutex;
+    int joins = 0;
+    size_t links_opened = 0;
+    std::vector<uint64_t> restores;           // the steps the worker said it is restored to
+    std::string stored_state, stored_optimizer;  // of the last checkpoint that arrived whole
+    uint32_t protocol_version = 0;
+    std::vector<wire::ModelDescription> descriptions;
+    std::vector<wire::LeaveRequest> leaves;
+    std::vector<double> losses;               // the worker's (the last stage)
+    std::vector<uint64_t> checkpoints;        // steps whose state arrived whole
+    std::string problem;                      // the first thing that was not as the script expects
+
+private:
+    using Stream = grpc::ServerReaderWriter<wire::StageMessage, wire::StageMessage>;
+
+    grpc::Status Fail(const std::string& text) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (problem.empty()) problem = text;
+        return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, text);
+    }
+
+    // The link begins: the worker takes the last checkpoint's state, or none.
+    // `over`: that was all of this link.
+    grpc::Status Restore(Stream& stream, const ScriptedLink& script, uint64_t& from, bool& over) {
+        if (script.skips_restore) return grpc::Status::OK;
+        std::string data;
+        wire::StageMessage message;
+        auto* restore = message.mutable_restore();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (!checkpoints.empty()) {
+                from = checkpoints.back();
+                data = stored_state + stored_optimizer;
+                restore->set_step(from);
+                restore->set_layout_hash(descriptions.back().layout_hash());
+                restore->set_state_bytes(stored_state.size());
+                restore->set_optimizer_bytes(stored_optimizer.size());
+                restore->set_state_sha256(Sha256Of(stored_state));
+                restore->set_optimizer_sha256(Sha256Of(stored_optimizer));
+            }
+        }
+        if (script.damages) data[7] ^= 1;
+        stream.Write(message);
+        if (script.cuts_restore) {
+            WriteData(stream, data.substr(0, data.size() / 2));
+            over = true;
+            return grpc::Status(grpc::StatusCode::UNAVAILABLE, "the line broke");
+        }
+        WriteData(stream, data);
+        wire::StageMessage reply;
+        if (!stream.Read(&reply) || !reply.has_restored() || reply.restored().step() != from ||
+            reply.restored().damaged() != script.damages) {
+            return Fail("the worker did not say that it is restored: " + reply.ShortDebugString());
+        }
+        if (script.damages) {
+            over = true;
+            EndStale(stream);
+            return grpc::Status::OK;
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        restores.push_back(from);
+        return grpc::Status::OK;
+    }
+
+    // `gradient`: a gradient's bytes, which have a field of their own
+    static bool ReadData(Stream& stream, uint64_t bytes, std::string& data, bool gradient = false) {
+        wire::StageMessage piece;
+        data.clear();
+        while (data.size() < bytes) {
+            if (!stream.Read(&piece) || (gradient ? !piece.has_gradient_data() : !piece.has_data())) return false;
+            data += gradient ? piece.gradient_data() : piece.data();
+        }
+        return data.size() == bytes;
+    }
+
+    static void WriteData(Stream& stream, const std::string& bytes, bool gradient = false) {
+        for (size_t offset = 0; offset < bytes.size(); offset += 1000) {
+            wire::StageMessage piece;
+            if (gradient) piece.set_gradient_data(bytes.substr(offset, 1000));
+            else piece.set_data(bytes.substr(offset, 1000));
+            stream.Write(piece);
+        }
+    }
+
+    static std::string Floats(size_t count, float value) {
+        std::string bytes(count * sizeof(float), '\0');
+        for (size_t i = 0; i < count; ++i) std::memcpy(bytes.data() + i * sizeof(float), &value, sizeof(float));
+        return bytes;
+    }
+
+    // The worker's whole state after `step`, as a checkpoint.
+    grpc::Status ReadCheckpoint(Stream& stream, uint64_t step, uint64_t layout_values) {
+        wire::StageMessage message;
+        if (!stream.Read(&message) || !message.has_checkpoint()) return Fail("no checkpoint after step " + std::to_string(step));
+        const wire::StageCheckpoint& checkpoint = message.checkpoint();
+        if (checkpoint.step() != step || checkpoint.state_bytes() != layout_values * 4 || checkpoint.optimizer_bytes() == 0) {
+            return Fail("the checkpoint of step " + std::to_string(checkpoint.step()) + " holds " +
+                        std::to_string(checkpoint.state_bytes()) + " state bytes");
+        }
+        std::string data;
+        if (break_checkpoint) {
+            wire::StageMessage piece;
+            if (!stream.Read(&piece) || !piece.has_data()) return Fail("the checkpoint's first piece");
+            return grpc::Status(grpc::StatusCode::UNAVAILABLE, "the line broke");
+        }
+        if (!ReadData(stream, checkpoint.state_bytes() + checkpoint.optimizer_bytes(), data)) return Fail("the checkpoint's bytes");
+        wire::StageMessage last;
+        if (!stream.Read(&last) || !last.has_checkpoint_end()) return Fail("no hashes after the checkpoint's bytes");
+        const size_t state_bytes = static_cast<size_t>(checkpoint.state_bytes());
+        if (Sha256Of(data.substr(0, state_bytes)) != last.checkpoint_end().state_sha256() ||
+            Sha256Of(data.substr(state_bytes)) != last.checkpoint_end().optimizer_sha256()) {
+            return Fail("the checkpoint's hashes");
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        checkpoints.push_back(step);
+        stored_state = data.substr(0, state_bytes);
+        stored_optimizer = data.substr(state_bytes);
+        return grpc::Status::OK;
+    }
+
+    uint64_t LayoutValues() {
+        std::lock_guard<std::mutex> lock(mutex);
+        uint64_t values = 0;
+        for (const auto& segment : descriptions.back().layout()) {
+            uint64_t count = 1;
+            for (const uint64_t dimension : segment.shape()) count *= dimension;
+            values += count;
+        }
+        return values;
+    }
+
+    void End(Stream& stream) {
+        wire::StageMessage end;
+        end.mutable_end()->set_text("completed: the script is over");
+        end.mutable_end()->set_refusal(wire::GROUP_REFUSAL_JOB_ENDED);
+        stream.Write(end);
+    }
+
+    static void EndStale(Stream& stream) {
+        wire::StageMessage end;
+        end.mutable_end()->set_text("stage 1 dropped");
+        end.mutable_end()->set_refusal(wire::GROUP_REFUSAL_STALE);
+        stream.Write(end);
+    }
+
+    static grpc::Status Break(Stream& stream, const ScriptedLink& script) {
+        if (!script.stale) return grpc::Status(grpc::StatusCode::UNAVAILABLE, "the line broke");
+        EndStale(stream);
+        return grpc::Status::OK;
+    }
+
+    // The worker is the first stage: rows for the steps up to the third, then a
+    // made-up gradient for each output.
+    grpc::Status PlayLastStage(Stream& stream, const ScriptedLink& script, uint64_t from) {
+        const uint64_t values = LayoutValues();
+        wire::StageMessage work;
+        work.mutable_work()->set_first_step(from + 1);
+        work.mutable_work()->set_steps(kSteps - from);
+        auto* lease = work.mutable_work()->add_leases();
+        lease->mutable_chunk()->set_local_path(part_);
+        lease->set_row_offset(from * kBatch);
+        lease->set_rows((kSteps - from) * kBatch);
+        stream.Write(work);
+        for (uint64_t step = from + 1; step <= kSteps; ++step) {
+            wire::StageMessage message;
+            if (!stream.Read(&message) || !message.has_forward()) return Fail("no output for step " + std::to_string(step));
+            const wire::StageForward& forward = message.forward();
+            const auto& output = forward.output();
+            const auto& targets = forward.targets();
+            if (forward.step() != step || forward.piece() != 1 || forward.pieces() != 1 || output.type() != cyxwiz::protocol::DATA_TYPE_FLOAT32 || output.shape_size() != 2 ||
+                output.shape(0) != kBatch || output.shape(1) != 32 || targets.type() != cyxwiz::protocol::DATA_TYPE_INT32 ||
+                targets.shape_size() != 1 || targets.shape(0) != kBatch || forward.bytes() != kBatch * 32 * 4 + kBatch * 4) {
+                return Fail("step " + std::to_string(step) + "'s output header: " + forward.ShortDebugString());
+            }
+            std::string data;
+            if (!ReadData(stream, forward.bytes(), data)) return Fail("step " + std::to_string(step) + "'s output bytes");
+            int32_t label = -1;
+            for (uint32_t row = 0; row < kBatch; ++row) {
+                std::memcpy(&label, data.data() + kBatch * 32 * 4 + row * 4, 4);
+                if (label < 0 || label > 3) return Fail("a target that is not a class: " + std::to_string(label));
+            }
+            const bool checkpoint = step >= 2;
+            wire::StageMessage reply;
+            auto* backward = reply.mutable_backward();
+            backward->set_step(step);
+            backward->set_piece(1);
+            backward->set_pieces(1);
+            backward->set_divisor(1.0);
+            backward->mutable_gradient()->set_type(cyxwiz::protocol::DATA_TYPE_FLOAT32);
+            backward->mutable_gradient()->add_shape(kBatch);
+            backward->mutable_gradient()->add_shape(32);
+            backward->set_bytes(kBatch * 32 * 4);
+            backward->set_loss(1.5 - 0.25 * static_cast<double>(step));
+            backward->set_checkpoint(checkpoint);
+            backward->set_last(step == kSteps);
+            stream.Write(reply);
+            if (step == script.breaks_at) return Break(stream, script);  // the gradient's bytes do not follow
+            WriteData(stream, Floats(kBatch * 32, 0.01f), true);
+            if (checkpoint) {
+                if (const grpc::Status status = ReadCheckpoint(stream, step, values); !status.ok()) return status;
+            }
+        }
+        End(stream);
+        return grpc::Status::OK;
+    }
+
+    // The worker is the last stage: made-up activations and targets for the
+    // steps; its loss and the gradient of its input come back.
+    grpc::Status PlayFirstStage(Stream& stream, const ScriptedLink& script, uint64_t from) {
+        const uint64_t values = LayoutValues();
+        const uint64_t width = misfit ? 33 : 32;
+        for (uint64_t step = from + 1; step <= last_step; ++step) {
+            wire::StageMessage message;
+            auto* forward = message.mutable_forward();
+            forward->set_step(step);
+            forward->set_piece(1);
+            forward->set_pieces(1);
+            forward->mutable_output()->set_type(cyxwiz::protocol::DATA_TYPE_FLOAT32);
+            forward->mutable_output()->add_shape(kBatch);
+            forward->mutable_output()->add_shape(width);
+            forward->mutable_targets()->set_type(cyxwiz::protocol::DATA_TYPE_INT32);
+            forward->mutable_targets()->add_shape(kBatch);
+            forward->set_bytes(kBatch * width * 4 + kBatch * 4);
+            forward->set_checkpoint(step % 2 == 0);
+            forward->set_last(step == last_step);
+            std::string targets(kBatch * 4, '\0');
+            for (uint32_t row = 0; row < kBatch; ++row) {
+                const int32_t label = static_cast<int32_t>((row + step) % 4);
+                std::memcpy(targets.data() + row * 4, &label, 4);
+            }
+            stream.Write(message);
+            const std::string data_sent = Floats(kBatch * width, 0.1f * static_cast<float>(step)) + targets;
+            if (step == script.breaks_at) {
+                WriteData(stream, data_sent.substr(0, 1000));
+                return Break(stream, script);
+            }
+            WriteData(stream, data_sent);
+            wire::StageMessage reply;
+            if (!stream.Read(&reply)) return Fail("the link ended at step " + std::to_string(step));
+            if (!reply.has_backward()) return Fail("no gradient for step " + std::to_string(step));
+            const wire::StageBackward& backward = reply.backward();
+            const auto& gradient = backward.gradient();
+            if (backward.step() != step || backward.piece() != 1 || backward.pieces() != 1 || backward.divisor() != 1.0 || gradient.shape_size() != 2 || gradient.shape(0) != kBatch || gradient.shape(1) != 32 ||
+                backward.bytes() != kBatch * 32 * 4 || !std::isfinite(backward.loss()) || backward.loss() <= 0.0) {
+                return Fail("step " + std::to_string(step) + "'s gradient header: " + backward.ShortDebugString());
+            }
+            std::string data;
+            if (!ReadData(stream, backward.bytes(), data, true)) return Fail("step " + std::to_string(step) + "'s gradient bytes");
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                losses.push_back(backward.loss());
+            }
+            if (step % 2 == 0) {
+                if (const grpc::Status status = ReadCheckpoint(stream, step, values); !status.ok()) return status;
+            }
+        }
+        End(stream);
+        return grpc::Status::OK;
+    }
+
+    std::string graph_;
+    std::string part_;
+};
 
 }  // namespace
 
@@ -357,7 +675,7 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
         CHECK(status.latency_ms == 1.5);
 
         std::lock_guard<std::mutex> lock(coordinator.mutex);
-        CHECK(coordinator.protocol_version == 1);
+        CHECK(coordinator.protocol_version == 5);
         CHECK(coordinator.probes == 1);
         REQUIRE(coordinator.descriptions.size() == 1);
         const wire::ModelDescription& description = coordinator.descriptions[0];
@@ -487,6 +805,18 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
         CHECK(coordinator.leaves[0].reason() == wire::LeaveRequest::REASON_DATA_ERROR);
     }
 
+    SECTION("a job in rounds is refused on a node with a memory cap") {
+        auto options = Options(port, "the-ticket-of-this-node");
+        options.memory_cap_bytes = 1ull << 30;
+        cyxwiz::servernode::GroupWorker worker(options);
+        worker.Run();
+        CHECK(worker.Status().state == cyxwiz::servernode::GroupWorkerState::Failed);
+        CHECK(worker.Status().text.find("this job trains in rounds") != std::string::npos);
+        std::lock_guard<std::mutex> lock(coordinator.mutex);
+        REQUIRE(coordinator.leaves.size() == 1);
+        CHECK(coordinator.leaves[0].reason() == wire::LeaveRequest::REASON_OUT_OF_MEMORY);
+    }
+
     SECTION("Stop ends a worker that waits for a coordinator that is not there") {
         server->Shutdown();
         cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
@@ -527,6 +857,255 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
         CHECK(worker.Status().state == cyxwiz::servernode::GroupWorkerState::Finished);
         CHECK(worker.Status().text == "Stopped on this node");
         coordinator.hold_next_round.store(false);
+    }
+
+    server->Shutdown();
+    fs::remove_all(work, ec);
+}
+
+TEST_CASE("A memory cap on a command line is whole megabytes above 0", "[group][worker]") {
+    uint64_t bytes = 7;
+    CHECK(cyxwiz::servernode::ParseMemoryCapMb("3072", bytes));
+    CHECK(bytes == 3072ull << 20);
+    for (const char* text : {"", "0", "-1", "3 GB", "3.5", "99999999999999999999", "17592186044416"}) {
+        INFO(text);
+        CHECK_FALSE(cyxwiz::servernode::ParseMemoryCapMb(text, bytes));
+    }
+    CHECK(bytes == 3072ull << 20);
+}
+
+TEST_CASE("A pipeline stage worker trains its stage over the stage link", "[group][worker][pipeline]") {
+    const fs::path work = fs::temp_directory_path() / "cyxwiz_stage_worker_test";
+    std::error_code ec;
+    fs::remove_all(work, ec);
+    fs::create_directories(work);
+    const fs::path rows = work / "stage_rows.parquet";
+    REQUIRE(cyxwiz::test::WritePipelineRows(rows, ScriptedStageCoordinator::kRows));
+    ScriptedStageCoordinator coordinator(cyxwiz::test::PipelineGraph(ScriptedStageCoordinator::kBatch, 7), rows.string());
+    int port = 0;
+    grpc::ServerBuilder builder;
+    builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
+    builder.RegisterService(&coordinator);
+    auto server = builder.BuildAndStart();
+    REQUIRE(server);
+
+    SECTION("as the first stage it trains the rows it is given and sends its outputs and its state") {
+        coordinator.first = true;
+        cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
+        worker.Run();
+        const auto status = worker.Status();
+        INFO(status.text);
+        std::lock_guard<std::mutex> lock(coordinator.mutex);
+        INFO(coordinator.problem);
+        CHECK(coordinator.problem.empty());
+        REQUIRE(status.state == cyxwiz::servernode::GroupWorkerState::Finished);
+        CHECK(status.text == "completed: the script is over");
+        CHECK(coordinator.protocol_version == 5);
+        CHECK((status.stage == 0 && status.stages == 2 && status.stage_steps == ScriptedStageCoordinator::kSteps));
+        CHECK(status.last_loss == 1.5 - 0.25 * 3);
+        CHECK(coordinator.checkpoints == std::vector<uint64_t>{2, 3});
+        CHECK(coordinator.restores == std::vector<uint64_t>{0});
+        CHECK(status.stage_restores == 0);  // as it was built: nothing was put back
+        REQUIRE(coordinator.descriptions.size() == 1);
+        const wire::ModelDescription& description = coordinator.descriptions[0];
+        CHECK(std::vector<uint64_t>(description.stage_input_shape().begin(), description.stage_input_shape().end()) ==
+              std::vector<uint64_t>{cyxwiz::test::kPipelineFeatures});
+        CHECK(std::vector<uint64_t>(description.stage_output_shape().begin(), description.stage_output_shape().end()) ==
+              std::vector<uint64_t>{32});
+        REQUIRE(description.layout_size() == 2);
+        for (const auto& segment : description.layout()) CHECK(segment.name().rfind("layer0.", 0) == 0);
+        CHECK(description.warm_up_steps() == 0);
+        CHECK(coordinator.leaves.empty());
+    }
+
+    SECTION("as the last stage it gives its loss and the gradient of its input") {
+        coordinator.first = false;
+        cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
+        worker.Run();
+        const auto status = worker.Status();
+        INFO(status.text);
+        std::lock_guard<std::mutex> lock(coordinator.mutex);
+        INFO(coordinator.problem);
+        CHECK(coordinator.problem.empty());
+        REQUIRE(status.state == cyxwiz::servernode::GroupWorkerState::Finished);
+        CHECK((status.stage == 1 && status.stage_steps == 2));
+        CHECK(coordinator.losses.size() == 2);
+        CHECK(coordinator.checkpoints == std::vector<uint64_t>{2});
+        REQUIRE(coordinator.descriptions.size() == 1);
+        const wire::ModelDescription& description = coordinator.descriptions[0];
+        CHECK(std::vector<uint64_t>(description.stage_input_shape().begin(), description.stage_input_shape().end()) ==
+              std::vector<uint64_t>{32});
+        for (const auto& segment : description.layout()) CHECK((segment.name().rfind("layer2.", 0) == 0 || segment.name().rfind("layer4.", 0) == 0));
+    }
+
+    SECTION("an activation that does not fit the stage fails the worker, which leaves") {
+        coordinator.first = false;
+        coordinator.misfit = true;
+        cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
+        worker.Run();
+        const auto status = worker.Status();
+        INFO(status.text);
+        CHECK(status.state == cyxwiz::servernode::GroupWorkerState::Failed);
+        CHECK(status.text.find("this stage takes float32 [1 to 8 rows, 32]") != std::string::npos);
+        CHECK(status.stage_steps == 0);
+        std::lock_guard<std::mutex> lock(coordinator.mutex);
+        CHECK(coordinator.leaves.size() == 1);
+    }
+
+    SECTION("a worker whose link is lost and never comes back gives up in the time the job gives") {
+        coordinator.first = false;
+        coordinator.break_checkpoint = true;
+        coordinator.gone = true;
+        coordinator.rejoin_seconds = 1.5;
+        cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
+        const auto started = std::chrono::steady_clock::now();
+        worker.Run();
+        CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(20));
+        const auto status = worker.Status();
+        INFO(status.text);
+        CHECK(status.state == cyxwiz::servernode::GroupWorkerState::Failed);
+        CHECK(status.text.find("did not come back within 1.5 s") != std::string::npos);
+        CHECK(status.stage_steps == 2);
+        CHECK(coordinator.joins > 1);
+        CHECK(coordinator.checkpoints.empty());
+    }
+
+    // Whatever breaks, the worker ends with the state of the run that nothing broke.
+    const auto ends_the_same = [&](std::vector<ScriptedLink> links, std::vector<uint64_t> restores, size_t opened) {
+        coordinator.last_step = 4;
+        const auto run = [&] {
+            cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
+            worker.Run();
+            INFO(worker.Status().text);
+            std::lock_guard<std::mutex> lock(coordinator.mutex);
+            INFO(coordinator.problem);
+            CHECK(coordinator.problem.empty());
+            CHECK(coordinator.leaves.empty());
+            CHECK(worker.Status().state == cyxwiz::servernode::GroupWorkerState::Finished);
+            CHECK(worker.Status().stage_restores == coordinator.restores.size() - 1);
+            CHECK(worker.Status().stage_steps == (coordinator.first ? ScriptedStageCoordinator::kSteps : 4));
+        };
+        run();
+        const std::string state = coordinator.stored_state;
+        const std::string optimizer = coordinator.stored_optimizer;
+        const std::vector<double> losses = coordinator.losses;
+        REQUIRE_FALSE(state.empty());
+        coordinator.checkpoints.clear();
+        coordinator.restores.clear();
+        coordinator.losses.clear();
+        coordinator.links_opened = 0;
+        coordinator.links = std::move(links);
+        run();
+        CHECK(coordinator.stored_state == state);
+        CHECK(coordinator.stored_optimizer == optimizer);
+        CHECK(coordinator.restores == restores);
+        CHECK(coordinator.links_opened == opened);
+        // The step's loss again, for each it trained again.
+        if (!losses.empty()) CHECK(coordinator.losses.back() == losses.back());
+    };
+
+    SECTION("the last stage goes on from the checkpoint after its link broke in a step") {
+        coordinator.first = false;
+        ends_the_same({{.breaks_at = 3}}, {0, 2}, 2);
+    }
+    SECTION("the last stage goes back when another stage dropped") {
+        coordinator.first = false;
+        ends_the_same({{.breaks_at = 4, .stale = true}}, {0, 2}, 2);
+    }
+    SECTION("the first stage goes back with the rows it had left") {
+        coordinator.first = true;
+        ends_the_same({{.breaks_at = 3}}, {0, 2}, 2);
+    }
+    SECTION("the first stage goes back when another stage dropped") {
+        coordinator.first = true;
+        ends_the_same({{.breaks_at = 3, .stale = true}}, {0, 2}, 2);
+    }
+    SECTION("before the first checkpoint the stage is built again and starts over") {
+        coordinator.first = false;
+        ends_the_same({{.breaks_at = 2}}, {0, 0}, 2);
+    }
+    SECTION("the first stage starts over too") {
+        coordinator.first = true;
+        ends_the_same({{.breaks_at = 2, .stale = true}}, {0, 0}, 2);
+    }
+    SECTION("a state that breaks off or is damaged on the way is taken again") {
+        coordinator.first = false;
+        ends_the_same({{.breaks_at = 3}, {.cuts_restore = true}, {.damages = true}}, {0, 2}, 4);
+    }
+    SECTION("a new process takes the state into the stage it builds") {
+        // The process before trained two steps and is gone.
+        coordinator.first = false;
+        ends_the_same({}, {0}, 1);
+        const std::string state = coordinator.stored_state;
+        coordinator.checkpoints.clear();
+        coordinator.last_step = 2;
+        {
+            cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
+            worker.Run();
+        }
+        coordinator.last_step = 4;
+        cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
+        worker.Run();
+        CHECK(worker.Status().state == cyxwiz::servernode::GroupWorkerState::Finished);
+        CHECK(worker.Status().stage_restores == 1);
+        CHECK(coordinator.restores.back() == 2);
+        CHECK(coordinator.stored_state == state);
+        CHECK(coordinator.problem.empty());
+    }
+
+    SECTION("a step that comes before the state is refused, and nothing is trained") {
+        coordinator.first = false;
+        coordinator.links = {{.skips_restore = true}};
+        cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
+        worker.Run();
+        CHECK(worker.Status().state == cyxwiz::servernode::GroupWorkerState::Failed);
+        CHECK(worker.Status().text.find("out of turn") != std::string::npos);
+        CHECK(worker.Status().stage_steps == 0);
+    }
+
+    SECTION("a worker that comes back to another job leaves it") {
+        coordinator.first = false;
+        coordinator.other_job = true;
+        coordinator.links = {{.breaks_at = 1}};
+        cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
+        worker.Run();
+        CHECK(worker.Status().state == cyxwiz::servernode::GroupWorkerState::Failed);
+        CHECK(worker.Status().text.find("another stage") != std::string::npos);
+        std::lock_guard<std::mutex> lock(coordinator.mutex);
+        REQUIRE(coordinator.leaves.size() == 1);
+        CHECK(coordinator.leaves[0].reason() == wire::LeaveRequest::REASON_SHUTDOWN);  // the job waits for another worker
+    }
+
+    SECTION("a memory cap refuses a stage that needs more, before it is built, and says why") {
+        coordinator.first = false;
+        auto options = Options(port, "the-ticket-of-this-node");
+        options.memory_cap_bytes = 8192;
+        cyxwiz::servernode::GroupWorker worker(options);
+        worker.Run();
+        const auto status = worker.Status();
+        INFO(status.text);
+        CHECK(status.state == cyxwiz::servernode::GroupWorkerState::Failed);
+        CHECK(status.text.find("need about") != std::string::npos);
+        CHECK(status.text.find("this node allows") != std::string::npos);
+        std::lock_guard<std::mutex> lock(coordinator.mutex);
+        CHECK(coordinator.descriptions.empty());
+        REQUIRE(coordinator.leaves.size() == 1);
+        CHECK(coordinator.leaves[0].reason() == wire::LeaveRequest::REASON_OUT_OF_MEMORY);
+        CHECK(coordinator.leaves[0].text() == status.text);
+    }
+
+    SECTION("a stage under its memory cap trains, and what it held is known") {
+        coordinator.first = false;
+        auto options = Options(port, "the-ticket-of-this-node");
+        options.memory_cap_bytes = 256ull << 20;
+        cyxwiz::servernode::GroupWorker worker(options);
+        worker.Run();
+        const auto status = worker.Status();
+        INFO(status.text);
+        CHECK(status.state == cyxwiz::servernode::GroupWorkerState::Finished);
+        CHECK(status.stage_memory_estimate > 0);
+        CHECK(status.stage_memory_peak > 0);
+        CHECK(status.stage_memory_peak <= options.memory_cap_bytes);
     }
 
     server->Shutdown();

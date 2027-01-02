@@ -75,7 +75,13 @@ struct Outputs {
 
 Outputs OutputsOf(const TrainingConfiguration& config, const ModelLayers& layers) {
     Outputs out;
-    out.input = config.input_shape.empty() ? config.input_size : ElementCount(config.input_shape);
+    if (layers.first_layer > 0) {
+        const CompiledLayer& first = config.layers[layers.first_layer];
+        out.input = ElementCount(first.input_shape);
+        if (out.input == 0) out.unknown.push_back("the input of '" + first.name + "'");
+    } else {
+        out.input = config.input_shape.empty() ? config.input_size : ElementCount(config.input_shape);
+    }
     if (UsesSoundTargets(config)) {
         // The features are the input above; the sounds beside them hold more.
         for (const CompiledFieldPin& field : config.fields) out.parts = MemorySum(out.parts, ElementCount(field.sample_shape));
@@ -176,7 +182,14 @@ uint64_t LargestBackward(const ModelLayers& layers, const Held& held) {
 ModelLayers::ModelLayers() = default;
 ModelLayers::~ModelLayers() = default;
 
-bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, std::string& error) {
+bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, std::string& error,
+                     const ModelStageRange* stage) {
+    layers.first_layer = stage ? stage->first_layer : 0;
+    layers.end_layer = stage ? stage->end_layer : config.layers.size();
+    if (layers.first_layer > layers.end_layer || layers.end_layer > config.layers.size()) {
+        error = "the stage is not a range of the model's layers";
+        return false;
+    }
     layers.contract.emplace();
     if (!DescribeModelCuts(config, *layers.contract, layers.no_contract)) layers.contract.reset();
 
@@ -190,11 +203,12 @@ bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, s
                 known[i] = unit->second;
     }
     std::vector<bool> describe;
-    for (const CutUnit* unit : known) describe.push_back(unit != nullptr);
+    for (size_t i = 0; i < layers.end_layer; ++i) describe.push_back(known[i] != nullptr);
 
     return VisitModelLayers(
         config, describe,
         [&](SequentialModel& layer, const std::vector<BuiltModuleProvenance>& provenance) {
+            if (!provenance.empty() && provenance.front().compiled_layer_index < layers.first_layer) return;
             layers.provenance.insert(layers.provenance.end(), provenance.begin(), provenance.end());
             if (provenance.empty() || !provenance.front().created()) return;
             if (layer.Size() == 0) {  // described, not built
@@ -269,20 +283,30 @@ bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, s
         error);
 }
 
+uint64_t ModelMemoryEstimate::DevicePeakBytes(bool state_in_host) const {
+    const uint64_t held = total_bytes - (std::max)(backward_bytes, optimizer_step_bytes);
+    const uint64_t step = state_in_host ? host_state_step_bytes : optimizer_step_bytes;
+    return held - (state_in_host ? host_state_bytes : 0) + (std::max)({backward_bytes, step, checkpoint_bytes / 2});
+}
+
 uint64_t LayerByLayerStepBytes(const std::map<std::string, uint64_t>& trained, size_t state_tensors, bool in_turn,
-                               bool keeps_replaced) {
+                               bool keeps_replaced, bool state_in_host) {
     // `replaced`: old values the queued work may still read, until the device
     // is waited for (Optimizer::ParameterStepped).
     uint64_t peak = 0, layer_new = 0, replaced = 0, unwaited = 0;
     for (auto it = trained.begin(); it != trained.end(); ++it) {
         const uint64_t bytes = it->second;
         const bool alone = in_turn && bytes >= Optimizer::kStepInTurnBytes;
+        const bool from_host = state_in_host && bytes >= Optimizer::kHostStateBytes;
+        // The state's bytes beside which the new ones are made: for one from the
+        // host's memory the device was waited for, and its old state is there.
+        if (from_host) replaced = MemoryProduct(state_tensors, bytes);
         const auto states = alone ? 0 : MemoryProduct(state_tensors, bytes);
         const auto live = MemorySum(replaced, layer_new);
         peak = (std::max)(peak, MemorySum(live, MemorySum(states, bytes)));
         // Each new state tensor takes its old one's place; the new weight
         // stays beside the old until its layer is stored.
-        replaced = alone ? 0 : MemorySum(replaced, states);
+        replaced = alone || from_host ? 0 : MemorySum(replaced, states);
         layer_new = MemorySum(layer_new, bytes);
         const auto next = std::next(it);
         const auto layer = [](const std::string& name) { return name.substr(0, name.find('.')); };
@@ -291,12 +315,13 @@ uint64_t LayerByLayerStepBytes(const std::map<std::string, uint64_t>& trained, s
             layer_new = 0;
         }
         unwaited = MemorySum(unwaited, bytes);
-        if (!keeps_replaced || unwaited >= Optimizer::kStepInTurnBytes) replaced = unwaited = 0;
+        // Its state goes back once its update has run
+        if (!keeps_replaced || from_host || unwaited >= Optimizer::kStepInTurnBytes) replaced = unwaited = 0;
     }
     return peak;
 }
 
-ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelLayers& layers) try {
+ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelLayers& layers, size_t pieces) try {
     ModelMemoryEstimate out;
     if (!layers.contract) {
         out.unavailable_reason = layers.no_contract;
@@ -310,10 +335,18 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     const ModelCutContract& contract = *layers.contract;
     out.batch_size = (std::max)(1, config.batch_size);
     const uint64_t batch = static_cast<uint64_t>(out.batch_size);
+    const uint64_t rows = RowsPerPiece(static_cast<size_t>(batch), (std::max<size_t>)(1, pieces));  // in the modules at once
+    const bool keeps_replaced = af::getActiveBackend() == AF_BACKEND_CPU;
 
     std::map<std::string, uint64_t> trained;  // bytes by name, in the step's order
     out.optimizer_tensors_per_parameter = optimizer->StateTensorsPerParameter();
+    const bool host_state = optimizer->SetStateInHostMemory(true, out.no_host_state);
     uint64_t frozen_elements = 0, largest_tensor = 0, muon_workspace = 0;
+    struct LayerGradients {
+        uint64_t elements = 0;            // its modules make these
+        uint64_t added = 0, largest = 0;  // those that go into the step's sums
+    };
+    std::map<std::string, LayerGradients> layer_gradients;  // by module
     for (const CutState& tensor : layers.state) {
         const auto limit = (std::numeric_limits<uint64_t>::max)();
         if (!tensor.shape || tensor.shape->empty()) {
@@ -359,9 +392,18 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
                 return out;
             }
             out.optimizer_bytes += elements * copies * kFloat;
+            if (host_state && count * kFloat >= Optimizer::kHostStateBytes) out.host_state_bytes += elements * copies * kFloat;
         }
         if (tensor.role == ModelStateRole::Frozen) frozen_elements += count;
-        if (tensor.role != ModelStateRole::Statistic) largest_tensor = (std::max)(largest_tensor, count);
+        if (tensor.role != ModelStateRole::Statistic) {
+            largest_tensor = (std::max)(largest_tensor, count);
+            LayerGradients& layer = layer_gradients[tensor.name.substr(0, tensor.name.find('.'))];
+            layer.elements += count;
+            if (trains) {
+                layer.added += count;
+                layer.largest = (std::max)(layer.largest, count);
+            }
+        }
     }
 
     const Outputs outputs = OutputsOf(config, layers);
@@ -382,19 +424,38 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     out.parameter_bytes = out.trained_elements * kFloat;
     out.gradient_bytes = (out.trained_elements + frozen_elements) * kFloat;
     out.state_bytes = out.state_elements * kFloat;
-    out.activation_bytes = MemoryProduct(MemoryProduct(out.activation_elements_per_sample, batch), kFloat);
+    out.activation_bytes = MemoryProduct(MemoryProduct(out.activation_elements_per_sample, rows), kFloat);
+    if (layers.first_layer > 0 && layers.end_layer < config.layers.size()) {
+        out.activation_bytes =
+            MemorySum(out.activation_bytes, MemoryProduct(MemoryProduct(outputs.input, batch - rows), kFloat));
+    }
+    out.checkpoint_bytes = MemoryProduct(largest_tensor, 2 * kFloat);
 
     // A tensor's new gradient is made beside its last one, a recurrent level's
     // from sums over its steps. A projection that shares an Embedding's table
     // holds a gradient of its own for it until the Embedding's backward adds
     // the two.
     // Only the current pass's gradients coexist with a looped block's running sum.
-    const auto new_gradients = MemorySum((std::max)(largest_tensor, held.gradient_sums), held.pass_gradients);
-    const auto backward = MemorySum(MemoryProduct(out.backward_elements_per_sample, batch), new_gradients);
+    uint64_t beside_the_last = (std::max)(largest_tensor, held.gradient_sums);
+    if (rows < batch) {
+        // A layer's gradients are its own until all are made; then each goes into
+        // its sum. The CPU's queue keeps the old sums until the layer is done.
+        for (const auto& [name, layer] : layer_gradients) {
+            const uint64_t adding = keeps_replaced ? layer.added : layer.largest;
+            beside_the_last = (std::max)(beside_the_last, MemorySum(layer.elements, (std::max)(adding, held.gradient_sums)));
+        }
+    }
+    const auto new_gradients = MemorySum(beside_the_last, held.pass_gradients);
+    const auto backward = MemorySum(MemoryProduct(out.backward_elements_per_sample, rows), new_gradients);
     out.backward_bytes = MemorySum(MemoryProduct(backward, kFloat), held.provider_bytes);
-    for (const CutUnit& unit : contract.units)
-        if (unit.tied_to)
-            for (const CutState& table : contract.units[*unit.tied_to].state)
+    size_t first_unit = 0, end_unit = contract.units.size();
+    if (layers.first_layer > 0 || layers.end_layer < config.layers.size()) {
+        first_unit = UnitsBeforeLayer(config, layers.first_layer);
+        end_unit = UnitsBeforeLayer(config, layers.end_layer);
+    }
+    for (size_t u = first_unit; u < end_unit; ++u)
+        if (const auto& tied_to = contract.units[u].tied_to)
+            for (const CutState& table : contract.units[*tied_to].state)
                 if (table.shape)
                     out.backward_bytes = MemorySum(out.backward_bytes, MemoryProduct(ElementCount(*table.shape), kFloat));
 
@@ -409,11 +470,16 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     }
     const bool in_turn =
         config.optimizer_type == gui::NodeType::Adam || config.optimizer_type == gui::NodeType::AdamW;
+    out.optimizer_step_bytes = MemorySum(out.optimizer_step_bytes, muon_workspace);
+    // The joint step would hold the whole state on the device: never then
+    if (host_state)
+        out.host_state_step_bytes = MemorySum(
+            out.optimizer_step_bytes,
+            LayerByLayerStepBytes(trained, out.optimizer_tensors_per_parameter, in_turn, keeps_replaced, true));
     const auto step = StepsTogether(config, trained, out.parameter_bytes)
                           ? MemorySum(out.parameter_bytes, MemoryProduct(out.optimizer_tensors_per_parameter, out.parameter_bytes))
-                          : LayerByLayerStepBytes(trained, out.optimizer_tensors_per_parameter, in_turn,
-                                                  af::getActiveBackend() == AF_BACKEND_CPU);
-    out.optimizer_step_bytes = MemorySum(out.optimizer_step_bytes, MemorySum(muon_workspace, step));
+                          : LayerByLayerStepBytes(trained, out.optimizer_tensors_per_parameter, in_turn, keeps_replaced);
+    out.optimizer_step_bytes = MemorySum(out.optimizer_step_bytes, step);
 
     for (uint64_t part : {out.parameter_bytes, out.gradient_bytes, out.optimizer_bytes, out.state_bytes,
                           out.activation_bytes, (std::max)(out.backward_bytes, out.optimizer_step_bytes)}) {
@@ -439,10 +505,10 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     return unavailable;
 }
 
-ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config) {
+ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelStageRange* stage, size_t pieces) {
     ModelLayers layers;
     std::string error;
-    if (ReadModelLayers(config, layers, error)) return EstimateTrainingMemory(config, layers);
+    if (ReadModelLayers(config, layers, error, stage)) return EstimateTrainingMemory(config, layers, pieces);
     ModelMemoryEstimate out;
     out.unavailable_reason = error;
     return out;

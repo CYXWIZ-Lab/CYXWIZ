@@ -76,6 +76,8 @@ std::map<std::string, Tensor> Conv1DModule::GetGradients() {
     return gradients;
 }
 
+void Conv1DModule::ReleaseGradients() { layer_->ReleaseGradients(); }
+
 std::string Conv1DModule::GetName() const {
     return "Conv1D(" + std::to_string(in_channels_) + " -> " +
         std::to_string(out_channels_) + ", kernel=" +
@@ -127,6 +129,8 @@ std::map<std::string, Tensor> Conv2DModule::GetGradients() {
     return gradients;
 }
 
+void Conv2DModule::ReleaseGradients() { layer_->ReleaseGradients(); }
+
 DepthwiseConv2DModule::DepthwiseConv2DModule(int channels, int depth_multiplier, int kernel_size,
                                              int stride, int padding, bool use_bias)
     : layer_(std::make_unique<DepthwiseConv2DLayer>(channels, depth_multiplier, kernel_size,
@@ -164,6 +168,8 @@ std::map<std::string, Tensor> DepthwiseConv2DModule::GetGradients() {
     CopyIfPresent(gradients, legacy, "grad_bias", "bias");
     return gradients;
 }
+
+void DepthwiseConv2DModule::ReleaseGradients() { layer_->ReleaseGradients(); }
 
 std::string DepthwiseConv2DModule::GetName() const {
     return "DepthwiseConv2D(" + std::to_string(channels_) + " x " + std::to_string(multiplier_) +
@@ -222,6 +228,8 @@ std::map<std::string, Tensor> ConvTranspose2DModule::GetGradients() {
     CopyIfPresent(gradients, legacy, "grad_bias", "bias");
     return gradients;
 }
+
+void ConvTranspose2DModule::ReleaseGradients() { layer_->ReleaseGradients(); }
 
 std::string ConvTranspose2DModule::GetName() const {
     return "ConvTranspose2D(" + std::to_string(in_channels_) + " -> " +
@@ -439,6 +447,11 @@ std::map<std::string, Tensor> SqueezeExcitationModule::GetGradients() {
     for (auto& [name, tensor] : reduce_->GetGradients()) gradients.emplace("reduce_" + name, tensor);
     for (auto& [name, tensor] : expand_->GetGradients()) gradients.emplace("expand_" + name, tensor);
     return gradients;
+}
+
+void SqueezeExcitationModule::ReleaseGradients() {
+    reduce_->ReleaseGradients();
+    expand_->ReleaseGradients();
 }
 
 size_t SqueezeExcitationModule::BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const {

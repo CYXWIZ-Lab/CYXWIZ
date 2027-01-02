@@ -67,6 +67,7 @@ Backend header of the plugin SDK; [every header](../index.md). It needs the Arra
 - `const void* Data() const`
 - `template <typename T> T* Data()`
 - `template <typename T> const T* Data() const`
+- `void MoveToDevice()`: Moves the values to the active device, laid out as GetSemanticArray gives them, and lets the host's copy go. Takes one more copy there for a moment.
 - `Device* GetDevice() const`: Device metadata.
 - `af::array GetArray() const`: ArrayFire array access (creates if needed, syncs from CPU data)
 - `af::array GetArrayRowMajor2D() const`: 2D row-major Tensor view as semantic ArrayFire [rows, cols].

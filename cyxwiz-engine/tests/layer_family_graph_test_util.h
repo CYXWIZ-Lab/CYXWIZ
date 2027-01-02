@@ -123,6 +123,7 @@ inline std::vector<std::pair<std::string, TrainingConfiguration>> LayerFamilies(
          {{T::PositionalEncoding, {{"d_model", "8"}, {"encoding_type", "learned"}, {"max_sequence_length", "12"}}},
           {T::TransformerEncoder, {{"d_model", "8"}, {"num_heads", "2"}, {"dim_feedforward", "16"}}},
           {T::LayerNorm, {}},
+          {T::LayerNorm, {{"norm_type", "rms_norm"}}},
           {T::MultiHeadAttention, {{"embed_dim", "8"}, {"num_heads", "2"}}},
           {T::LinearAttention, {{"embed_dim", "8"}, {"num_heads", "2"}}}}, end},
         {"decoders", steps,

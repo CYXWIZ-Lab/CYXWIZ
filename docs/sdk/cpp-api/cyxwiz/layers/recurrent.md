@@ -34,6 +34,7 @@ LSTM on ArrayFire (the CPU option is ArrayFire's CPU backend). A unidirectional 
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 - `void ResetState()`
 - `void SetHiddenState(const Tensor& h0)`
 - `void SetCellState(const Tensor& c0)`
@@ -63,6 +64,7 @@ Vanilla (Elman) RNN on ArrayFire: h_t = act(W_ih x_t + b_ih + W_hh h_{t-1} + b_h
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 - `void ResetState()`
 - `Tensor GetHiddenState() const`
 - `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: Each row's real steps for the next Forward only: a batch-first input padded at the end gives each row PyTorch's packed result (pack_padded_sequence): the row's state is frozen past its length (the pads never step it), outputs past the length are 0, h_n (and c_n) are the states after its last real step, the reverse direction reads the row reversed within its length; Backward goes through the same steps. Null: every step is real. A Forward with lengths runs on ArrayFire (the providers run whole sequences).
@@ -88,6 +90,7 @@ GRU on ArrayFire; same routing and bidirectional composition as LSTMLayer. Final
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+- `void ReleaseGradients()`: Lets go of the last Backward's gradients (GetParameters then gives them empty) once their owner has used them; the next Backward makes new ones.
 - `void ResetState()`
 - `void SetHiddenState(const Tensor& h0)`
 - `Tensor GetHiddenState() const`

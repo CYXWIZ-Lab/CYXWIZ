@@ -66,6 +66,8 @@ std::map<std::string, Tensor> LinearModule::GetGradients() {
     return layer_->GetGradients();
 }
 
+void LinearModule::ReleaseGradients() { layer_->ReleaseGradients(); }
+
 void LinearModule::SetGradients(Tensor weight_grad, Tensor bias_grad) {
     layer_->SetGradients(std::move(weight_grad), std::move(bias_grad));
 }
@@ -145,6 +147,8 @@ void TimeDistributedDenseModule::SetParameters(
 std::map<std::string, Tensor> TimeDistributedDenseModule::GetGradients() {
     return linear_.GetGradients();
 }
+
+void TimeDistributedDenseModule::ReleaseGradients() { linear_.ReleaseGradients(); }
 
 std::string TimeDistributedDenseModule::GetName() const {
     return "TimeDistributedDense(" + std::to_string(in_features_) +
@@ -292,6 +296,8 @@ std::map<std::string, Tensor> EmbeddingModule::GetGradients() {
     return layer_->GetGradients();
 }
 
+void EmbeddingModule::ReleaseGradients() { layer_->ReleaseGradients(); }
+
 void EmbeddingModule::LoadPretrainedWeights(const Tensor& weights, bool freeze) {
     layer_->LoadPretrainedWeights(weights, freeze);
     SetTrainable(!freeze);
@@ -423,6 +429,11 @@ std::map<std::string, Tensor> SequenceFeatureFusionModule::GetGradients() {
     AppendPrefixedParams(out, word_embedding_.GetGradients(), "word.");
     AppendPrefixedParams(out, pos_embedding_.GetGradients(), "pos.");
     return out;
+}
+
+void SequenceFeatureFusionModule::ReleaseGradients() {
+    word_embedding_.ReleaseGradients();
+    pos_embedding_.ReleaseGradients();
 }
 
 std::string SequenceFeatureFusionModule::GetName() const {
@@ -603,6 +614,8 @@ std::map<std::string, Tensor> TiedOutputProjectionModule::GetGradients() {
     return {{"bias", grad_bias_}};
 }
 
+void TiedOutputProjectionModule::ReleaseGradients() { grad_bias_ = Tensor(); }
+
 std::string TiedOutputProjectionModule::GetName() const {
     return "TiedOutputProjection(" + std::to_string(embedding_.EmbeddingDim()) + " -> " +
            std::to_string(embedding_.NumEmbeddings()) + (use_bias_ ? ", bias" : "") + ")";
@@ -718,6 +731,8 @@ void LearnedPositionalEmbeddingModule::SetParameters(const std::map<std::string,
 std::map<std::string, Tensor> LearnedPositionalEmbeddingModule::GetGradients() {
     return {{"weight", grad_weight_}};
 }
+
+void LearnedPositionalEmbeddingModule::ReleaseGradients() { grad_weight_ = Tensor(); }
 
 std::string LearnedPositionalEmbeddingModule::GetName() const {
     return "LearnedPositionalEmbedding(max_len=" + std::to_string(max_sequence_length_) +

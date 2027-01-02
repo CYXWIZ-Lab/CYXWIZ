@@ -146,15 +146,16 @@ void CheckSameValues() {
     }
 }
 
-// One tensor past the limit against the same numbers as two tensors below it.
-void CheckLargeTensor() {
+// One tensor past the limit against the same numbers as two tensors below it:
+// the weights and both moments.
+template <typename AdamType>
+void CheckLargeTensor(const std::string& name, AdamType together, AdamType apart) {
     const size_t rows = 4300, columns = 4096, half = rows / 2;
     Check(rows * columns * 4 >= Optimizer::kStepInTurnBytes && half * columns * 4 < Optimizer::kStepInTurnBytes,
           "the sizes are on the two sides of the limit");
     const auto rows_of = [&](const Tensor& t, size_t first) {
         return Tensor({half, columns}, t.ReadData<float>() + first * columns, DataType::Float32);
     };
-    AdamWOptimizer together(0.01, 0.9, 0.999, 1e-8, 0.1), apart(0.01, 0.9, 0.999, 1e-8, 0.1);
     Tensors one{{"w", Random({rows, columns}, 5, 0.5f)}};
     Tensors two{{"a", rows_of(one.at("w"), 0)}, {"b", rows_of(one.at("w"), half)}};
     for (unsigned step = 0; step < 2; ++step) {
@@ -172,7 +173,14 @@ void CheckLargeTensor() {
         return true;
     };
     Check(same(rows_of(one.at("w"), 0), two.at("a")) && same(rows_of(one.at("w"), half), two.at("b")),
-          "a tensor stepped in turn has the values of one kernel's step");
+          name + ": a tensor stepped in turn has the values of one kernel's step");
+    OptimizerState whole, halves;
+    std::string error;
+    Check(together.ExportState(whole, error) && apart.ExportState(halves, error), name + ": " + error);
+    for (const std::string moment : {"first_moment/", "second_moment/"})
+        Check(same(rows_of(whole.tensors.at(moment + "w"), 0), halves.tensors.at(moment + "a")) &&
+                  same(rows_of(whole.tensors.at(moment + "w"), half), halves.tensors.at(moment + "b")),
+              name + ": its " + moment + " is that of one kernel's step");
 }
 
 // How far the step's memory rises above what is held between steps: ArrayFire
@@ -278,7 +286,10 @@ int main() try {
                   "refuse invalid clipping before the optimizer step");
         }
     }
-    CheckLargeTensor();
+    const AdamOptimizer adam(0.01);
+    CheckLargeTensor("Adam", adam, adam);
+    const AdamWOptimizer adamw(0.01, 0.9, 0.999, 1e-8, 0.1);
+    CheckLargeTensor("AdamW", adamw, adamw);
     // One tensor's new value beside its old one, and one more in flight
     CheckPeak("large layers", 5, 4096, false, 2 * 64 + 8);
     CheckPeak("large layers, clipped", 5, 4096, true, 2 * 64 + 8);

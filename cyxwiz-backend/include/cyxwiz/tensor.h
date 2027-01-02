@@ -75,6 +75,10 @@ public:
     template<typename T>
     const T* Data() const { EnsureDataType<T>(); return static_cast<const T*>(Data()); }
 
+    // Moves the values to the active device, laid out as GetSemanticArray gives
+    // them, and lets the host's copy go. Takes one more copy there for a moment.
+    void MoveToDevice();
+
     // Device metadata
     Device* GetDevice() const { return device_; }
 
@@ -353,7 +357,6 @@ private:
 
     void EnsureHostCurrent() const;
     void MarkHostModified() const;
-    void ClearDeviceCache() const;
 };
 
 } // namespace cyxwiz

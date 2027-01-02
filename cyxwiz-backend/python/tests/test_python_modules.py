@@ -90,6 +90,49 @@ check(snake.parameter_names() == ["a"], "parameter_names lists 'a'")
 check(abs(snake.parameter("a").at(0) - 0.5) < 1e-6, "parameter('a') starts at 0.5")
 check(set(snake.get_parameters().keys()) == {"a"}, "get_parameters returns {'a': ...}")
 
+check(values(snake.gradient("a")) == [0.0] and values(snake.get_gradients()["a"]) == [0.0],
+      "a parameter's gradient is zero before the first backward")
+snake.forward(x)
+snake.backward(cyx.Tensor.ones([2, 3]))
+gradient = values(snake.gradient("a"))
+check(gradient[0] != 0.0, "backward stores the gradient")
+snake.release_gradients()
+check(values(snake.gradient("a")) == [0.0], "a released gradient is gone")
+snake.backward(cyx.Tensor.ones([2, 3]))
+check(values(snake.gradient("a")) == gradient, "the next backward makes it anew")
+try:
+    snake.gradient("b")
+    check(False, "the gradient of no parameter is refused")
+except KeyError:
+    check(True, "the gradient of no parameter is refused")
+
+
+class OwnGradients(cyx.Module):
+    """Keeps its gradient itself and says how to let it go"""
+
+    def __init__(self):
+        super().__init__()
+        self.held = None
+
+    def forward(self, x):
+        return x
+
+    def backward(self, grad_output):
+        self.held = grad_output
+        return grad_output
+
+    def get_gradients(self):
+        return {"w": self.held}
+
+    def release_gradients(self):
+        self.held = None
+
+
+own = OwnGradients()
+own.backward(x)
+cyx.Module.release_gradients(own)  # as the C++ side calls it
+check(own.held is None, "a module's own release_gradients is called")
+
 try:
     cyx.LinearModule(2, 2).add_parameter("w", cyx.Tensor.ones([1]))
     check(False, "add_parameter on a built-in module is refused")

@@ -2,7 +2,8 @@
 
 // The model cut contract: a compiled model's parts and what passes between
 // them, for two later users: working out a part's values again instead of
-// keeping them (recomputation), and running the parts on several machines.
+// keeping them (recomputation), and running the parts on several machines. Also
+// whether a step's batch may be cut into pieces for such parts (PiecesOfBatch).
 //
 // A description only. It is worked out from the TrainingConfiguration, builds
 // no model, touches no device and changes nothing about training. The memory
@@ -162,6 +163,10 @@ struct ModelCutContract {
 // compile errors, or one whose parts cannot be told apart.
 bool DescribeModelCuts(const TrainingConfiguration& config, ModelCutContract& contract, std::string& error);
 
+// The units a layer stack has before compiled layer `layer`, so a cut there is
+// the one before that unit (an Output node's layer has no unit).
+size_t UnitsBeforeLayer(const TrainingConfiguration& config, size_t layer);
+
 enum class CutVerdict {
     Yes,
     WithCare,  // when the facts in `reasons` are handled
@@ -179,6 +184,30 @@ CutAnswer MayRecomputeUnit(const ModelCutContract& contract, size_t unit);
 
 // May the model be cut before this unit, each side on its own machine?
 CutAnswer MayCutBetweenMachines(const ModelCutContract& contract, size_t before_unit);
+
+// A step's batch cut into pieces by rows, so that the parts of a model on several
+// machines work at the same time: each piece goes through the parts by itself,
+// its gradients are added to the step's, and the optimizer steps once.
+struct BatchPieces {
+    size_t pieces = 1;             // what a batch is cut by; its rows may not fill them all (RowsPerPiece)
+    std::string one_piece_reason;  // plain words, when more were asked for and it is 1
+};
+
+// What the run's batches are cut by when `asked` pieces are asked for: that
+// number, or 1 with the reason.
+// cut_layers: the first compiled layer of each part after the first; empty for
+// the whole model in one part. Every part asks with all the cuts of the job, so
+// all get the same answer. 1 when the result would depend on the pieces
+// (running statistics, a loss that compares the batch's rows, code that does not
+// say), and when a part before the last cannot run a piece forward a second time
+// (MayRecomputeUnit): it keeps one piece's values, and a piece's backward may
+// come after another piece's forward.
+BatchPieces PiecesOfBatch(const TrainingConfiguration& config, const std::vector<size_t>& cut_layers, size_t asked);
+
+// The rows of every piece but a batch's last, which has the rest: the batch size
+// divided by the pieces, rounded up. So 5 rows cut by 4 are 3 pieces (2, 2 and 1),
+// and a batch shorter than the run's has fewer pieces of the same size.
+size_t RowsPerPiece(size_t batch_size, size_t pieces);
 
 std::string ModelCutContractToJson(const ModelCutContract& contract);
 

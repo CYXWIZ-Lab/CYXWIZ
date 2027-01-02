@@ -95,6 +95,8 @@ std::map<std::string, Tensor> TransformerEncoderModule::GetGradients() {
     return grads;
 }
 
+void TransformerEncoderModule::ReleaseGradients() { layer_->ReleaseGradients(); }
+
 std::string TransformerEncoderModule::GetName() const {
     return "TransformerEncoder(d_model=" + std::to_string(d_model_) +
            ", heads=" + std::to_string(num_heads_) + ")";
@@ -181,6 +183,8 @@ std::map<std::string, Tensor> TransformerDecoderModule::GetGradients() {
     }
     return grads;
 }
+
+void TransformerDecoderModule::ReleaseGradients() { layer_->ReleaseGradients(); }
 
 std::string TransformerDecoderModule::GetName() const {
     const auto& options = layer_->GetBlockOptions();

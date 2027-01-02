@@ -150,6 +150,12 @@ Modules are the objects owned by SequentialModel. They provide the stable runtim
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `virtual void ReleaseGradients()`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `virtual bool HasParameters() const`: Check if module has trainable parameters.
 
 - `virtual std::string GetName() const = 0`: Get module name for debugging.
@@ -234,6 +240,12 @@ Reads a padded batch's lengths, one-shot, through the windows before it (Windowe
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -284,6 +296,12 @@ Preserves the existing `[H,W,C,N]` Tensor contract and convolution math. The nod
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -329,6 +347,12 @@ SequentialModel adapter for DepthwiseConv2DLayer ([H,W,C,N] -> [out_h,out_w,C\*M
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -378,6 +402,12 @@ Preserves the existing `[H,W,C,N]` Tensor contract and native formulas. Studio r
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -425,6 +455,12 @@ Rows [N, C\*D\*H\*W] in torch's channel-major order (x.view(N, C, D, H, W)) -> r
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -714,6 +750,12 @@ SequentialModel adapter for AttentivePoolLayer: a sequence [N,T,C] (time first: 
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -796,6 +838,12 @@ Wrapper for LinearLayer.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `void SetGradients(Tensor weight_grad, Tensor bias_grad)`: The gradients a backward computed elsewhere (a chain's fused kernels, FusedMlp::BackwardIntoLayers), kept as Backward keeps its own (LinearLayer::SetGradients).
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
@@ -841,6 +889,12 @@ SequentialModel adapter for CosineDenseLayer: [N,D] or [N,T,D] to scale \* cos(x
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -899,6 +953,12 @@ Squeeze-and-Excitation on `[H,W,C,N]` (torchvision.ops.SqueezeExcitation): each 
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -978,6 +1038,12 @@ Translates [batch, seq_len] integer indices into [batch, seq_len, embedding_dim]
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -1023,6 +1089,12 @@ Token embedding lookup: [batch, seq_len] -> [batch, seq_len, embedding_dim].
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
 
 - `void LoadPretrainedWeights(const Tensor& weights, bool freeze = false)`
 
@@ -1076,6 +1148,12 @@ Output projection tied to an EmbeddingModule's table (GPT-2 / most small LMs): l
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -1119,6 +1197,12 @@ Focused token-feature fusion for sequence taggers. Input is [batch, seq_len, 2] 
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -1204,6 +1288,12 @@ Learned absolute position embeddings (GPT-2): output = input + P[0:seq_len].
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -1263,6 +1353,12 @@ Given a padded batch's lengths, its layer gives each row PyTorch's packed result
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -1319,6 +1415,12 @@ Given a padded batch's lengths, its layer gives each row PyTorch's packed result
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -1374,6 +1476,12 @@ Given a padded batch's lengths, its layer gives each row PyTorch's packed result
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -1435,6 +1543,12 @@ Consumes and returns `[batch, seq_len, d_model]` tensors. Use a Flatten or pooli
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -1490,6 +1604,12 @@ Consumes and returns `[batch, seq_len, d_model]` tensors. The wrapped decoder la
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -1569,6 +1689,12 @@ Given a padded batch's lengths, padded keys get no attention (PyTorch's key_padd
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -1655,6 +1781,12 @@ Three inputs, in pin order: query [batch, tq, embed_dim], key and value [batch, 
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -1901,6 +2033,12 @@ Given a padded batch's lengths, padded keys are left out of the sums (their phi(
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -1976,6 +2114,12 @@ PReLU activation with optimizer-owned learned alpha parameters.
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -2597,6 +2741,12 @@ BatchNorm1D module for normalizing activations in MLPs Normalizes across the bat
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -2648,6 +2798,12 @@ LayerNorm module for transformer and sequence activations. Normalizes over the l
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -2701,6 +2857,12 @@ LayerNorm without the mean and the shift: its only weight is `gamma`. Several tr
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -2749,6 +2911,12 @@ Preserves the existing `[H,W,C,N]` contract. Studio remains blocked until the pr
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -2795,6 +2963,12 @@ Preserves the existing `[H,W,C,N]` contract. Studio remains blocked until the pr
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.
@@ -2836,6 +3010,12 @@ BatchNorm2D (torch.nn.BatchNorm2d) on `[H,W,C,N]`: per-channel batch statistics 
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -2888,6 +3068,12 @@ Batch Norm inside a Conv1D section: SequenceBatchNormLayer on `[L,C,N]` (torch.n
 - `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
 
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
@@ -2961,6 +3147,10 @@ Example: SequentialModel model; model.Add&lt;LinearModule>(784, 128); model.Add&
 
   Returns: Gradient w.r.t input (usually not needed)
 
+- `using GradientReceiver = std::function<void(std::map<std::string, Tensor>&& gradients)>`: Takes one module's gradients, under the names GetGradients gives them.
+
+- `Tensor BackwardGivingGradients(const Tensor& grad_output, const GradientReceiver& receive)`: Backward with each module's gradients given to `receive` right after that module's own backward and then released (Module::ReleaseGradients), last module first: what GetGradients would give after Backward, one module at a time. A frozen module's are released and not given. GetGradients has nothing to give afterwards, except from a module that does not release.
+
 - `void BackwardSparseCsr(const LinearSparseCsrBatchView& input, const Tensor& grad_output)`: Backpropagate to, and through, the Linear first module without dX.
 
 - `Tensor ForwardModules(const Tensor& input, size_t first, size_t end)`: Modules [first, end) only, as Forward and Backward run every module (the same per-layer trace and forward observer): a caller that runs some modules another way (a chain of Dense layers on fused kernels) runs the others with these. Forward(x) is ForwardModules(x, 0, Size()).
@@ -3010,6 +3200,10 @@ Example: SequentialModel model; model.Add&lt;LinearModule>(784, 128); model.Add&
 - `bool HasForwardObserver() const`
 
 - `size_t Size() const`: Get number of modules.
+
+- `size_t FirstModuleIndex() const`: A model that is one stage of a bigger one, cut between consecutive modules (pipeline training): it holds that model's modules [FirstModuleIndex(), FirstModuleIndex() + Size()), and its parameter names keep that model's index ("layer&lt;FirstModuleIndex() + i>"), so the stages' states put together are the whole model's. GetModule and Size count this model's own modules. 0 for a whole model.
+
+- `void DropModules(size_t next_module_index)`: Drops every module; the next one added is the bigger model's module `next_module_index`. The builder of a stage builds each layer before the stage (for its shapes and its random draws, in the whole model's order) and drops it.
 
 - `Module* GetModule(size_t index)`: Get module at index.
 

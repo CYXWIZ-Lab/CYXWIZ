@@ -78,6 +78,13 @@ public:
      */
     static constexpr size_t kStepInTurnBytes = size_t{64} << 20;
 
+    /**
+     * A parameter of this many bytes or more has its state in the host's memory
+     * after SetStateInHostMemory(true); what the smaller ones have adds up to
+     * little and stays on the device.
+     */
+    static constexpr size_t kHostStateBytes = size_t{1} << 20;
+
     virtual void ZeroGrad() = 0;
 
     /** Export complete state required for the next optimizer step. */
@@ -97,6 +104,42 @@ public:
     /** Tensors of a parameter's shape kept per parameter (Adam: m and v), for memory estimates. */
     virtual size_t StateTensorsPerParameter() const { return 0; }
 
+    /** Receives one tensor of the state and its name in ExportState. False stops. */
+    using StateTensorVisitor = std::function<bool(const std::string& name, const Tensor& tensor)>;
+
+    /**
+     * ExportState for a caller that takes one tensor at a time: `state` gets
+     * everything but the tensors, and `visit` sees each of them, in the order
+     * of their names, where the optimizer holds it. One kept in the host's memory
+     * has another order there, so `visit` gets a copy of it, or without with_values
+     * its type and shape alone (the values are null). False with an empty error
+     * when `visit` stopped it.
+     */
+    virtual bool VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error,
+                            bool with_values = true) const;
+
+    /**
+     * ImportState that takes the tensors out of `state` where the optimizer
+     * can, so that state in the host's memory is not there twice.
+     */
+    virtual bool TakeState(OptimizerState&& state, std::string& error) { return ImportState(state, error); }
+
+    /**
+     * Keeps the state of every parameter of kHostStateBytes or more in the
+     * host's memory between steps (true), or on the compute device again
+     * (false); the state there is moves at once, and an imported one goes where
+     * it belongs. Such a parameter's state comes to the device for its own
+     * update and goes back before the next parameter is stepped: the same
+     * values, for the time of moving it there and back. Beside the gradients
+     * and the old and new weights a step then holds four tensors of its
+     * parameter's size on the device, or three where it steps one tensor at a
+     * time (kStepInTurnBytes). If the device fails on the state's way back, start
+     * again from a checkpoint. False, with the reason in `why`, when this
+     * optimizer cannot (Adam, AdamW and NAdam can) or the device fails.
+     */
+    virtual bool SetStateInHostMemory(bool in_host, std::string& why);
+    bool StateInHostMemory() const { return state_in_host_; }
+
     void SetLearningRate(double lr) { learning_rate_ = lr; }
     double GetLearningRate() const { return learning_rate_; }
     int GetStepCount() const { return step_count_; }
@@ -107,6 +150,7 @@ protected:
 
     double learning_rate_;
     int step_count_;
+    bool state_in_host_ = false;
 
 private:
     const ParameterObserver* on_stepped_ = nullptr;  // during StepEach

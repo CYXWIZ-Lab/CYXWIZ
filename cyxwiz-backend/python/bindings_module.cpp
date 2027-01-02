@@ -79,7 +79,20 @@ public:
     TensorMap GetGradients() override {
         return Call("get_gradients", [&]() {
             if (py::function f = Override("get_gradients")) return ToTensorMap(f(), "get_gradients");
-            return gradients_;
+            TensorMap gradients;
+            for (const auto& name : ParameterNames()) gradients.emplace(name, Gradient(name));
+            return gradients;
+        });
+    }
+
+    void ReleaseGradients() override {
+        Call("release_gradients", [&]() {
+            if (py::function f = Override("release_gradients")) {
+                f();
+            } else {
+                gradients_.clear();
+            }
+            return 0;
         });
     }
 
@@ -132,10 +145,7 @@ public:
     // and add_state for tensors kept but not trained). State lives in
     // parameters_ too, so it is saved and loaded with the weights, but has no
     // gradient and is named by GetStateNames.
-    void AddParameter(const std::string& name, const Tensor& value) {
-        AddTensor(name, value);
-        gradients_[name] = Tensor::Zeros(value.Shape(), value.GetDataType());
-    }
+    void AddParameter(const std::string& name, const Tensor& value) { AddTensor(name, value); }
 
     void AddState(const std::string& name, const Tensor& value) {
         AddTensor(name, value);
@@ -178,10 +188,12 @@ public:
         gradients_[name] = gradient;
     }
 
-    const Tensor& Gradient(const std::string& name) const {
-        const auto it = gradients_.find(name);
-        if (it == gradients_.end()) throw py::key_error("no parameter '" + name + "'");
-        return it->second;
+    // Zeros while backward has stored none.
+    Tensor Gradient(const std::string& name) const {
+        if (const auto stored = gradients_.find(name); stored != gradients_.end()) return stored->second;
+        const auto it = parameters_.find(name);
+        if (it == parameters_.end() || IsState(name)) throw py::key_error("no parameter '" + name + "'");
+        return Tensor::Zeros(it->second.Shape(), it->second.GetDataType());
     }
 
     std::vector<std::string> ParameterNames() const {
@@ -284,6 +296,7 @@ public:
     TensorMap GetParameters() override { return target_->GetParameters(); }
     void SetParameters(const TensorMap& params) override { target_->SetParameters(params); }
     TensorMap GetGradients() override { return target_->GetGradients(); }
+    void ReleaseGradients() override { target_->ReleaseGradients(); }
     bool HasParameters() const override { return target_->HasParameters(); }
     std::vector<std::string> GetStateNames() const override { return target_->GetStateNames(); }
     size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override {
@@ -476,6 +489,9 @@ void BindModuleBase(py::module_& m) {
         .def("get_parameters", &Module::GetParameters, "Get module parameters")
         .def("set_parameters", &Module::SetParameters, py::arg("params"), "Set module parameters")
         .def("get_gradients", &Module::GetGradients, "Get parameter gradients")
+        .def("release_gradients", &Module::ReleaseGradients,
+            "Let go of the gradients of the last backward once they are used; the next backward makes new ones. "
+            "Define it when the module keeps its gradients itself instead of with set_gradient")
         .def("has_parameters", &Module::HasParameters, "Check if module has trainable parameters")
         .def("get_state_names", &Module::GetStateNames,
             "Names of the get_parameters entries kept but not trained (no gradient)")

@@ -203,6 +203,8 @@ std::map<std::string, Tensor> Conv3DModule::GetGradients() {
     return gradients;
 }
 
+void Conv3DModule::ReleaseGradients() { grad_weight_ = grad_bias_ = Tensor(); }
+
 std::string Conv3DModule::GetName() const {
     return "Conv3D(" + std::to_string(in_channels_) + " -> " + std::to_string(filters_) + ", kernel=" +
            std::to_string(kernel_size_) + ", stride=" + std::to_string(stride_) + ", padding=" +

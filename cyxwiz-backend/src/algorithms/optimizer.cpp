@@ -37,6 +37,28 @@ void Optimizer::ParameterStepped(const std::string& name, Tensor& parameter) {
     }
 }
 
+bool Optimizer::VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error,
+                           bool /*with_values*/) const {
+    if (!ExportState(state, error)) return false;
+    auto tensors = std::move(state.tensors);
+    state.tensors.clear();
+    while (!tensors.empty()) {
+        const auto tensor = tensors.extract(tensors.begin());
+        if (!visit(tensor.key(), tensor.mapped())) return false;
+    }
+    return true;
+}
+
+bool Optimizer::SetStateInHostMemory(bool in_host, std::string& why) {
+    if (!in_host) return true;
+    OptimizerState state;
+    std::string error;
+    ExportState(state, error);
+    why = (state.optimizer_type.empty() ? "this optimizer" : state.optimizer_type) +
+          " cannot keep its state in the host's memory (Adam, AdamW and NAdam can)";
+    return false;
+}
+
 // ============================================================================
 // Factory
 // ============================================================================

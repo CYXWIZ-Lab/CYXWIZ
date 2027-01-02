@@ -32,8 +32,7 @@ af::array HealthNorm(const af::array& values, bool wide) {
     // Without doubles, carry an RMS until the host read. Even the norm
     // itself may exceed Float32 while every input is finite.
     if (!wide) return optimizer_detail::DeviceL2(values, true);
-    const af::array x = values.as(f64);
-    return af::sqrt(af::sum(x * x));
+    return af::sqrt(optimizer_detail::DeviceSquareSumF64(values));
 }
 
 // Merge only finished records. ArrayFire can join up to four at once.

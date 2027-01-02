@@ -205,7 +205,16 @@ Tensor SequentialModel::Backward(const Tensor& grad_output) {
     return BackwardModules(grad_output, 0, modules_.size());
 }
 
+Tensor SequentialModel::BackwardGivingGradients(const Tensor& grad_output, const GradientReceiver& receive) {
+    return RunBackward(grad_output, 0, modules_.size(), &receive);
+}
+
 Tensor SequentialModel::BackwardModules(const Tensor& grad_output, size_t first, size_t end) {
+    return RunBackward(grad_output, first, end, nullptr);
+}
+
+Tensor SequentialModel::RunBackward(const Tensor& grad_output, size_t first, size_t end,
+                                    const GradientReceiver* receive) {
     end = (std::min)(end, modules_.size());
     if (first >= end) return grad_output;
 
@@ -223,6 +232,11 @@ Tensor SequentialModel::BackwardModules(const Tensor& grad_output, size_t first,
             const auto duration_ms = std::chrono::duration<float, std::milli>(
                 std::chrono::steady_clock::now() - layer_start).count();
             EmitModelLayerTrace("ModelBackward", i, modules_[i]->GetName(), input_shape, grad.Shape(), duration_ms);
+        }
+        if (receive) {
+            auto gradients = ModuleGradients(i);
+            modules_[i]->ReleaseGradients();
+            if (!gradients.empty()) (*receive)(std::move(gradients));
         }
         BoundKeptDeviceMemory();
     }
@@ -291,7 +305,7 @@ std::map<std::string, Tensor> SequentialModel::GetParameters() {
         if (!modules_[i]->HasParameters()) continue;
         auto params = modules_[i]->GetParameters();
         for (auto& [key, tensor] : params) {
-            all_params.emplace("layer" + std::to_string(i) + "." + key, std::move(tensor));
+            all_params.emplace(ParameterPrefix(i) + key, std::move(tensor));
         }
     }
 
@@ -308,7 +322,7 @@ std::map<std::string, Tensor> SequentialModel::GetTrainableParameters() {
         // only the forward pass may.
         for (const auto& name : modules_[i]->GetStateNames()) params.erase(name);
         for (auto& [key, tensor] : params) {
-            trainable.emplace("layer" + std::to_string(i) + "." + key, std::move(tensor));
+            trainable.emplace(ParameterPrefix(i) + key, std::move(tensor));
         }
     }
 
@@ -325,7 +339,7 @@ std::vector<ModelStateEntry> SequentialModel::GetState() {
         // still moves it.
         for (auto& [key, tensor] : module.GetParameters()) {
             ModelStateEntry entry;
-            entry.name = "layer" + std::to_string(i) + "." + key;
+            entry.name = ParameterPrefix(i) + key;
             entry.value = tensor;
             if (std::find(statistics.begin(), statistics.end(), key) != statistics.end()) {
                 entry.role = ModelStateRole::Statistic;
@@ -354,27 +368,29 @@ void SequentialModel::SetParameters(const std::map<std::string, Tensor>& params)
         }
     }
 
-    // Set parameters for each layer
+    // Set parameters for each layer (a stage takes its own modules' names
+    // and leaves the other stages')
     for (auto& [layer_idx, layer_param_map] : layer_params) {
-        if (layer_idx < modules_.size()) {
-            modules_[layer_idx]->SetParameters(layer_param_map);
+        if (layer_idx >= first_module_index_ && layer_idx - first_module_index_ < modules_.size()) {
+            modules_[layer_idx - first_module_index_]->SetParameters(layer_param_map);
         }
     }
 }
 
-std::map<std::string, Tensor> SequentialModel::GetGradients() {
-    std::map<std::string, Tensor> all_grads;
-
-    for (size_t i = 0; i < modules_.size(); ++i) {
-        // Skip frozen layers - don't need their gradients
-        if (modules_[i]->HasParameters() && modules_[i]->IsTrainable()) {
-            auto grads = modules_[i]->GetGradients();
-            for (auto& [key, tensor] : grads) {
-                all_grads.emplace("layer" + std::to_string(i) + "." + key, std::move(tensor));
-            }
+std::map<std::string, Tensor> SequentialModel::ModuleGradients(size_t i) {
+    std::map<std::string, Tensor> named;
+    // Skip frozen layers - don't need their gradients
+    if (modules_[i]->HasParameters() && modules_[i]->IsTrainable()) {
+        for (auto& [key, tensor] : modules_[i]->GetGradients()) {
+            named.emplace(ParameterPrefix(i) + key, std::move(tensor));
         }
     }
+    return named;
+}
 
+std::map<std::string, Tensor> SequentialModel::GetGradients() {
+    std::map<std::string, Tensor> all_grads;
+    for (size_t i = 0; i < modules_.size(); ++i) all_grads.merge(ModuleGradients(i));
     return all_grads;
 }
 
@@ -383,7 +399,7 @@ std::set<std::string> SequentialModel::GetStateParameterNames() const {
     // The same modules GetParameters reports.
     for (size_t i = 0; i < modules_.size(); ++i) {
         if (!modules_[i]->HasParameters()) continue;
-        for (const auto& name : modules_[i]->GetStateNames()) names.insert("layer" + std::to_string(i) + "." + name);
+        for (const auto& name : modules_[i]->GetStateNames()) names.insert(ParameterPrefix(i) + name);
     }
     return names;
 }
@@ -393,7 +409,7 @@ std::set<std::string> SequentialModel::GetFrozenParameterNames() const {
     for (size_t i = 0; i < modules_.size(); ++i) {
         if (!modules_[i]->HasParameters() || modules_[i]->IsTrainable()) continue;
         for (const auto& [key, tensor] : modules_[i]->GetParameters()) {
-            names.insert("layer" + std::to_string(i) + "." + key);
+            names.insert(ParameterPrefix(i) + key);
         }
     }
     return names;
@@ -425,7 +441,7 @@ void SequentialModel::Summary() const {
     spdlog::info("========================");
     for (size_t i = 0; i < modules_.size(); ++i) {
         std::string frozen_marker = modules_[i]->IsTrainable() ? "" : " [FROZEN]";
-        spdlog::info("  [{}] {}{}", i, modules_[i]->GetName(), frozen_marker);
+        spdlog::info("  [{}] {}{}", first_module_index_ + i, modules_[i]->GetName(), frozen_marker);
     }
     spdlog::info("========================");
 }

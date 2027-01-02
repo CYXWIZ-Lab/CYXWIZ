@@ -5,6 +5,8 @@
 #include "../../core/tensor_math_utils.h"
 #include "../arrayfire_backend_utils.h"
 #include "../arrayfire_eval.h"
+#include "../arrayfire_host_materialization.h"
+#include "../arrayfire_host_values.h"
 #include "optimizer_utils.h"
 
 #include <algorithm>
@@ -21,6 +23,9 @@
 namespace cyxwiz {
 
 namespace {
+
+using detail::AdamMoment;
+using Moments = std::map<std::string, AdamMoment>;
 
 constexpr float kNAdamMomentumDecay = 0.004f;
 constexpr const char* kDecayOverflow = "AdamW learning rate times weight decay exceeds Float32 range";
@@ -48,13 +53,15 @@ void ValidateAdamFamilyHyperparameters(
     }
 }
 
+std::vector<size_t> Reversed(const std::vector<size_t>& shape) { return {shape.rbegin(), shape.rend()}; }
+
 void ValidateRuntimeMoment(
-    const Tensor& moment,
+    const AdamMoment& moment,
     const Tensor& parameter,
     const char* optimizer_name,
     const std::string& parameter_name) {
-    if (moment.GetDataType() != DataType::Float32 ||
-        moment.Shape() != parameter.Shape()) {
+    if (moment.values.GetDataType() != DataType::Float32 ||
+        moment.values.Shape() != (moment.in_host ? Reversed(parameter.Shape()) : parameter.Shape())) {
         throw std::invalid_argument(
             std::string(optimizer_name) + " state does not match parameter '" +
             parameter_name + "'.");
@@ -75,6 +82,146 @@ Tensor ZeroMoment(const std::vector<size_t>& shape) {
     } catch (const af::exception& e) {
         optimizer_detail::ThrowOptimizerDeviceError("Adam moment initialization", e);
     }
+}
+
+// Moments kept in the host's memory (Optimizer::SetStateInHostMemory) are on
+// the device for their own parameter's update only.
+
+// ArrayFire keeps freed memory for the next array of the same size. Parameters
+// of many sizes would leave on the device what their state was taken off it
+// for, so it goes back to the driver before each of another size than the last
+// (same_size: what is kept serves this one) and after all of them. Waits for the
+// queue, which holds the arrays that work not run yet reads.
+void FreeKeptDeviceMemory(const char* operation_name, bool same_size = false) {
+    try {
+        af::sync();
+        if (same_size) return;
+        size_t allocated = 0, buffers = 0, in_use = 0, buffers_in_use = 0;
+        af::deviceMemInfo(&allocated, &buffers, &in_use, &buffers_in_use);
+        if (allocated - in_use >= Optimizer::kStepInTurnBytes) af::deviceGC();
+    } catch (const af::exception& e) {
+        optimizer_detail::ThrowOptimizerDeviceError(operation_name, e);
+    }
+}
+
+// The zeros a parameter's moments start from, where they will be kept.
+AdamMoment NewMoment(const std::vector<size_t>& shape, bool in_host) {
+    if (in_host) return {Tensor(Reversed(shape), DataType::Float32), true};
+    return {ZeroMoment(shape), false};
+}
+
+// A moment's values as an update takes them.
+af::array OnDevice(const AdamMoment& moment, const std::vector<size_t>& shape) {
+    if (!moment.in_host) return moment.values.GetSemanticArray();
+    return af::array(tensor_math_utils::ArrayFireDims(shape), moment.values.ReadData<float>());
+}
+
+// Its new values in the old ones' place. The host's memory is written again:
+// new memory would cost the system more time than the values take to arrive.
+void StoreMoment(AdamMoment& moment, const af::array& value, const std::vector<size_t>& shape, const char* operation_name) {
+    if (!moment.in_host) {
+        moment.values.SetFromSemanticArray(value, shape);
+        return;
+    }
+    MaterializeArrayFireToHost(value, moment.values.MutableData<float>(), ArrayFireHostSyncCategory::OptimizerStateInHostMemory,
+                               operation_name, "arrayfire_column_major");
+}
+
+// A tensor of up to four axes with the axes in reverse order, made in the
+// host's memory: from a parameter's order to the one the device holds it in,
+// and back.
+Tensor WithAxesReversed(const Tensor& tensor) {
+    const std::vector<size_t>& shape = tensor.Shape();
+    Tensor reversed(Reversed(shape), DataType::Float32);
+    const size_t rank = shape.size(), last = shape.back();
+    const size_t first = rank > 1 ? shape[0] : 1, second = rank > 2 ? shape[1] : 1, third = rank > 3 ? shape[2] : 1;
+    // From one value of the first axis, and of the last, to its next
+    const size_t step_from = second * third * last, step_to = third * second * first;
+    // In tiles: a whole row at a time would miss the processor's cache at every
+    // value it reads
+    constexpr size_t kTile = 32;
+    for (size_t j = 0; j < second; ++j) {
+        for (size_t k = 0; k < third; ++k) {
+            const float* const from = tensor.ReadData<float>() + (j * third + k) * last;
+            float* const to = reversed.MutableData<float>() + (k * second + j) * first;
+            for (size_t column = 0; column < last; column += kTile)
+                for (size_t row = 0; row < first; row += kTile)
+                    for (size_t l = column; l < (std::min)(column + kTile, last); ++l)
+                        for (size_t i = row; i < (std::min)(row + kTile, first); ++i)
+                            to[l * step_to + i] = from[i * step_from + l];
+        }
+    }
+    return reversed;
+}
+
+void MoveToHost(AdamMoment& moment) {
+    if (moment.in_host) return;
+    if (moment.values.HasCurrentHostData()) {
+        moment = {WithAxesReversed(moment.values), true};
+        return;
+    }
+    const std::vector<size_t> shape = moment.values.Shape();
+    AdamMoment kept{Tensor(Reversed(shape), DataType::Float32), true};
+    StoreMoment(kept, moment.values.GetSemanticArray(), shape, "PlaceMoments");
+    moment = std::move(kept);
+}
+
+void MoveToDevice(AdamMoment& moment) {
+    if (!moment.in_host) {
+        moment.values.MoveToDevice();
+        return;
+    }
+    const std::vector<size_t> shape = Reversed(moment.values.Shape());
+    moment = {Tensor::FromSemanticArray(OnDevice(moment, shape), shape), false};
+}
+
+// The moments that are large enough (kHostStateBytes) to the host's memory or
+// to the device. False with the reason when the device fails; each moment is
+// then whole on one side or the other, and says which.
+bool PlaceMoments(Moments& first, Moments& second, bool in_host, std::string& error) {
+    try {
+        for (auto* moments : {&first, &second}) {
+            for (auto& [name, moment] : *moments) {
+                // One of more than four axes stays: no step takes it
+                if (moment.values.NumBytes() < Optimizer::kHostStateBytes || moment.values.NumDimensions() > 4) continue;
+                if (in_host) MoveToHost(moment);
+                else MoveToDevice(moment);
+            }
+        }
+        return true;
+    } catch (const af::exception& e) {
+        error = DeviceError("Moving the optimizer's state", e);
+        return false;
+    }
+}
+
+bool VisitMoments(
+    const char* prefix,
+    const Moments& moments,
+    const Optimizer::StateTensorVisitor& visit,
+    bool with_values) {
+    for (const auto& [name, moment] : moments) {
+        bool goes_on = false;
+        if (!moment.in_host) goes_on = visit(prefix + name, moment.values);
+        else if (with_values) goes_on = visit(prefix + name, WithAxesReversed(moment.values));
+        else goes_on = visit(prefix + name, Tensor(Reversed(moment.values.Shape()), nullptr, DataType::Float32));
+        if (!goes_on) return false;
+    }
+    return true;
+}
+
+// ExportState of an optimizer that visits its state: a copy of each tensor.
+bool ExportVisited(const Optimizer& optimizer, OptimizerState& state, std::string& error) {
+    OptimizerState exported;
+    std::map<std::string, Tensor> tensors;
+    const auto copy = [&tensors](const std::string& name, const Tensor& tensor) {
+        tensors.emplace(name, tensor);
+        return true;
+    };
+    if (!optimizer.VisitState(exported, copy, error)) return false;
+    exported.tensors = std::move(tensors);
+    state = std::move(exported);
+    return true;
 }
 
 Tensor MakeStepTensor(int step) {
@@ -224,6 +371,7 @@ void AdamOptimizer::StepImpl(
     // behind its neighbours, so reuse only the matching correction.
     int corrected_step = 0;
     float bias_correction1 = 0, bias_correction2 = 0;
+    size_t last_from_host = 0;  // bytes of the last parameter whose state came from the host's memory
 
     for (auto& param_pair : parameters) {
         const std::string& name = param_pair.first;
@@ -240,8 +388,9 @@ void AdamOptimizer::StepImpl(
 
         // Initialize state only after fallback policy authorizes work.
         if (m_.find(name) == m_.end()) {
-            m_[name] = ZeroMoment(param.Shape());
-            v_[name] = ZeroMoment(param.Shape());
+            const bool in_host = state_in_host_ && param.NumBytes() >= kHostStateBytes;
+            m_[name] = NewMoment(param.Shape(), in_host);
+            v_[name] = NewMoment(param.Shape(), in_host);
             parameter_steps_[name] = 0;
         }
 
@@ -252,30 +401,35 @@ void AdamOptimizer::StepImpl(
             bias_correction2 = 1.0f - static_cast<float>(std::pow(b2, parameter_step));
             corrected_step = parameter_step;
         }
-        Tensor& first = m_.at(name);
-        Tensor& second = v_.at(name);
+        AdamMoment& first = m_.at(name);
+        AdamMoment& second = v_.at(name);
+        const bool from_host = first.in_host || second.in_host;
+        if (from_host) FreeKeptDeviceMemory(operation_name, param.NumBytes() == last_from_host);
 
         try {
+            const std::vector<size_t> shape = param.Shape();
             af::array param_gpu = param.GetSemanticArray();
             af::array grad_gpu = grad.GetSemanticArray();
-            // Waited for: queued work holds the tensors it reads
-            const auto store_now = [&](Tensor& stored, const af::array& value) {
-                value.eval();
-                af::sync();
-                stored.SetFromSemanticArray(value, param.Shape());
-            };
 
             if (decay_factor != 1.0f && !no_decay_parameters_.count(name)) {
                 param_gpu = param_gpu * decay_factor;
             }
 
             // Update biased first moment estimate: m = b1 * m + (1 - b1) * grad
-            af::array m_gpu = b1 * first.GetSemanticArray() + (1.0f - b1) * grad_gpu;
-            if (in_turn) store_now(first, m_gpu);
+            af::array m_gpu = b1 * OnDevice(first, shape) + (1.0f - b1) * grad_gpu;
+            if (in_turn) {
+                m_gpu.eval();
+                af::sync();  // as below: queued work holds the tensors it reads
+                StoreMoment(first, m_gpu, shape, operation_name);
+            }
 
             // Update biased second moment estimate: v = b2 * v + (1 - b2) * grad^2
-            af::array v_gpu = b2 * second.GetSemanticArray() + (1.0f - b2) * grad_gpu * grad_gpu;
-            if (in_turn) store_now(second, v_gpu);
+            af::array v_gpu = b2 * OnDevice(second, shape) + (1.0f - b2) * grad_gpu * grad_gpu;
+            if (in_turn) {
+                v_gpu.eval();
+                af::sync();
+                StoreMoment(second, v_gpu, shape, operation_name);
+            }
 
             // Compute bias-corrected estimates
             const af::array m_hat = m_gpu / bias_correction1;
@@ -284,21 +438,24 @@ void AdamOptimizer::StepImpl(
             // Update parameters: param = param - lr * m_hat / (sqrt(v_hat) + eps)
             param_gpu = param_gpu - lr * m_hat / (af::sqrt(v_hat) + eps);
             if (in_turn) {
-                store_now(param, param_gpu);
+                param_gpu.eval();
+                af::sync();
             } else {
                 // One kernel writes all three: a small network's step is bound by
                 // launches, not arithmetic
                 EvalArrays(m_gpu, v_gpu, param_gpu);
-                param.SetFromSemanticArray(param_gpu, param.Shape());
-                first.SetFromSemanticArray(m_gpu, param.Shape());
-                second.SetFromSemanticArray(v_gpu, param.Shape());
+                StoreMoment(first, m_gpu, shape, operation_name);
+                StoreMoment(second, v_gpu, shape, operation_name);
             }
+            param.SetFromSemanticArray(param_gpu, shape);
             previous_step = parameter_step;
         } catch (const af::exception& e) {
             optimizer_detail::ThrowOptimizerDeviceError(operation_name, e);
         }
         ParameterStepped(name, param);
+        if (from_host) last_from_host = param.NumBytes();
     }
+    if (last_from_host > 0) FreeKeptDeviceMemory(operation_name);
     ++step_count_;
 }
 
@@ -330,6 +487,10 @@ bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_gra
         }
         if (typeid(*o) != typeid(AdamOptimizer)) {
             why = "only plain Adam steps together";
+            return false;
+        }
+        if (o->state_in_host_) {
+            why = "the optimizer's state is kept in the host's memory";
             return false;
         }
         if (o->learning_rate_ != first.learning_rate_ || o->beta1_ != first.beta1_ || o->beta2_ != first.beta2_ ||
@@ -386,9 +547,14 @@ bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_gra
                 why = "parameter '" + name + "' has incomplete Adam state";
                 return false;
             }
-            if (has_m && (o->m_.at(name).Shape() != parameter.Shape() || o->v_.at(name).Shape() != parameter.Shape() ||
-                          o->m_.at(name).GetDataType() != DataType::Float32 ||
-                          o->v_.at(name).GetDataType() != DataType::Float32)) {
+            // A move to the host's memory that failed midway leaves some there
+            if (has_m && (o->m_.at(name).in_host || o->v_.at(name).in_host)) {
+                why = "a part of the optimizer's state is in the host's memory";
+                return false;
+            }
+            if (has_m && (o->m_.at(name).values.Shape() != parameter.Shape() || o->v_.at(name).values.Shape() != parameter.Shape() ||
+                          o->m_.at(name).values.GetDataType() != DataType::Float32 ||
+                          o->v_.at(name).values.GetDataType() != DataType::Float32)) {
                 why = "parameter '" + name + "' and its Adam moments differ in shape";
                 return false;
             }
@@ -441,8 +607,8 @@ bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_gra
         const Tensor* mt = nullptr;
         const Tensor* vt = nullptr;
         if (m != it.optimizer->m_.end()) {
-            mt = &m->second;
-            vt = &it.optimizer->v_.at(it.name);
+            mt = &m->second.values;
+            vt = &it.optimizer->v_.at(it.name).values;
         } else {
             // Allocate only for new parameters. Keep all input pointers
             // stable until dispatch, including when only some states are new.
@@ -487,8 +653,8 @@ bool AdamOptimizer::StepTogether(const std::vector<Group>& groups, float max_gra
     for (size_t i = 0; i < items.size(); ++i) {
         const Item& it = items[i];
         *it.parameter = std::move(outputs[3 * i]);
-        it.optimizer->m_[it.name] = std::move(outputs[3 * i + 1]);
-        it.optimizer->v_[it.name] = std::move(outputs[3 * i + 2]);
+        it.optimizer->m_[it.name].values = std::move(outputs[3 * i + 1]);
+        it.optimizer->v_[it.name].values = std::move(outputs[3 * i + 2]);
         it.optimizer->parameter_steps_[it.name] = step + 1;
     }
     if (norm_wanted) *global_norm = std::move(outputs[3 * items.size()]);
@@ -514,7 +680,18 @@ std::map<std::string, double> AdamOptimizer::AdamHyperparameters() const {
     };
 }
 
+bool AdamOptimizer::SetStateInHostMemory(bool in_host, std::string& why) {
+    if (!PlaceMoments(m_, v_, in_host, why)) return false;
+    state_in_host_ = in_host;
+    return true;
+}
+
 bool AdamOptimizer::ExportState(OptimizerState& state, std::string& error) const {
+    return ExportVisited(*this, state, error);
+}
+
+bool AdamOptimizer::VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error,
+                               bool with_values) const {
     if (!optimizer_detail::ValidateStateRate(learning_rate_, "Adam", error)) return false;
     error.clear();
     state = OptimizerState{};
@@ -523,22 +700,18 @@ bool AdamOptimizer::ExportState(OptimizerState& state, std::string& error) const
     state.step_count = step_count_;
     state.hyperparameters = AdamHyperparameters();
 
-    for (const auto& [name, tensor] : m_) {
-        state.tensors.emplace("first_moment/" + name, tensor);
-    }
-    for (const auto& [name, tensor] : v_) {
-        state.tensors.emplace("second_moment/" + name, tensor);
-    }
+    if (!VisitMoments("first_moment/", m_, visit, with_values)) return false;
     for (const auto& [name, step] : parameter_steps_) {
-        state.tensors.emplace("parameter_step/" + name, MakeStepTensor(step));
+        if (!visit("parameter_step/" + name, MakeStepTensor(step))) return false;
     }
-    return true;
+    return VisitMoments("second_moment/", v_, visit, with_values);
 }
 
-bool AdamOptimizer::ImportState(
-    const OptimizerState& state,
-    std::string& error)
-{
+bool AdamOptimizer::ImportState(const OptimizerState& state, std::string& error) {
+    return TakeState(OptimizerState(state), error);
+}
+
+bool AdamOptimizer::TakeState(OptimizerState&& state, std::string& error) {
     constexpr const char* kFirstPrefix = "first_moment/";
     constexpr const char* kSecondPrefix = "second_moment/";
     constexpr const char* kStepPrefix = "parameter_step/";
@@ -551,15 +724,15 @@ bool AdamOptimizer::ImportState(
         return false;
     }
 
-    std::map<std::string, Tensor> imported_m;
-    std::map<std::string, Tensor> imported_v;
+    Moments imported_m;
+    Moments imported_v;
     std::map<std::string, int> imported_steps;
     const ScopedArrayFireHostSyncAttribution checkpoint_attribution(
         ArrayFireHostSyncCategory::CheckpointOutput,
         "AdamOptimizer::ImportState");
-    for (const auto& [key, tensor] : state.tensors) {
+    for (auto& [key, tensor] : state.tensors) {
         std::string parameter_name;
-        std::map<std::string, Tensor>* destination = nullptr;
+        Moments* destination = nullptr;
         if (key.rfind(kFirstPrefix, 0) == 0) {
             parameter_name = key.substr(std::char_traits<char>::length(kFirstPrefix));
             destination = &imported_m;
@@ -596,7 +769,7 @@ bool AdamOptimizer::ImportState(
                     "' must use Float32.";
             return false;
         }
-        if (!destination->emplace(parameter_name, tensor).second) {
+        if (!destination->emplace(parameter_name, AdamMoment{std::move(tensor)}).second) {
             error = "Adam optimizer state contains duplicate parameter '" +
                     parameter_name + "'.";
             return false;
@@ -614,7 +787,7 @@ bool AdamOptimizer::ImportState(
                     name + "'.";
             return false;
         }
-        if (first_moment.Shape() != second->second.Shape()) {
+        if (first_moment.values.Shape() != second->second.values.Shape()) {
             error = "Adam optimizer moment shape mismatch for '" + name + "'.";
             return false;
         }
@@ -622,8 +795,8 @@ bool AdamOptimizer::ImportState(
     if (imported_steps.empty()) {
         // Schema-v1 checkpoints written before per-parameter counters used the
         // global update count for every moment pair.
-        for (const auto& [name, tensor] : imported_m) {
-            (void)tensor;
+        for (const auto& [name, moment] : imported_m) {
+            (void)moment;
             imported_steps.emplace(name, state.step_count);
         }
     } else if (imported_steps.size() != imported_m.size()) {
@@ -638,6 +811,8 @@ bool AdamOptimizer::ImportState(
             return false;
         }
     }
+
+    if (state_in_host_ && !PlaceMoments(imported_m, imported_v, true, error)) return false;
 
     // Commit only after every field and tensor pair has been validated.
     learning_rate_ = state.learning_rate;
@@ -665,16 +840,14 @@ void AdamWOptimizer::Step(std::map<std::string, Tensor>& parameters,
     StepImpl(parameters, gradients, "AdamWOptimizer::Step", weight_decay_);
 }
 
-bool AdamWOptimizer::ExportState(
-    OptimizerState& state,
-    std::string& error) const
-{
+bool AdamWOptimizer::VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error,
+                                bool with_values) const {
     if (!optimizer_detail::ValidateStateRate(learning_rate_, "AdamW", error)) return false;
     if (DecayOverflows(learning_rate_, weight_decay_)) {
         error = kDecayOverflow;
         return false;
     }
-    if (!AdamOptimizer::ExportState(state, error)) {
+    if (!AdamOptimizer::VisitState(state, visit, error, with_values)) {
         return false;
     }
     state.optimizer_type = "AdamW";
@@ -682,10 +855,7 @@ bool AdamWOptimizer::ExportState(
     return true;
 }
 
-bool AdamWOptimizer::ImportState(
-    const OptimizerState& state,
-    std::string& error)
-{
+bool AdamWOptimizer::TakeState(OptimizerState&& state, std::string& error) {
     auto expected_hyperparameters = AdamHyperparameters();
     expected_hyperparameters.emplace("weight_decay", weight_decay_);
     if (!ValidateStateHeader(
@@ -697,10 +867,9 @@ bool AdamWOptimizer::ImportState(
         error = kDecayOverflow;
         return false;
     }
-    OptimizerState normalized = state;
-    normalized.optimizer_type = "Adam";
-    normalized.hyperparameters.erase("weight_decay");
-    return AdamOptimizer::ImportState(normalized, error);
+    state.optimizer_type = "Adam";
+    state.hyperparameters.erase("weight_decay");
+    return AdamOptimizer::TakeState(std::move(state), error);
 }
 
 // ============================================================================
@@ -755,6 +924,7 @@ void NAdamOptimizer::Step(std::map<std::string, Tensor>& parameters,
     const float b2 = static_cast<float>(beta2_);
     const float lr = static_cast<float>(learning_rate_);
     const float eps = static_cast<float>(epsilon_);
+    size_t last_from_host = 0;  // bytes of the last parameter whose state came from the host's memory
 
     for (auto& param_pair : parameters) {
         const std::string& name = param_pair.first;
@@ -767,8 +937,9 @@ void NAdamOptimizer::Step(std::map<std::string, Tensor>& parameters,
 
         // Initialize state only after fallback policy authorizes work.
         if (m_.find(name) == m_.end()) {
-            m_[name] = ZeroMoment(param.Shape());
-            v_[name] = ZeroMoment(param.Shape());
+            const bool in_host = state_in_host_ && param.NumBytes() >= kHostStateBytes;
+            m_[name] = NewMoment(param.Shape(), in_host);
+            v_[name] = NewMoment(param.Shape(), in_host);
             parameter_steps_[name] = 0;
             mu_products_[name] = 1.0f;
         }
@@ -784,12 +955,17 @@ void NAdamOptimizer::Step(std::map<std::string, Tensor>& parameters,
                 0.96f, static_cast<float>(static_cast<unsigned>(parameter_step) + 1U) * kNAdamMomentumDecay)));
         const float mu_product = mu_products_.at(name) * mu;
         const float mu_product_next = mu_product * mu_next;
+        AdamMoment& first = m_.at(name);
+        AdamMoment& second = v_.at(name);
+        const bool from_host = first.in_host || second.in_host;
+        if (from_host) FreeKeptDeviceMemory(kOperation, param.NumBytes() == last_from_host);
 
         try {
+            const std::vector<size_t> shape = param.Shape();
             af::array param_gpu = param.GetSemanticArray();
             af::array grad_gpu = grad.GetSemanticArray();
-            af::array m_gpu = m_[name].GetSemanticArray();
-            af::array v_gpu = v_[name].GetSemanticArray();
+            af::array m_gpu = OnDevice(first, shape);
+            af::array v_gpu = OnDevice(second, shape);
 
             // Update moments
             m_gpu = b1 * m_gpu + (1.0f - b1) * grad_gpu;
@@ -805,16 +981,18 @@ void NAdamOptimizer::Step(std::map<std::string, Tensor>& parameters,
             param_gpu = param_gpu - lr * m_nesterov / denominator;
             EvalArrays(m_gpu, v_gpu, param_gpu);
 
-            param.SetFromSemanticArray(param_gpu, param.Shape());
-            m_[name].SetFromSemanticArray(m_gpu, m_[name].Shape());
-            v_[name].SetFromSemanticArray(v_gpu, v_[name].Shape());
+            StoreMoment(first, m_gpu, shape, kOperation);
+            StoreMoment(second, v_gpu, shape, kOperation);
+            param.SetFromSemanticArray(param_gpu, shape);
             parameter_steps_[name] = parameter_step;
             mu_products_[name] = mu_product;
         } catch (const af::exception& e) {
             optimizer_detail::ThrowOptimizerDeviceError(kOperation, e);
         }
         ParameterStepped(name, param);
+        if (from_host) last_from_host = param.NumBytes();
     }
+    if (last_from_host > 0) FreeKeptDeviceMemory(kOperation);
     ++step_count_;
 }
 
@@ -822,41 +1000,45 @@ void NAdamOptimizer::ZeroGrad() {
     // Gradients are caller-owned; moments and scheduled-momentum state persist.
 }
 
-bool NAdamOptimizer::ExportState(
-    OptimizerState& state,
-    std::string& error) const {
+bool NAdamOptimizer::SetStateInHostMemory(bool in_host, std::string& why) {
+    if (!PlaceMoments(m_, v_, in_host, why)) return false;
+    state_in_host_ = in_host;
+    return true;
+}
+
+bool NAdamOptimizer::ExportState(OptimizerState& state, std::string& error) const {
+    return ExportVisited(*this, state, error);
+}
+
+bool NAdamOptimizer::VisitState(OptimizerState& state, const StateTensorVisitor& visit, std::string& error,
+                                bool with_values) const {
     if (!optimizer_detail::ValidateStateRate(learning_rate_, "NAdam", error)) return false;
-    OptimizerState exported;
-    exported.optimizer_type = "NAdam";
-    exported.learning_rate = learning_rate_;
-    exported.step_count = step_count_;
-    exported.hyperparameters = {
+    error.clear();
+    state = OptimizerState{};
+    state.optimizer_type = "NAdam";
+    state.learning_rate = learning_rate_;
+    state.step_count = step_count_;
+    state.hyperparameters = {
         {"beta1", beta1_},
         {"beta2", beta2_},
         {"epsilon", epsilon_},
         {"momentum_decay", kNAdamMomentumDecay},
     };
-    for (const auto& [name, moment] : m_) {
-        exported.tensors.emplace("first_moment/" + name, moment);
-    }
-    for (const auto& [name, moment] : v_) {
-        exported.tensors.emplace("second_moment/" + name, moment);
+    if (!VisitMoments("first_moment/", m_, visit, with_values)) return false;
+    for (const auto& [name, mu_product] : mu_products_) {
+        if (!visit("mu_product/" + name, MakeScalarTensor(mu_product))) return false;
     }
     for (const auto& [name, step] : parameter_steps_) {
-        exported.tensors.emplace("parameter_step/" + name, MakeStepTensor(step));
+        if (!visit("parameter_step/" + name, MakeStepTensor(step))) return false;
     }
-    for (const auto& [name, mu_product] : mu_products_) {
-        exported.tensors.emplace(
-            "mu_product/" + name, MakeScalarTensor(mu_product));
-    }
-    state = std::move(exported);
-    error.clear();
-    return true;
+    return VisitMoments("second_moment/", v_, visit, with_values);
 }
 
-bool NAdamOptimizer::ImportState(
-    const OptimizerState& state,
-    std::string& error) {
+bool NAdamOptimizer::ImportState(const OptimizerState& state, std::string& error) {
+    return TakeState(OptimizerState(state), error);
+}
+
+bool NAdamOptimizer::TakeState(OptimizerState&& state, std::string& error) {
     if (!ValidateStateHeader(
             state,
             "NAdam",
@@ -872,17 +1054,17 @@ bool NAdamOptimizer::ImportState(
     constexpr const char* kSecondPrefix = "second_moment/";
     constexpr const char* kStepPrefix = "parameter_step/";
     constexpr const char* kMuPrefix = "mu_product/";
-    std::map<std::string, Tensor> imported_m;
-    std::map<std::string, Tensor> imported_v;
+    Moments imported_m;
+    Moments imported_v;
     std::map<std::string, int> imported_steps;
     std::map<std::string, float> imported_mu_products;
     const ScopedArrayFireHostSyncAttribution checkpoint_attribution(
         ArrayFireHostSyncCategory::CheckpointOutput,
         "NAdamOptimizer::ImportState");
 
-    for (const auto& [key, tensor] : state.tensors) {
+    for (auto& [key, tensor] : state.tensors) {
         std::string name;
-        std::map<std::string, Tensor>* destination = nullptr;
+        Moments* destination = nullptr;
         if (key.rfind(kFirstPrefix, 0) == 0) {
             name = key.substr(std::char_traits<char>::length(kFirstPrefix));
             destination = &imported_m;
@@ -936,7 +1118,7 @@ bool NAdamOptimizer::ImportState(
                     "' must use Float32.";
             return false;
         }
-        if (!destination->emplace(name, tensor).second) {
+        if (!destination->emplace(name, AdamMoment{std::move(tensor)}).second) {
             error = "NAdam optimizer state contains duplicate parameter '" +
                     name + "'.";
             return false;
@@ -958,11 +1140,12 @@ bool NAdamOptimizer::ImportState(
             error = "NAdam optimizer state is incomplete for '" + name + "'.";
             return false;
         }
-        if (first_moment.Shape() != second->second.Shape()) {
+        if (first_moment.values.Shape() != second->second.values.Shape()) {
             error = "NAdam optimizer moment shape mismatch for '" + name + "'.";
             return false;
         }
     }
+    if (state_in_host_ && !PlaceMoments(imported_m, imported_v, true, error)) return false;
 
     learning_rate_ = state.learning_rate;
     step_count_ = state.step_count;

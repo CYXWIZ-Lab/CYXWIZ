@@ -3,9 +3,10 @@
 #include "executable_model.h"
 #include "sha256_digest.h"
 
+#include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <map>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -58,6 +59,12 @@ bool MatchingState(IExecutableModel& model, const ModelStateLayout& layout, std:
     return true;
 }
 
+bool AllFinite(const StateSegment& segment, const float* values, std::string& error) {
+    if (std::all_of(values, values + segment.count, [](float value) { return std::isfinite(value); })) return true;
+    error = segment.name + " holds a value that is not a finite number";
+    return false;
+}
+
 size_t StateLength(const ModelStateLayout& layout, bool include_frozen) {
     return include_frozen ? layout.total_count : layout.exchanged_count;
 }
@@ -65,10 +72,14 @@ size_t StateLength(const ModelStateLayout& layout, bool include_frozen) {
 }  // namespace
 
 bool DescribeModelState(IExecutableModel& model, ModelStateLayout& layout, std::string& error) {
+    return DescribeModelState(model.GetState(), layout, error);
+}
+
+bool DescribeModelState(const std::vector<ModelStateEntry>& entries, ModelStateLayout& layout, std::string& error) {
     layout = {};
     error.clear();
     Sha256Hasher hasher;
-    for (const ModelStateEntry& entry : model.GetState()) {
+    for (const ModelStateEntry& entry : entries) {
         if (entry.value.GetDataType() != DataType::Float32) {
             error = entry.name + " is not float32; only float32 models can be exchanged";
             return false;
@@ -95,16 +106,27 @@ bool DescribeModelState(IExecutableModel& model, ModelStateLayout& layout, std::
 bool ReadModelState(IExecutableModel& model, const ModelStateLayout& layout, bool include_frozen,
                     std::vector<float>& values, std::string& error) {
     values.clear();
+    values.reserve(StateLength(layout, include_frozen));
+    const auto append = [&values](std::span<const float> tensor) {
+        values.insert(values.end(), tensor.begin(), tensor.end());
+        return true;
+    };
+    return StreamModelState(model, layout, include_frozen, append, error);
+}
+
+bool StreamModelState(IExecutableModel& model, const ModelStateLayout& layout, bool include_frozen,
+                      const std::function<bool(std::span<const float>)>& write, std::string& error) {
     error.clear();
     std::vector<ModelStateEntry> entries;
     if (!MatchingState(model, layout, entries, error)) return false;
-    values.resize(StateLength(layout, include_frozen));
     for (size_t i = 0; i < entries.size(); ++i) {
         const StateSegment& segment = layout.segments[i];
+        // Taken out of the list: a tensor read back from the device keeps its
+        // host copy as long as it lives.
+        const Tensor value = std::move(entries[i].value);
         if (segment.count == 0) continue;
         if (segment.role == ModelStateRole::Frozen && !include_frozen) continue;
-        const size_t offset = include_frozen ? segment.offset : segment.exchanged_offset;
-        std::memcpy(values.data() + offset, entries[i].value.ReadData<float>(), segment.count * sizeof(float));
+        if (!write({value.ReadData<float>(), segment.count})) return false;
     }
     return true;
 }
@@ -124,15 +146,38 @@ bool WriteModelState(IExecutableModel& model, const ModelStateLayout& layout, st
     for (const StateSegment& segment : layout.segments) {
         if (segment.role == ModelStateRole::Frozen && !include_frozen) continue;
         const float* first = values.data() + (include_frozen ? segment.offset : segment.exchanged_offset);
-        for (size_t i = 0; i < segment.count; ++i) {
-            if (!std::isfinite(first[i])) {
-                error = segment.name + " holds a value that is not a finite number";
-                return false;
-            }
-        }
+        if (!AllFinite(segment, first, error)) return false;
         tensors.emplace(segment.name, Tensor(segment.shape, first, DataType::Float32));
     }
     model.SetParameters(tensors);
+    return true;
+}
+
+bool LoadModelState(IExecutableModel& model, const ModelStateLayout& layout,
+                    const std::function<bool(char*, size_t)>& read,
+                    const std::function<bool(Tensor&, std::string&)>& take, std::string& error) {
+    error.clear();
+    {
+        // Only to check: the entries keep the values about to be replaced alive.
+        std::vector<ModelStateEntry> entries;
+        if (!MatchingState(model, layout, entries, error)) return false;
+    }
+    const auto layer_of = [](const StateSegment& segment) { return segment.name.substr(0, segment.name.find('.')); };
+    std::map<std::string, Tensor> tensors;  // one layer's
+    for (size_t i = 0; i < layout.segments.size(); ++i) {
+        const StateSegment& segment = layout.segments[i];
+        Tensor value(segment.shape, DataType::Float32);
+        if (segment.count > 0) {
+            float* values = value.MutableData<float>();
+            if (!read(reinterpret_cast<char*>(values), segment.count * sizeof(float))) return false;
+            if (!AllFinite(segment, values, error) || !take(value, error)) return false;
+        }
+        tensors.emplace(segment.name, std::move(value));
+        if (i + 1 == layout.segments.size() || layer_of(layout.segments[i + 1]) != layer_of(segment)) {
+            model.SetParameters(tensors);
+            tensors.clear();
+        }
+    }
     return true;
 }
 

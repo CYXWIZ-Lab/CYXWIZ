@@ -111,6 +111,8 @@ std::map<std::string, Tensor> GuardedExtensionModule::GetGradients() {
     return gradients;
 }
 
+void GuardedExtensionModule::ReleaseGradients() { inner_->ReleaseGradients(); }
+
 bool GuardedExtensionModule::HasParameters() const { return inner_->HasParameters(); }
 
 std::vector<std::string> GuardedExtensionModule::GetStateNames() const { return inner_->GetStateNames(); }

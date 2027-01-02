@@ -1148,6 +1148,13 @@ bool DescribeModelCuts(const TrainingConfiguration& config, ModelCutContract& co
     }
 }
 
+size_t UnitsBeforeLayer(const TrainingConfiguration& config, size_t layer) {
+    const auto first = config.layers.begin();
+    return static_cast<size_t>(
+        std::count_if(first, first + static_cast<std::ptrdiff_t>((std::min)(layer, config.layers.size())),
+                      [](const CompiledLayer& before) { return !IsMarker(before); }));
+}
+
 CutAnswer MayRecomputeUnit(const ModelCutContract& contract, size_t index) {
     CutAnswer answer;
     if (index >= contract.units.size()) {
@@ -1237,6 +1244,53 @@ CutAnswer MayCutBetweenMachines(const ModelCutContract& contract, size_t before_
     if (step.regularization_l1 > 0.0f || step.regularization_l2 > 0.0f)
         Mind(answer, "the L1 / L2 penalty in the loss is a sum over every part's weights");
     return answer;
+}
+
+namespace {
+
+// Why the model's batch must stay whole; empty when it may be cut into pieces.
+std::string WholeBatchReason(const TrainingConfiguration& config, const std::vector<size_t>& cut_layers) {
+    for (size_t i = 0; i < cut_layers.size(); ++i) {
+        if (cut_layers[i] > (i ? cut_layers[i - 1] : 0) && cut_layers[i] < config.layers.size()) continue;
+        return "the cuts are not places between the model's " + std::to_string(config.layers.size()) + " layers, in order";
+    }
+    ModelCutContract contract;
+    std::string error;
+    if (!DescribeModelCuts(config, contract, error)) return error;
+    for (const CutUnit& unit : contract.units) {
+        if (!unit.draws_random || !unit.updates_statistics) {
+            return Quoted(unit) + " is an extension layer: it does not say whether it draws random numbers or updates "
+                                  "statistics, so a piece may not give what its rows give in the whole batch";
+        }
+        if (*unit.updates_statistics) return Quoted(unit) + " takes its statistics from the whole batch";
+    }
+    for (const CutLoss& loss : contract.losses) {
+        if (loss.needs_reference_model) return "'" + loss.label + "' runs several forward passes a step";
+        if (!loss.needs_whole_batch)
+            return "'" + loss.label + "' is an extension loss: it does not say whether it needs the whole batch";
+        if (*loss.needs_whole_batch) return "'" + loss.label + "' compares the batch's rows: it needs the whole batch";
+    }
+    const size_t before_last_part = cut_layers.empty() ? 0 : UnitsBeforeLayer(config, cut_layers.back());
+    for (size_t unit = 0; unit < before_last_part; ++unit) {
+        const CutAnswer again = MayRecomputeUnit(contract, unit);
+        if (again.verdict != CutVerdict::Yes)
+            return "a part before the last runs a piece forward again before its backward, and " + again.reasons.front();
+    }
+    return {};
+}
+
+}  // namespace
+
+BatchPieces PiecesOfBatch(const TrainingConfiguration& config, const std::vector<size_t>& cut_layers, size_t asked) {
+    BatchPieces answer;
+    if (asked <= 1) return answer;
+    answer.one_piece_reason = config.batch_size <= 1 ? "the batch has one row" : WholeBatchReason(config, cut_layers);
+    if (answer.one_piece_reason.empty()) answer.pieces = asked;
+    return answer;
+}
+
+size_t RowsPerPiece(size_t batch_size, size_t pieces) {
+    return (std::max<size_t>)(1, batch_size / pieces + (batch_size % pieces != 0));
 }
 
 std::string ModelCutContractToJson(const ModelCutContract& contract) {

@@ -24,6 +24,12 @@
 // [heads, steps, steps] weights, and what its provider holds besides is named
 // too.
 //
+// A batch in pieces (PiecesOfBatch) has the rows of one piece in the modules. A
+// stage in the middle keeps the inputs of all of them besides (the first stage's
+// are the batch, on the host). The gradients a step adds up take the place of the
+// modules' own; beside them come, a layer at a time, a piece's gradients and the
+// tensors their sum goes into (ModelStage).
+//
 // It counts live tensors: not the training data, the compute runtime, nor the
 // freed buffers ArrayFire keeps for reuse and gives back when it needs room.
 // What it cannot know is named in `not_counted`, never guessed.
@@ -41,6 +47,7 @@ namespace cyxwiz {
 
 class Optimizer;
 struct BuiltModuleProvenance;
+struct ModelStageRange;
 struct TrainingConfiguration;
 
 struct ModelMemoryEstimate {
@@ -67,12 +74,32 @@ struct ModelMemoryEstimate {
     uint64_t gradient_bytes = 0;
     uint64_t optimizer_bytes = 0;
     uint64_t state_bytes = 0;
-    uint64_t activation_bytes = 0;       // for the batch
+    uint64_t activation_bytes = 0;       // for the batch, or one piece and the inputs kept of the others
     // Held for a moment on top of them, never both at once
     uint64_t backward_bytes = 0;
     uint64_t optimizer_step_bytes = 0;
     uint64_t total_bytes = 0;            // the peak
     bool PeaksInOptimizerStep() const { return optimizer_step_bytes > backward_bytes; }
+
+    // Between steps, not in total_bytes: a checkpoint reads the largest tensor
+    // back, laid out on the device, and its copy in the host's memory.
+    uint64_t checkpoint_bytes = 0;
+    uint64_t PeakWithCheckpointBytes() const {
+        const uint64_t step = PeaksInOptimizerStep() ? optimizer_step_bytes : backward_bytes;
+        return total_bytes + (checkpoint_bytes > step ? checkpoint_bytes - step : 0);
+    }
+
+    // With the optimizer's state in the host's memory
+    // (Optimizer::SetStateInHostMemory): the part of optimizer_bytes that goes
+    // there, and what optimizer_step_bytes is then.
+    uint64_t host_state_bytes = 0;
+    uint64_t host_state_step_bytes = 0;
+    std::string no_host_state;           // why this optimizer cannot; empty when it can
+
+    // The most on the device alone, a checkpoint counted, with the state there
+    // or in the host's memory; and the most in the host's memory with it.
+    uint64_t DevicePeakBytes(bool state_in_host) const;
+    uint64_t HostPeakBytes() const { return host_state_bytes + checkpoint_bytes / 2; }
 
     // The device training would run on, when its memory size is known.
     std::string device_name;
@@ -96,8 +123,10 @@ struct ModuleMemory {
     bool unfused_overflow = false;
 };
 
-// A configuration's modules and tensors as a build would make them.
+// A configuration's modules and tensors as a build would make them: every
+// compiled layer's, or those of one stage of a layer stack.
 struct ModelLayers {
+    size_t first_layer = 0, end_layer = 0;          // the compiled layers [first_layer, end_layer)
     std::vector<BuiltModuleProvenance> provenance;  // BuildExecutableFromConfig's
     std::vector<CutState> state;                    // every tensor, in GetState's order, its shape known
     std::vector<ModuleMemory> memory;               // of the modules that hold anything
@@ -109,21 +138,27 @@ struct ModelLayers {
     ~ModelLayers();
 };
 
-// False with the reason when a layer does not build.
-bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, std::string& error);
+// False with the reason when a layer does not build. stage: its layers only;
+// those after it are not looked at.
+bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, std::string& error,
+                     const ModelStageRange* stage = nullptr);
 
 // For the calling thread's ArrayFire device (whether the joint Adam step and a
-// layer's neural provider run there).
-ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelLayers& layers);
-ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config);
+// layer's neural provider run there). A stage's is what its own machine holds:
+// its input is what the stage before sends. pieces: what a batch is cut by.
+ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelLayers& layers, size_t pieces = 1);
+ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelStageRange* stage = nullptr,
+                                           size_t pieces = 1);
 
 // The new values an optimizer step holds beside the old at its worst
 // (ApplyOptimizerStep, layer by layer). trained: each parameter's name and
 // bytes. in_turn: the optimizer steps a tensor of kStepInTurnBytes or more one
 // of its tensors at a time (Adam, AdamW). keeps_replaced: old values stay until
 // the device is waited for (ArrayFire's CPU queue holds them); a GPU's go back
-// to ArrayFire at once, for the next layer's new ones.
+// to ArrayFire at once, for the next layer's new ones. state_in_host: the state
+// of a tensor of kHostStateBytes or more comes to the device for its update, so
+// it counts here, and goes back after it (Optimizer::SetStateInHostMemory).
 uint64_t LayerByLayerStepBytes(const std::map<std::string, uint64_t>& trained, size_t state_tensors, bool in_turn,
-                               bool keeps_replaced);
+                               bool keeps_replaced, bool state_in_host = false);
 
 }  // namespace cyxwiz

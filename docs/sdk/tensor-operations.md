@@ -81,6 +81,7 @@ What a node's `forward` and `backward` can do with a tensor, from the C++ header
 | mean | `Tensor Mean() const`<br>`Tensor Mean(int dim, bool keepdim = false) const` | `mean(dim: object = None, keepdim: bool = False) -> Tensor` |
 | min | `Tensor Min() const`<br>`Tensor Min(int dim, bool keepdim = false) const` | `min(dim: object = None, keepdim: bool = False) -> Tensor` |
 | mish |  | `pycyxwiz.mish(input: Tensor) -> Tensor` |
+| MoveToDevice | `void MoveToDevice()` |  |
 | MutableData | `void* MutableData()`<br>`T* MutableData()` |  |
 | num_bytes | `size_t NumBytes() const` | `num_bytes() -> int` |
 | num_dimensions | `int NumDimensions() const` | `num_dimensions() -> int` |
