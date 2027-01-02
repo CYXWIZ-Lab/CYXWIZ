@@ -228,7 +228,8 @@ void IndexSoundsOfTable(const std::string& dataset, const gui::MLNode& data_inpu
                 if (sounds.column.empty()) return LetGo(build);
                 // A file that was not there, or damaged, may be there now.
                 const auto missing = [](uint32_t checks) { return (checks & (kSoundUnreadable | kSoundEmpty)) != 0; };
-                if (now.IsOf(sounds) && (now.status.state == ImageIndexStatus::State::Building ||
+                const bool running = now.status.state == ImageIndexStatus::State::Building && !now.stop->load();
+                if (now.IsOf(sounds) && (running ||
                                          (now.index && std::none_of(now.index->checks.begin(), now.index->checks.end(), missing))))
                     return;
             }
