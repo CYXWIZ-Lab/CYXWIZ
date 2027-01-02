@@ -67,13 +67,19 @@ bool GoThrough(const fs::path& top, Each each) {
     return all && !ec;
 }
 
-// Of a file, with what Windows keeps beside it under the same name
-std::uint64_t BytesOf(const fs::path& path) {
+// Of a file, with what Windows keeps beside it under the same name. `all` becomes false when it lets nobody look.
+std::uint64_t BytesOf(const fs::path& path, [[maybe_unused]] bool& all) {
 #ifdef _WIN32
     std::uint64_t bytes = 0;
     WIN32_FIND_STREAM_DATA part;
     const HANDLE parts = FindFirstStreamW(path.c_str(), FindStreamInfoStandard, &part, 0);
-    if (parts == INVALID_HANDLE_VALUE) return 0;
+    if (parts == INVALID_HANDLE_VALUE) {
+        if (GetLastError() != ERROR_ACCESS_DENIED) return 0;  // a folder, or gone
+        all = false;
+        std::error_code no_file;
+        const auto listed = fs::file_size(path, no_file);  // the folder it is in tells this much
+        return no_file ? 0 : listed;
+    }
     do {
         bytes += static_cast<std::uint64_t>(part.StreamSize.QuadPart);
     } while (FindNextStreamW(parts, &part));
@@ -122,8 +128,8 @@ std::uint64_t BytesOfJob(const fs::path& path, bool& all) {
     std::uint64_t bytes = 0;
     const auto whole = WholePath(path);
     std::error_code gone;
-    if (fs::symlink_status(whole, gone).type() != fs::file_type::directory) return BytesOf(whole);
-    all = GoThrough(whole, [&](const fs::path& one) { bytes += BytesOf(one); }) && all;
+    if (fs::symlink_status(whole, gone).type() != fs::file_type::directory) return BytesOf(whole, all);
+    all = GoThrough(whole, [&](const fs::path& one) { bytes += BytesOf(one, all); }) && all;
     return bytes;
 }
 

@@ -190,11 +190,21 @@ fs::path MakeFileBehind(const fs::path& folder) {
     return folder / "file:behind";
 }
 
-// A folder that gives no right to anybody; its owner may change that
-void MakeClosedFolder(const fs::path& folder) {
+// No right for anybody; the owner may change that
+SECURITY_ATTRIBUTES ForNobody() {
     SECURITY_ATTRIBUTES rights{sizeof(rights)};
     ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P", SDDL_REVISION_1, &rights.lpSecurityDescriptor, nullptr);
-    CreateDirectoryW(folder.c_str(), &rights);
+    return rights;
+}
+
+void MakeClosedFile(const fs::path& path, long long bytes) {
+    auto rights = ForNobody();
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, &rights, CREATE_NEW, 0, nullptr);
+    LARGE_INTEGER end;
+    end.QuadPart = bytes;
+    SetFilePointerEx(file, end, nullptr, FILE_BEGIN);
+    SetEndOfFile(file);
+    CloseHandle(file);
 }
 #endif
 
@@ -302,10 +312,12 @@ int main(int argc, char** argv) {
     if (does == "writes 2 GB into its log") _chsize_s(_fileno(stderr), 2ll << 30);
     if (does == "writes 2 GB where few look") fs::resize_file(MakeHiddenFile(PathOf(job.checkpoint_folder())), 2ull << 30);
     if (does == "keeps the node out") {
-        MakeClosedFolder(PathOf(job.checkpoint_folder()) / "closed");
+        auto rights = ForNobody();
+        CreateDirectoryW((PathOf(job.checkpoint_folder()) / "closed").c_str(), &rights);
         for (const char* beside : {"before", "more"}) std::ofstream(PathOf(job.checkpoint_folder()) / beside) << "x";
     }
     if (does == "writes 2 GB behind a file") fs::resize_file(MakeFileBehind(PathOf(job.checkpoint_folder())), 2ull << 30);
+    if (does == "writes 2 GB that nobody may read") MakeClosedFile(PathOf(job.checkpoint_folder()) / "closed", 2ll << 30);
     if (does == "takes the name from a file") {
         const auto file = PathOf(job.checkpoint_folder()) / "file";
         CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_NEW, 0, nullptr);

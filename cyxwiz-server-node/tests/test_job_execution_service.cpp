@@ -2550,6 +2550,25 @@ static void MakeClosedFolder(const std::filesystem::path& folder) {
 #endif
 }
 
+static void MakeClosedFile(const std::filesystem::path& file) {
+    std::ofstream(file) << "1234567";
+#ifdef _WIN32
+    ACL nobody;
+    REQUIRE(InitializeAcl(&nobody, sizeof(nobody), ACL_REVISION));
+    REQUIRE(SetNamedSecurityInfoW(file.wstring().data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                                  nullptr, nullptr, &nobody, nullptr) == 0);
+#else
+    std::filesystem::permissions(file, std::filesystem::perms::none);
+#endif
+}
+
+// So that a test can delete it: a file or folder that gives no right to anybody stays else
+static void OpenAgain([[maybe_unused]] const std::filesystem::path& path) {
+#ifdef _WIN32
+    CHECK(SetNamedSecurityInfoW(path.wstring().data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, nullptr) == 0);
+#endif
+}
+
 // What is in `to` shows in `from` too
 static void MakeWayOut(const std::filesystem::path& from, const std::filesystem::path& to) {
 #ifdef _WIN32
@@ -2572,6 +2591,18 @@ TEST_CASE("What is in the way of counting and deleting a job's files does not sa
     CHECK(BytesOfJob(folder / "not there", all) == 0);
     CHECK(all);
 
+    // It counts. What Windows keeps beside it under the same name cannot be seen.
+    MakeClosedFile(folder / "z" / "closed");
+    CHECK(BytesOfJob(folder, all) == 6 * 7);
+#ifdef _WIN32
+    CHECK_FALSE(all);
+#endif
+    all = true;
+    CHECK(BytesOfJob(folder / "z" / "closed", all) == 7);
+    OpenAgain(folder / "z" / "closed");
+    fs::remove(folder / "z" / "closed");
+
+    all = true;
     MakeClosedFolder(folder / "0");
     MakeClosedFolder(folder / "b" / "c" / "closed");
     std::error_code closed;
@@ -3487,26 +3518,43 @@ TEST_CASE("A job that fills the disk ends, and whose fault that is", "[job_progr
             return fs::exists(writes_to / "large") ? full(folder, ec) : look(folder, ec);
         };
     }
-    JobOutcome writes, writes_log, writes_deep, writes_behind, writes_nothing;
+    JobOutcome writes, writes_log, writes_deep, writes_behind, writes_closed, writes_nothing;
     RunJob(executor, Misbehaving("writes 2 GB"), writes);
     RunJob(executor, Misbehaving("writes 2 GB into its log"), writes_log);
     RunJob(executor, Misbehaving("writes 2 GB where few look"), writes_deep);
     RunJob(executor, Misbehaving("writes 2 GB behind a file"), writes_behind);
+    RunJob(executor, Misbehaving("writes 2 GB that nobody may read"), writes_closed);
     cyxwiz::servernode::LookAtDisk() = full;
     RunJob(executor, Misbehaving("hang"), writes_nothing);
     cyxwiz::servernode::LookAtDisk() = look;
-    for (const auto* job : {&writes, &writes_log, &writes_deep, &writes_behind}) {
+    for (const auto* job : {&writes, &writes_log, &writes_deep, &writes_behind, &writes_closed}) {
         CHECK(job->failure == cyxwiz::TrainingFailureKind::Crashed);  // the job's
         CHECK(job->error == "this job wrote more than the 1 GB that a job may write on this node, so the node ended it");
     }
     CHECK_FALSE(fs::exists(writes_to));
     CHECK_FALSE(fs::exists(cyxwiz::servernode::NodeJobCheckpointDir(Misbehaving("writes 2 GB where few look").job_id())));
+    const auto closed = cyxwiz::servernode::NodeJobCheckpointDir(Misbehaving("writes 2 GB that nobody may read").job_id());
+    if (fs::exists(closed)) OpenAgain(closed / "closed");  // an administrator's program deletes it
+    fs::remove_all(closed);
     CHECK(writes_nothing.failure == cyxwiz::TrainingFailureKind::Internal);  // the node's
     CHECK(writes_nothing.error == std::string(cyxwiz::servernode::kDiskIsFull) + ", so the node ended the job");
 }
 
+// An administrator may look into each folder, and over SSH a program of theirs has that right at once
+static void GiveUpToLookIntoEachFolder() {
+    HANDLE token = nullptr;
+    REQUIRE(OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token));
+    for (const wchar_t* right : {L"SeBackupPrivilege", L"SeRestorePrivilege"}) {
+        TOKEN_PRIVILEGES without{1};
+        REQUIRE(LookupPrivilegeValueW(nullptr, right, &without.Privileges[0].Luid));
+        AdjustTokenPrivileges(token, FALSE, &without, 0, nullptr, nullptr);
+    }
+    CloseHandle(token);
+}
+
 TEST_CASE("A job that hides what it writes ends, and it is its own fault", "[job_program][closed_in]") {
     namespace fs = std::filesystem;
+    GiveUpToLookIntoEachFolder();
     cyxwiz::servernode::JobExecutor executor("test_node", CYXWIZ_MISBEHAVING_NODE_JOB);
     executor.CloseJobsIn({kBounds.memory, 64ull << 20});
     const auto folder_of = [](const char* does) { return cyxwiz::servernode::NodeJobCheckpointDir(Misbehaving(does).job_id()); };
@@ -3517,8 +3565,7 @@ TEST_CASE("A job that hides what it writes ends, and it is its own fault", "[job
     // That one is left, and nothing of what was beside it
     const fs::directory_iterator left(folder_of("keeps the node out"));
     CHECK(std::distance(left, fs::directory_iterator()) == 1);
-    auto kept = (folder_of("keeps the node out") / "closed").wstring();
-    CHECK(SetNamedSecurityInfoW(kept.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, nullptr) == 0);
+    OpenAgain(folder_of("keeps the node out") / "closed");
     fs::remove_all(folder_of("keeps the node out"));
 
     // No list of files has it while it is open, and the disk is full until the job's end
