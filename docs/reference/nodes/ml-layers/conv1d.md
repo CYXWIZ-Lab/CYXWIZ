@@ -209,8 +209,8 @@ as 4, needs padding `valid`.
   rows, the steps after a row's own are 0 in it.
 - The PyTorch export writes such a graph. It refuses, by name, two branches that
   keep different steps of a padded row, a **PReLU** with more than one slope on
-  the steps, and a graph with several inputs that are not a paired speech set's
-  or with word + part-of-speech fusion.
+  the steps, and a graph with several inputs that are not the pins of
+  recordings with their texts, or with word + part-of-speech fusion.
 
 ## Padded rows
 

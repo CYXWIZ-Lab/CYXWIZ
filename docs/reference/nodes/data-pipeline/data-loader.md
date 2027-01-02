@@ -70,7 +70,7 @@ Gives one pin for each column a model uses, so a wire says what a column is for:
 | Generation previews | generation_preview_max_new_tokens | `generation_preview_max_new_tokens` | Integer | `64` | `1-1024` | The run | Maximum generated tokens per prompt. |
 | Generation previews | generation_preview_every | `generation_preview_every` | Integer | `1` | `1-1000000` | The run | Generate every N epochs or optimizer steps. |
 | Generation previews | generation_preview_every_unit | `generation_preview_every_unit` | Choice | `epochs` | `epochs`, `steps` | The run | What Every counts. |
-| Balancing | balance_classes | `balance_classes` | On / off | `false` |   | The run | Balance the Train rows only: tables, pictures and sounds by class, recordings with their text by speaker. Advanced. |
+| Balancing | balance_classes | `balance_classes` | On / off | `false` |   | The run | Balance the Train rows only: by the label's class, or by a Category pin such as the speaker when no label is wired. Advanced. |
 | Balancing | balance_mode | `balance_mode` | Choice | `none` | `none`, `oversample`, `undersample`, `weighted_sampler` | The run | Class balancing mode. Advanced. |
 | Balancing | balance_target | `balance_target` | Text | `max` |   | The run | Class balancing target. Advanced. |
 | Balancing | balance_seed | `balance_seed` | Integer | `42` | `0-2147483647` | The run | Class balancing seed. Advanced. |
