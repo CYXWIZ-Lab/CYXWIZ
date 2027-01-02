@@ -1344,8 +1344,8 @@ int main() {
         const auto logged = gui::properties_truth::ResolveNodeTruth(loss);
         const auto* log1p = FindProperty(logged, "targets");
         Check(log1p != nullptr && !HasStatus(*log1p, gui::properties_truth::TruthStatus::Unsupported) &&
-                  log1p->message.find("durations only") != std::string::npos,
-              "log(1 + target) says it is for the durations only");
+                  log1p->message.find("only for frames counted for each character") != std::string::npos,
+              "log(1 + target) says it is only for frames counted for each character");
         loss.parameters["targets"] = "sqrt";
         const auto other_truth = gui::properties_truth::ResolveNodeTruth(loss);
         const auto* other = FindProperty(other_truth, "targets");
