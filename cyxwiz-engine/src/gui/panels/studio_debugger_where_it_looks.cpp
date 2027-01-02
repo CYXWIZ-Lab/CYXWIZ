@@ -391,6 +391,10 @@ void StudioDebuggerPanel::UpdateLayerModelSession() {
         });
 }
 
+bool StudioDebuggerPanel::LayerModelBuilding() const {
+    return where_it_looks_ && where_it_looks_->capture_id == layer_capture_id_ && where_it_looks_->building;
+}
+
 std::shared_ptr<DebugModelSession> StudioDebuggerPanel::LayerModelSession() const {
     if (!where_it_looks_ || where_it_looks_->capture_id != layer_capture_id_) return nullptr;
     return where_it_looks_->session;

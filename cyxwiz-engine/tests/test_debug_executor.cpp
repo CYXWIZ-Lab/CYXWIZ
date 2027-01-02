@@ -3714,6 +3714,37 @@ void TestContributions() {
     ExpectTrue(ct::MatrixRow(FromRowMajor({1, 2, 3, 4, 5, 6}, {2, 3}), 1) == std::vector<float>({4, 5, 6}),
                "a row of a matrix");
 
+    // The same sample stays on screen for many frames. Changing units only
+    // needs one row, even when the Inspector follows a different input.
+    {
+        const auto x = FromRowMajor({1, 2, 3, 4, 5, 6}, {2, 3});
+        const auto y = FromRowMajor({2, 8, 5, 5}, {2, 2});
+        const auto w = FromRowMajor({2, 0, 0, 1, 2, 1}, {2, 3});
+        const auto b = FromRowMajor({0, 0}, {2});
+        const ct::Selection key{17, 2, 0, "weight"};
+        ct::ViewCache view(key, x, &y, w, &b, &y);
+        ExpectTrue(view.selection == key && view.by_strength.front() == 1 && view.after == view.y,
+                   "rank the current sample and keep its following activation");
+        ExpectTrue(view.ExplainOutput(w, 1).value == 8 && view.InputWeight(2) == 1, "selected output and input");
+        static thread_local size_t reads;
+        reads = 0;
+        {
+            const ScopedArrayFireHostSyncObserver count([](const ArrayFireHostSyncEvent&) { ++reads; });
+            ExpectTrue(view.ExplainOutput(w, 1).value == 8 && view.InputWeight(0) == 1 && reads == 0,
+                       "an unchanged output and a different Inspector input need no reads");
+            ExpectTrue(view.ExplainOutput(w, 0).value == 2 && view.InputWeight(2) == 0 && reads == 1,
+                       "switching outputs reads one weight row");
+        }
+        ExpectTrue(view.selection != ct::Selection{18, 2, 0, "weight"} &&
+                       view.selection != ct::Selection{17, 3, 0, "weight"} &&
+                       view.selection != ct::Selection{17, 2, 0, "other"},
+                   "a new capture, call or parameter invalidates the selection");
+        ct::ViewCache other({17, 2, 1, "weight"}, x, &y, w, nullptr, nullptr);
+        ExpectTrue(other.selection != key && other.by_strength.front() == 0 && other.after.empty() &&
+                       other.ExplainOutput(w, 0).value == 8,
+                   "sample changes refresh the input, preserve tie order and allow absent bias or activation");
+    }
+
     // The MLP's output Dense: sum of w x x + b == its captured output.
     DebugExecutor exe(MakeTabularConfig());
     exe.SetLayerCapture({});
@@ -5041,6 +5072,7 @@ int main(int argc, char** argv) {
             TestCaptureStepLeavesTheModel();
             TestLayerCaptureStore();
             TestImageMlpLayout();
+            TestContributions();
             std::cout << "Layer capture checks passed\n";
             return 0;
         }

@@ -5,6 +5,7 @@
 #include "ui_tokens.h"
 #include "ui_fonts.h"
 #include "ui_widgets.h"
+#include "ui_wrapped_text.h"
 
 #include <imgui.h>
 
@@ -106,31 +107,7 @@ bool HasGroupedNumber(const std::string& text) {
     return false;
 }
 
-// Text wrapped at its spaces only, so a grouped number stays on one line: the
-// breaks become newlines in one text item, spaced as ImGui's own wrapping (a
-// single word wider than the cell still wraps as ImGui wraps it)
-void SpaceWrappedText(const std::string& text, const ImVec4& colour) {
-    const float width = ImGui::GetContentRegionAvail().x;
-    std::string wrapped, line;
-    size_t start = 0;
-    while (start <= text.size()) {
-        size_t end = text.find(' ', start);
-        if (end == std::string::npos) end = text.size();
-        const std::string word = text.substr(start, end - start);
-        const std::string longer = line.empty() ? word : line + " " + word;
-        if (!line.empty() && ImGui::CalcTextSize(longer.c_str()).x > width) {
-            wrapped += line + "\n";
-            line = word;
-        } else {
-            line = longer;
-        }
-        start = end + 1;
-    }
-    wrapped += line;
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(colour, "%s", wrapped.c_str());
-    ImGui::PopTextWrapPos();
-}
+using cyxwiz::ui::SpaceWrappedText;
 
 void DetailsRow(const Truth& truth) {
     const auto& t = cyxwiz::ui::CurrentTokens();

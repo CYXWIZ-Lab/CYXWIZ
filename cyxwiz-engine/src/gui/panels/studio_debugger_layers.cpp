@@ -22,6 +22,7 @@
 #include "../../core/training_snapshots_presentation.h"
 #include "../ui_buttons.h"
 #include "../ui_widgets.h"
+#include "../ui_wrapped_text.h"
 #include "../ui_tokens.h"
 #include "../icons.h"
 
@@ -1418,12 +1419,12 @@ bool StudioDebuggerPanel::RenderLayersInspector() {
         if (!shown && eval_unavailable.empty()) {
             ImGui::TextColored(DebuggerMuted(), "Reading the prediction (evaluation pass)...");
         } else if (prediction) {
-            ImGui::TextColored(DebuggerBright(), "Prediction %s", prediction->text.c_str());
-            if (!prediction->detail.empty()) ImGui::TextColored(DebuggerMuted(), "%s", prediction->detail.c_str());
+            ui::SpaceWrappedText("Prediction " + prediction->text, DebuggerBright());
+            if (!prediction->detail.empty()) ui::SpaceWrappedText(prediction->detail, DebuggerMuted());
         } else if (!output.empty() && output.size() <= 16) {
             std::string out = "Model output";
             for (size_t i = 0; i < output.size(); ++i) out += (i ? ", " : " ") + Number(output[i]);
-            ImGui::TextColored(DebuggerText(), "%s", out.c_str());
+            ui::SpaceWrappedText(out, DebuggerText());
         }
         if (eval_output) {
             ImGui::TextColored(DebuggerFaint(), "From the evaluation pass (dropout off, BatchNorm on its running statistics).");
@@ -1469,9 +1470,7 @@ bool StudioDebuggerPanel::RenderLayersInspector() {
         EndCard();
     } else if (shown_view != lv::View::WhereItLooks && !hint.empty()) {
         if (BeginCard("StudioDebuggerLayerHint")) {
-            ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextColored(DebuggerText(), "%s", hint.c_str());
-            ImGui::PopTextWrapPos();
+            ui::SpaceWrappedText(hint, DebuggerText());
         }
         EndCard();
     }

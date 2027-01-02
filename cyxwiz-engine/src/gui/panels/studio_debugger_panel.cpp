@@ -1025,6 +1025,7 @@ void StudioDebuggerPanel::Clear() {
     training_trace_revision_ = 0;
     ResetReplay();
     shown_training_run_.clear();
+    contributions_cache_.reset();
     layer_capture_.reset();
     ++layer_capture_id_;
     session_ = StudioDebuggerSnapshot{};

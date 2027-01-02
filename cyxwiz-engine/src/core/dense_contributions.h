@@ -8,6 +8,8 @@
 #include <cyxwiz/tensor.h>
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -36,6 +38,35 @@ Explanation Explain(const std::vector<float>& weight_row, const std::vector<floa
 
 // Row `row` of a [rows, columns] matrix, read from the device alone.
 std::vector<float> MatrixRow(const Tensor& matrix, size_t row);
+
+// A capture is immutable. The layer ordinal distinguishes repeated calls.
+struct Selection {
+    uint64_t capture;
+    size_t layer;
+    size_t sample;
+    std::string weight;
+    bool operator==(const Selection&) const = default;
+};
+
+// One sample and one output row. No device tensors or references into a run
+// survive here. Changing the unit keeps the sample and its ranking.
+struct ViewCache {
+    ViewCache(Selection key, const Tensor& input, const Tensor* output, const Tensor& weights,
+              const Tensor* bias, const Tensor* following);
+
+    bool HasRow(size_t unit) const { return unit_ == unit; }
+    const Explanation& ExplainOutput(const Tensor& weights, size_t unit);
+    float InputWeight(size_t index) const { return row_.at(index); }
+
+    const Selection selection;
+    std::vector<float> x, y, after;
+    std::vector<size_t> by_strength;
+
+private:
+    std::vector<float> bias_, row_;
+    std::optional<size_t> unit_;
+    Explanation explanation_;
+};
 
 // Where input `index` of a flattened input sits in the layer it came from
 // ([H, W, C] row-major): "row 4, column 6, channel 65"; "" when `source_shape`

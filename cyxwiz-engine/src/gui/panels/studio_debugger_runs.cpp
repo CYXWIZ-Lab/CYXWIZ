@@ -85,6 +85,7 @@ void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
     device_export_.reset();
     // Model > Layers reads this run from now on (a snapshot opened from
     // Compare before Layers is shown is kept).
+    contributions_cache_.reset();
     layer_capture_.reset();
     ++layer_capture_id_;
     layer_capture_run_id_ = run_id;

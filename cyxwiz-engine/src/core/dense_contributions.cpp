@@ -1,5 +1,6 @@
 #include "dense_contributions.h"
 #include "debug_host_read.h"
+#include "layer_tensor_reader.h"
 
 #include <arrayfire.h>
 
@@ -8,6 +9,7 @@
 #include <cstdio>
 #include <numeric>
 #include <stdexcept>
+#include <utility>
 
 namespace cyxwiz::contributions {
 
@@ -46,6 +48,33 @@ std::vector<float> MatrixRow(const Tensor& matrix, size_t row) {
     std::vector<float> values(shape[1]);
     if (!values.empty()) ReadDebugValues(one, values.data(), "DenseContributions::MatrixRow", "one unit's weights");
     return values;
+}
+
+ViewCache::ViewCache(Selection key, const Tensor& input, const Tensor* output, const Tensor& weights,
+                     const Tensor* bias, const Tensor* following)
+    : selection(std::move(key)) {
+    const auto& shape = weights.Shape();
+    if (shape.size() != 2 || !shape[0] || !shape[1]) throw std::runtime_error("expected nonempty Dense weights");
+    x = layer_view::ReadValues(layer_view::SampleOf(input, selection.sample));
+    if (x.size() != shape[1]) throw std::runtime_error("the input does not match the weights");
+    if (output) y = layer_view::ReadValues(layer_view::SampleOf(*output, selection.sample));
+    if (bias) bias_ = layer_view::ReadValues(*bias);
+    if (following) after = layer_view::ReadValues(layer_view::SampleOf(*following, selection.sample));
+    by_strength.resize(shape[0]);
+    std::iota(by_strength.begin(), by_strength.end(), size_t{0});
+    if (y.size() == by_strength.size())
+        std::stable_sort(by_strength.begin(), by_strength.end(), [&](size_t a, size_t b) { return y[a] > y[b]; });
+}
+
+const Explanation& ViewCache::ExplainOutput(const Tensor& weights, size_t unit) {
+    if (!HasRow(unit)) {
+        auto row = MatrixRow(weights, unit);
+        auto result = Explain(row, x, unit < bias_.size() ? bias_[unit] : 0.0, 8);
+        row_ = std::move(row);
+        explanation_ = std::move(result);
+        unit_ = unit;
+    }
+    return explanation_;
 }
 
 std::string InputPlace(size_t index, const std::vector<size_t>& source_shape) {

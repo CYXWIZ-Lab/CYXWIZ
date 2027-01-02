@@ -36,6 +36,7 @@ namespace cyxwiz {
 
 class LiveGraphCompile;
 namespace studio_hover { struct Evidence; }
+namespace contributions { struct ViewCache; }
 struct StudioRestart;
 struct StudioOptimizerView;
 struct StudioDifferenceView;
@@ -371,6 +372,7 @@ private:
     void RenderWhereItLooks(uint32_t sample_texture, int sample_width, int sample_height);
     // The shown capture's rebuilt model; null while it is built or when it cannot be.
     std::shared_ptr<DebugModelSession> LayerModelSession() const;
+    bool LayerModelBuilding() const;
     // Model > Layers > Top images (studio_debugger_top_images.cpp, 6.3e).
     void RenderTopImages();
     // Model > Layers > Contributions (studio_debugger_contributions.cpp, 6.4).
@@ -575,7 +577,7 @@ private:
     size_t clicked_channel_ = 0;
     std::string picked_from_top_images_;  // the item clicked last, named
     // Contributions: the explained output or unit, and the clicked input.
-    std::string contributions_key_;  // capture / layer / item they are for
+    std::shared_ptr<contributions::ViewCache> contributions_cache_;
     int contributions_output_ = -1;
     std::optional<size_t> contributions_pick_;
     std::string contributions_inspector_;
