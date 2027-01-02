@@ -2896,12 +2896,12 @@ void MarkIssues(NodeTruthReport& report) {
     }
 }
 
-// Whether a Data Loader this Data Input feeds has named pins, and none of them
-// that is wired gives the label.
+// Whether every Data Loader this Data Input feeds has named pins, and none of
+// them that is wired gives the label.
 bool PinsNeedNoLabel(const MLNode& data_input, const NodeTruthContext& context) {
     if (!context.nodes || !context.links) return false;
     const auto loaders = DataLoadersOf(data_input, *context.nodes, *context.links);
-    return std::any_of(loaders.begin(), loaders.end(), [&](const MLNode* loader) {
+    return !loaders.empty() && std::all_of(loaders.begin(), loaders.end(), [&](const MLNode* loader) {
         if (!HasSavedPins(*loader)) return false;
         const auto pins = cyxwiz::ReadablePins(loader->parameters.at(cyxwiz::kPinsParameter));
         const auto wired = WiredOutputs(*loader, *context.links);

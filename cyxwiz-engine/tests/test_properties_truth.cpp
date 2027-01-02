@@ -750,6 +750,16 @@ int main() {
         const std::vector<gui::MLNode> nodes = {input, loader};
         Check(gui::properties_truth::ResolveNodeTruth(input, gui::properties_truth::NodeTruthContext{&nodes, &wired, &facts}).has_issue,
               "a wired label pin needs one");
+        gui::MLNode plain = loader;
+        plain.id = 4;
+        plain.parameters.erase("pins");
+        gui::NodeLink to_plain = link;
+        to_plain.id = 3;
+        to_plain.to_node = plain.id;
+        const std::vector<gui::NodeLink> both_links = {link, to_plain};
+        const std::vector<gui::MLNode> both = {input, loader, plain};
+        Check(gui::properties_truth::ResolveNodeTruth(input, gui::properties_truth::NodeTruthContext{&both, &both_links, &facts}).has_issue,
+              "a second Data Loader without named pins needs one");
     }
 
     {
