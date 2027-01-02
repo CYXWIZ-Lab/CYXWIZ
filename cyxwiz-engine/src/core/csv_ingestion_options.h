@@ -24,6 +24,22 @@ namespace cyxwiz {
 using CsvProgressCallback =
     std::function<bool(float, const std::string&)>;
 
+// What Arrow says of the line or the cell it could not read ("Row #17: Expected
+// 4 columns, got 5: ..."), on one line; empty when it names none.
+inline std::string CsvProblemText(const std::string& arrow_error) {
+    constexpr size_t kMost = 240;
+    constexpr std::string_view kLine = "CSV parse error: ";
+    size_t from = arrow_error.find(kLine);
+    if (from != std::string::npos) from += kLine.size();
+    else from = arrow_error.find("In CSV column");
+    if (from == std::string::npos) return {};
+    std::string text = arrow_error.substr(from, arrow_error.find_first_of("\r\n", from) - from);
+    if (text.size() <= kMost) return text;
+    size_t end = kMost;  // not inside a character
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end;
+    return text.substr(0, end) + "...";
+}
+
 inline const std::vector<std::string>& DefaultTabularMissingValueTokens() {
     // Arrow already recognizes common NULL spellings. Lowercase "na" is a
     // frequent numeric-table sentinel that is not included in every Arrow

@@ -60,6 +60,11 @@ void TestCsv() {
     Check(same, "with the names and types the load gives");
     DataRegistry::Instance().UnloadDataset("table_head_test");
 
+    std::string problem;
+    const std::string broken = Write("broken.csv", "x,name\n1,ann\n2,bo,more\n3,cy\n");
+    const bool refused = !DataRegistry::Instance().LoadCSVToArrow(broken, "table_head_test", true, ',', 0, 0, {"na"}, {}, '.', false, {}, '"', {}, &problem);
+    Check(refused && problem.find("Expected 2 columns, got 3") != std::string::npos && problem.find("CSV parse error") == std::string::npos, "a line with too many cells is named when the file cannot be loaded: " + problem);
+
     TableHeadSource source = Csv(Write("b.csv", "made by hand\n1;2,5\n3;4,5\n"));
     source.skip_rows = 1;
     source.has_header = false;
