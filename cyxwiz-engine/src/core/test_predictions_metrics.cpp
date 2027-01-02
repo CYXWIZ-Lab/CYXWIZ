@@ -21,15 +21,17 @@ namespace cyxwiz {
 
 std::shared_ptr<arrow::Table> PredictionsTableFromMetrics(const TestingMetrics& m, uint64_t model_serial) {
     if (m.causal_lm_mode) return nullptr;
-    TestPredictionsSource source{m.row_ids, m.source_dataset, m.test_loss, m.total_time_seconds, m.partial,
-                                 m.row_files, model_serial};
+    const test_predictions_detail::SourceView source{
+        m.row_ids, m.source_dataset, m.test_loss, m.total_time_seconds, m.partial, m.row_files, model_serial};
     if (m.regression_mode)
-        return BuildRegressionPredictionsTable(m.regression_truth, m.regression_predictions, m.regression_width, source);
-    if (m.ground_truth.empty()) return nullptr;
+        return source.Regression(m.regression_truth, m.regression_predictions, m.regression_width);
+    if (m.ground_truth.empty() || m.predictions.size() != m.ground_truth.size() ||
+        m.confidences.size() != m.ground_truth.size()) return nullptr;
     std::vector<std::string> class_names;
+    class_names.reserve(m.per_class_metrics.size());
     for (const auto& c : m.per_class_metrics) class_names.push_back(c.class_name);
-    return BuildTestPredictionsTable(m.ground_truth, m.predictions, m.confidences, m.class_probabilities,
-                                     m.probability_classes, class_names, source);
+    return source.Classifier(m.ground_truth, m.predictions, m.confidences, m.class_probabilities,
+                             m.probability_classes, class_names);
 }
 
 namespace {

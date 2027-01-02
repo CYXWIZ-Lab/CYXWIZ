@@ -47,6 +47,31 @@ struct TestPredictionsSource {
     uint64_t model_serial = 0;  // written when not 0
 };
 
+namespace test_predictions_detail {
+
+// Borrow only for the synchronous build. Arrow owns all returned columns
+// and metadata, even after the original test result is replaced.
+struct SourceView {
+    const std::vector<int64_t>& row_ids;
+    const std::string& dataset;
+    std::optional<double> loss;
+    double seconds;
+    bool partial;
+    const std::vector<std::string>& files;
+    uint64_t model_serial;
+
+    std::shared_ptr<arrow::Table> Classifier(const std::vector<int>& ground_truth,
+                                             const std::vector<int>& predictions,
+                                             const std::vector<float>& confidences,
+                                             const std::vector<float>& class_probabilities,
+                                             int probability_classes,
+                                             const std::vector<std::string>& class_names) const;
+    std::shared_ptr<arrow::Table> Regression(const std::vector<float>& truth,
+                                            const std::vector<float>& predicted, int width) const;
+};
+
+}  // namespace test_predictions_detail
+
 // Read a complete column of integer IDs without rounding through double.
 // Discard the output on failure (missing, fractional or out of range).
 bool ReadPredictionIntegers(const arrow::Table& table, const std::string& name, std::vector<int64_t>& out);

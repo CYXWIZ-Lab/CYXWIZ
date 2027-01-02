@@ -40,9 +40,56 @@ double DoubleAt(const std::shared_ptr<arrow::Table>& table, const std::string& c
     return chunk->Value(row);
 }
 
+void CheckPublishedRows() {
+    const cyxwiz::TestPredictionsSource source{
+        {9007199254740993LL, 7}, "images", 0.25, 1.5, true,
+        {std::string(200, 'a') + ".jpg", "row-seven.png"}, (std::numeric_limits<uint64_t>::max)()};
+    std::shared_ptr<arrow::Table> classifier, regression;
+    {
+        cyxwiz::TestingMetrics m;
+        m.row_ids = source.row_ids;
+        m.row_files = source.files;
+        m.source_dataset = source.dataset;
+        m.test_loss = 0.25f;
+        m.total_time_seconds = 1.5f;
+        m.partial = true;
+        Check(!cyxwiz::PredictionsTableFromMetrics(m), "metadata alone cannot produce a classifier table");
+        m.ground_truth = {1, 0};
+        m.predictions = {1, 1};
+        m.confidences = {1.0f, 0.75f};
+        m.class_probabilities = {0, 1, 0.25f, 0.75f};
+        m.probability_classes = 2;
+        classifier = cyxwiz::PredictionsTableFromMetrics(m, source.model_serial);
+        m.regression_mode = true;
+        Check(!cyxwiz::PredictionsTableFromMetrics(m), "omitted regression rows must not export classifier data");
+        m.regression_width = 2;
+        m.regression_truth = {1, 2, 3, 4};
+        m.regression_predictions = {1, 3, 5, 7};
+        regression = cyxwiz::PredictionsTableFromMetrics(m, source.model_serial);
+        m.row_ids[0] = 0;
+        m.row_files[0][0] = 'x';
+        m.source_dataset.clear();
+    }
+    // Published tables outlive the snapshot used by the GUI and must own all columns.
+    const auto expected = BuildTestPredictionsTable({1, 0}, {1, 1}, {1.0f, 0.75f}, {0, 1, 0.25f, 0.75f}, 2, {}, source);
+    const auto targets = cyxwiz::BuildRegressionPredictionsTable({1, 2, 3, 4}, {1, 3, 5, 7}, 2, source);
+    Check(classifier && expected && classifier->Equals(*expected, true), "published classifier owns rows and metadata");
+    Check(regression && targets && regression->Equals(*targets, true), "published regression owns rows and metadata");
+    Check(regression && cyxwiz::TestPredictionsModelSerial(*regression) == source.model_serial,
+          "the largest unsigned serial is preserved exactly");
+    if (classifier) {
+        for (const auto* bad : {"-1", "+42", " 42", "42junk", "18446744073709551616"}) {
+            const auto metadata = arrow::key_value_metadata({cyxwiz::kTestPredictionsModelSerialKey}, {bad});
+            Check(cyxwiz::TestPredictionsModelSerial(*classifier->ReplaceSchemaMetadata(metadata)) == 0,
+                  "malformed model serial must not match a trained model");
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
+    CheckPublishedRows();
     // Binary: score = P(class 1).
     const auto binary = BuildTestPredictionsTable({0, 1, 1}, {0, 1, 0}, {0.9f, 0.8f, 0.6f},
                                                   {0.9f, 0.1f, 0.2f, 0.8f, 0.6f, 0.4f}, 2, {"no", "yes"});
@@ -107,6 +154,8 @@ int main() {
 
     // Mismatched lengths are refused.
     Check(BuildTestPredictionsTable({0, 1}, {0}, {1.0f, 1.0f}, {}, 0, {}) == nullptr, "length mismatch refused");
+    const auto partial = BuildTestPredictionsTable({0, 1}, {0, 1}, {1, 1}, {1, 0, 0, 1, 0}, 2, {});
+    Check(partial && !partial->GetColumnByName("score"), "a trailing partial probability row is not a full matrix");
 
     // The rows of the tested table (TOFIX157 B2): row_id first, the table's
     // name in the schema metadata; row ids that do not match the rows are left out.

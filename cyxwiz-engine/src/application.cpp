@@ -34,6 +34,7 @@
 #include "core/project_manager.h"
 #include "core/training_manager.h"
 #include "plugin/engine_plugin_context.h"
+#include "plugin/plugin_manager.h"
 #include "core/engine_config.h"
 #include "core/installer_catalog_arguments.h"
 #include "core/engine_instance.h"
@@ -68,7 +69,9 @@
 #include "gui/plot/plot_capture_gl.h"
 #include <imnodes.h>
 #include <imnodes_internal.h>
+#include <cyxwiz/cyxwiz.h>
 #include <cyxwiz/device.h>
+#include <exception>
 
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
@@ -208,6 +211,8 @@ CyxWizApp::CyxWizApp(int argc, char** argv)
     ProcessCommandLine(argc, argv);
 
     if (!Initialize()) {
+        // A failed constructor never reaches ~CyxWizApp.
+        ReleaseGraphics();
         throw std::runtime_error("Failed to initialize application");
     }
 }
@@ -217,7 +222,7 @@ CyxWizApp::CyxWizApp(int argc, char** argv)
 #pragma warning(disable: 4722)
 #endif
 CyxWizApp::~CyxWizApp() {
-    // Shutdown intentionally ends the process with _exit(0) after
+    // Shutdown intentionally ends the process with _exit after
     // explicit resource cleanup to avoid unsafe singleton destruction.
     Shutdown();
 }
@@ -549,11 +554,17 @@ bool CyxWizApp::Initialize() {
         ImGui_ImplGlfw_CursorPosCallback(window, x, y);
     });
 #endif
-    ImGui_ImplGlfw_InitForOpenGL(window_, true);
+    if (!ImGui_ImplGlfw_InitForOpenGL(window_, true)) {
+        spdlog::error("Failed to initialize the ImGui GLFW platform backend");
+        return false;
+    }
 #ifdef _WIN32
     ImGui_ImplGlfw_SetCallbacksChainForAllWindows(true);  // Include detached panels.
 #endif
-    ImGui_ImplOpenGL3_Init(glsl_version);
+    if (!ImGui_ImplOpenGL3_Init(glsl_version)) {
+        spdlog::error("Failed to initialize the ImGui OpenGL renderer");
+        return false;
+    }
     gui::NameSeparateWindows();
     cyxwiz::plot::CapturePlotsInSeparateWindows();
     // A window of its own gets the main window's title bar and icon.
@@ -1124,7 +1135,7 @@ void CyxWizApp::Render() {
     glfwSwapBuffers(window_);
 }
 
-void CyxWizApp::Shutdown() {
+void CyxWizApp::Shutdown() try {
     spdlog::info("Shutting down application...");
 
     // Stop scripts, model downloads and the inference server first; this call
@@ -1138,10 +1149,13 @@ void CyxWizApp::Shutdown() {
     // delivery is discarded. Bounded, so a task that ignores cancellation
     // cannot hang exit; the process ends with _exit below regardless.
     const auto tasks =
-        cyxwiz::AsyncTaskManager::Instance().Shutdown(std::chrono::seconds(5));
+        cyxwiz::AsyncTaskManager::Instance().ShutdownForExit(std::chrono::seconds(5));
     if (!tasks.drained) {
-        spdlog::warn("Shutdown continues with {} background task(s) still running",
-                     tasks.unfinished_tasks.size());
+        // Detached workers may still hold plugin code, UI or device state.
+        // Leave those resources to the OS instead of freeing them under a worker.
+        spdlog::error("Shutdown timed out with {} background task(s) still running",
+                      tasks.unfinished_tasks.size());
+        _exit(EXIT_FAILURE);
     }
 
     // Cleanup components
@@ -1149,31 +1163,48 @@ void CyxWizApp::Shutdown() {
     grpc_client_.reset();
     main_window_.reset();
 
+    // MainWindow joins testing and training, and destroys plugin-backed panels.
+    // Keep their code and compute resources alive until all owners have stopped.
+    cyxwiz::plugin::PluginManager::Instance().ShutdownAll();
+    cyxwiz::plugin::PluginManager::Instance().UnloadAll();
+    cyxwiz::Shutdown();
+
     // Cleanup OpenGL resources BEFORE ImGui shutdown
     // TextureManager uses OpenGL calls that require valid ImGui/GL state
     cyxwiz::TextureManager::Instance().DeleteAllTextures();
 
-    // Cleanup ImGui
-    ImGui_ImplOpenGL3_Shutdown();
-    ImGui_ImplGlfw_Shutdown();
-    ImNodes::DestroyContext();  // Cleanup ImNodes context
-    ImPlot3D::DestroyContext();
-    ImPlot::DestroyContext(implot_context_);  // the Engine's context, whatever is current
-    implot_context_ = nullptr;
-    ImGui::DestroyContext();
-
-    // Cleanup GLFW
-    if (window_) {
-        glfwDestroyWindow(window_);
-    }
-    glfwTerminate();
-
+    ReleaseGraphics();
     spdlog::info("Application shut down complete");
 
-    // Use _exit() to skip static destruction - many singletons have destructors
-    // that try to log or use resources that are already destroyed.
-    // This is safe because all important cleanup is already done above.
-    _exit(0);
+    // Skip singleton destruction after explicit cleanup. Preserve a fatal
+    // status if a failure in Run() brought us here during stack unwinding.
+    _exit(std::uncaught_exceptions() ? EXIT_FAILURE : EXIT_SUCCESS);
+} catch (const std::exception& error) {
+    spdlog::error("Application shutdown failed: {}", error.what());
+    _exit(EXIT_FAILURE);
+} catch (...) {
+    spdlog::error("Application shutdown failed with an unknown exception");
+    _exit(EXIT_FAILURE);
+}
+
+void CyxWizApp::ReleaseGraphics() {
+    // The contexts are created together, before either backend starts.
+    // A backend that did not initialize has no state to shut down.
+    if (implot_context_) {
+        auto& io = ImGui::GetIO();
+        if (io.BackendRendererUserData) ImGui_ImplOpenGL3_Shutdown();
+        if (io.BackendPlatformUserData) ImGui_ImplGlfw_Shutdown();
+        ImNodes::DestroyContext();
+        ImPlot3D::DestroyContext();
+        ImPlot::DestroyContext(implot_context_);
+        implot_context_ = nullptr;
+        ImGui::DestroyContext();
+    }
+    if (window_) {
+        glfwDestroyWindow(window_);
+        window_ = nullptr;
+    }
+    glfwTerminate();
 }
 
 float CyxWizApp::DetectFontRasterizerDensity(bool log_metrics) const {

@@ -184,6 +184,9 @@ public:
     // fresh generation, as before. Idempotent when not initialized.
     ShutdownReport Shutdown(
         std::chrono::milliseconds drain_timeout = std::chrono::seconds(5));
+    // Final process teardown. Panel and plugin destructors may still submit
+    // work after the pool drains. Keep rejecting it until process exit.
+    ShutdownReport ShutdownForExit(std::chrono::milliseconds drain_timeout);
     bool IsShuttingDown() const { return shutting_down_.load(); }
 
     // Submit a task
@@ -265,6 +268,7 @@ private:
         std::function<void()> callback;
     };
 
+    ShutdownReport ShutdownImpl(std::chrono::milliseconds drain_timeout, bool exiting);
     void WorkerThread();
     CompletionCallback RetireTask(const std::shared_ptr<AsyncTask>& task);
     void EnqueueMainThread(MainThreadCallback callback, uint64_t generation);
@@ -302,7 +306,7 @@ private:
     mutable std::mutex callback_mutex_;
     std::queue<MainThreadCallback> pending_callbacks_;
 
-    bool initialized_ = false;
+    std::atomic<bool> initialized_{false};
 };
 
 // Lambda-based task for convenience

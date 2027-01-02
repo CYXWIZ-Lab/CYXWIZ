@@ -548,8 +548,9 @@ int main(int argc, char** argv) {
     try {
         CyxWizApp app(argc, argv);
 
-        // Initialize plugin system
-        {
+        // Log failures while the application is alive. Its destructor exits
+        // the process before an outer handler can report a failed frame.
+        try {
             auto& pm = cyxwiz::plugin::PluginManager::Instance();
             // The Engine's own plugins/ folder, then the user's.
             const auto user_dir = cyxwiz::UserFile(cyxwiz::UserConfigDir(), "plugins");
@@ -590,17 +591,14 @@ int main(int argc, char** argv) {
                 },
             });
             cyxwiz::plugin::LoadStartupPlugins(pm);
+            return app.Run();
+        } catch (const std::exception& error) {
+            spdlog::error("Fatal application error: {}", error.what());
+            throw;
+        } catch (...) {
+            spdlog::error("Fatal application error during plugin startup or execution");
+            throw;
         }
-
-        int result = app.Run();
-
-        // Cleanup plugins before backend
-        cyxwiz::plugin::PluginManager::Instance().ShutdownAll();
-        cyxwiz::plugin::PluginManager::Instance().UnloadAll();
-
-        cyxwiz::Shutdown();
-
-        return result;
     } catch (const std::exception& e) {
         spdlog::error("Fatal error: {}", e.what());
         cyxwiz::Shutdown();

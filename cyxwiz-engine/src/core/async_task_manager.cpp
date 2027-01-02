@@ -247,7 +247,9 @@ AsyncTaskManager::~AsyncTaskManager() {
 }
 
 void AsyncTaskManager::Initialize(size_t num_threads) {
-    if (initialized_) {
+    // Serialize a lazy first submission with the shutdown admission gate.
+    std::lock_guard<std::mutex> queue_lock(queue_mutex_);
+    if (initialized_ || shutting_down_.load()) {
         return;
     }
 
@@ -259,7 +261,6 @@ void AsyncTaskManager::Initialize(size_t num_threads) {
     spdlog::debug("Initializing AsyncTaskManager with {} worker threads", num_threads);
 
     shutdown_.store(false);
-    shutting_down_.store(false);
     generation_.fetch_add(1);
     {
         std::lock_guard<std::mutex> lock(worker_exit_mutex_);
@@ -276,13 +277,23 @@ void AsyncTaskManager::Initialize(size_t num_threads) {
 
 AsyncTaskManager::ShutdownReport AsyncTaskManager::Shutdown(
     std::chrono::milliseconds drain_timeout) {
-    ShutdownReport report;
-    if (!initialized_) {
-        return report;
-    }
+    return ShutdownImpl(drain_timeout, false);
+}
 
+AsyncTaskManager::ShutdownReport AsyncTaskManager::ShutdownForExit(
+    std::chrono::milliseconds drain_timeout) {
+    return ShutdownImpl(drain_timeout, true);
+}
+
+AsyncTaskManager::ShutdownReport AsyncTaskManager::ShutdownImpl(
+    std::chrono::milliseconds drain_timeout, bool exiting) {
+    ShutdownReport report;
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        if (!initialized_ && !exiting) return report;
+        shutting_down_.store(true);
+    }
     spdlog::info("Shutting down AsyncTaskManager...");
-    shutting_down_.store(true);  // Submit/PostToMainThread reject from here
 
     // 1. Queued work never starts: take it off the queue before any worker
     //    can dispatch it and retire it as Cancelled, like the dispatch gate.
@@ -378,7 +389,7 @@ AsyncTaskManager::ShutdownReport AsyncTaskManager::Shutdown(
     // Close this generation: a worker released above can still retire its
     // task, but nothing it produces is delivered into the next generation.
     generation_.fetch_add(1);
-    shutting_down_.store(false);
+    if (!exiting) shutting_down_.store(false);
     spdlog::info(
         "AsyncTaskManager shutdown complete: queued cancelled={}, running "
         "cancel requested={}, callbacks discarded={}, drained={}",
