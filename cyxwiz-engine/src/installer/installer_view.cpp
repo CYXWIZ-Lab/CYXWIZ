@@ -7,6 +7,7 @@
 #include "gui/pack_tone_colour.h"
 #include "gui/ui_buttons.h"
 #include "gui/ui_tokens.h"
+#include "gui/ui_widgets.h"
 
 #include <imgui.h>
 
@@ -84,6 +85,14 @@ SelectedPackIds(const std::set<std::string> &selected) {
   return {selected.begin(), selected.end()};
 }
 
+// The packs the user ticked. Ticks belong to the Custom profile; the others
+// install what they name.
+std::set<std::string> TickedPackIds(const InstallerViewState &state) {
+  return state.choice == BackendPackInstallChoice::Custom
+             ? state.custom_selection
+             : std::set<std::string>{};
+}
+
 bool IsAddOn(const BackendPackManagerRecord &record) {
   return record.pack_kind == BackendPackRecordKind::Plugin;
 }
@@ -120,7 +129,8 @@ void ScrollToFocusedCard(InstallerViewState &state, const std::string &pack_id,
 }
 
 // Ticking a component moves to the Custom profile. It starts from what the
-// current profile installs, so a recommended pack is not dropped silently.
+// current profile installs, so a recommended pack is not dropped silently; one
+// that cannot be installed has no box to take it back and stays out.
 void EnterCustomSelection(InstallerViewState &state,
                           const InstallerCatalogState &catalog) {
   if (state.choice == BackendPackInstallChoice::Custom)
@@ -129,6 +139,8 @@ void EnterCustomSelection(InstallerViewState &state,
       ResolveBackendPackInstallerSelection(state.choice, catalog.records);
   state.custom_selection.insert(current.pack_ids.begin(),
                                 current.pack_ids.end());
+  state.custom_selection =
+      StandingTicks(catalog.records, state.custom_selection, catalog.mode);
   state.choice = BackendPackInstallChoice::Custom;
 }
 
@@ -136,8 +148,10 @@ void EnterCustomSelection(InstallerViewState &state,
 // theme's field fill is a step off the canvas, about the card's own tone, so
 // the box takes the button fills of the card (theme tokens) and reads as a
 // box. One that cannot change keeps its whole box and shows its mark in the
-// muted text colour instead of fading out.
-bool CardCheckbox(bool *value, bool enabled) {
+// muted text colour instead of fading out. One that another add-on holds
+// (held) fades as a whole, its mark in its own colour: it is selected, and
+// another box decides it.
+bool CardCheckbox(bool *value, bool enabled, bool held = false) {
   const auto &t = cyxwiz::ui::CurrentTokens();
   ImVec4 fill, hover, active;
   cyxwiz::ui::ButtonFills(ImGui::GetStyleColorVec4(ImGuiCol_ChildBg), &fill,
@@ -145,14 +159,16 @@ bool CardCheckbox(bool *value, bool enabled) {
   ImGui::PushStyleColor(ImGuiCol_FrameBg, fill);
   ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, enabled ? hover : fill);
   ImGui::PushStyleColor(ImGuiCol_FrameBgActive, enabled ? active : fill);
-  if (!enabled)
+  const bool muted = !enabled && !held;
+  if (muted)
     ImGui::PushStyleColor(ImGuiCol_CheckMark, t.text_dim);
-  ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha,
+                      held ? ImGui::GetStyle().DisabledAlpha : 1.0f);
   ImGui::BeginDisabled(!enabled);
   const bool changed = ImGui::Checkbox("##selected", value);
   ImGui::EndDisabled();
   ImGui::PopStyleVar();
-  ImGui::PopStyleColor(enabled ? 3 : 4);
+  ImGui::PopStyleColor(muted ? 4 : 3);
   return changed;
 }
 
@@ -264,13 +280,16 @@ void RenderWorkloads(InstallerViewState &state,
   }
   ImGui::Dummy(ImVec2(0.0f, 14.0f));
   ImGui::Text("What will be installed");
+  // The user's ticks with the add-ons those need, and the add-ons a CPU Engine
+  // update reinstalls in any profile, as the plan has them.
+  const auto selected = ResolveEffectiveSelection(
+      catalog.records, TickedPackIds(state), catalog.mode);
   for (const auto &record : catalog.records) {
     const bool included =
         record.backend == "cpu" ||
         (state.choice == BackendPackInstallChoice::Recommended &&
          IsBackendPackRecommended(record)) ||
-        (state.choice == BackendPackInstallChoice::Custom &&
-         state.custom_selection.contains(record.pack_id));
+        selected.Find(record.pack_id) != nullptr;
     if (!included)
       continue;
     if (IsAddOn(record)) {
@@ -301,7 +320,9 @@ void RenderAddOnCard(InstallerViewState &state,
                         ImGuiChildFlags_AlwaysUseWindowPadding,
                     ImGuiWindowFlags_NoScrollbar);
   bool checked = card.checked;
-  if (CardCheckbox(&checked, card.can_select && !operation_running)) {
+  // Only the user's own ticks are stored: what they bring along follows them.
+  if (CardCheckbox(&checked, card.can_select && !operation_running,
+                   card.held)) {
     EnterCustomSelection(state, catalog);
     if (checked)
       state.custom_selection.insert(card.pack_id);
@@ -309,6 +330,7 @@ void RenderAddOnCard(InstallerViewState &state,
       state.custom_selection.erase(card.pack_id);
   }
   const float indent = ImGui::GetItemRectSize().x + style.ItemSpacing.x;
+  cyxwiz::ui::Tooltip(card.box_tooltip.c_str());
   ImGui::SameLine();
   ImGui::TextColored(t.accent_text, "%s", ICON_FA_CUBE);
   ImGui::SameLine();
@@ -330,6 +352,10 @@ void RenderAddOnCard(InstallerViewState &state,
     ImGui::TextDisabled("%s", card.description.c_str());
   if (!card.facts.empty())
     ImGui::TextDisabled("%s", card.facts.c_str());
+  for (const auto *note : {&card.held_note, &card.needs_note}) {
+    if (!note->empty())
+      ImGui::TextColored(t.accent_text, "%s", note->c_str());
+  }
   if (!card.explanation.empty()) {
     const bool warn = card.status == AddOnCardStatus::NeedsEngineUpdate ||
                       card.status == AddOnCardStatus::NeedsReinstall ||
@@ -359,12 +385,15 @@ void RenderAddOnCard(InstallerViewState &state,
   if (!card.files_note.empty())
     ImGui::TextDisabled("%s", card.files_note.c_str());
   ImGui::PopTextWrapPos();
-  if (card.can_uninstall &&
-      cyxwiz::ui::DangerButton("Uninstall add-on", !operation_running,
-                               "Wait for the current change to finish",
-                               cyxwiz::ui::ButtonSize::Regular)) {
-    state.pending_pack_removal_id = card.installed_pack_id;
-    state.pack_removal_confirmation_requested = true;
+  if (card.can_uninstall) {
+    if (cyxwiz::ui::DangerButton("Uninstall add-on", !operation_running,
+                                 "Wait for the current change to finish",
+                                 cyxwiz::ui::ButtonSize::Regular)) {
+      state.pending_pack_removal_id = card.installed_pack_id;
+      state.pack_removal_confirmation_requested = true;
+    }
+    if (!operation_running)
+      cyxwiz::ui::Tooltip(card.uninstall_note.c_str());
   }
   ImGui::Unindent(indent);
   ImGui::EndChild();
@@ -375,12 +404,9 @@ void RenderAddOnCard(InstallerViewState &state,
 void RenderAddOns(InstallerViewState &state,
                   const InstallerCatalogState &catalog,
                   bool operation_running) {
-  const auto cards = BuildAddOnCards(
-      catalog.records,
-      state.choice == BackendPackInstallChoice::Custom
-          ? state.custom_selection
-          : std::set<std::string>{},
-      AddOnCardContext::Installer, catalog.mode);
+  const auto cards =
+      BuildAddOnCards(catalog.records, TickedPackIds(state),
+                      AddOnCardContext::Installer, catalog.mode);
   if (cards.empty())
     return;
   ImGui::Dummy(ImVec2(0.0f, 4.0f));
@@ -556,6 +582,9 @@ void RenderPackRemovalConfirmation(InstallerViewState &state,
     ImGui::OpenPopup(kPopupId);
     state.pack_removal_confirmation_requested = false;
   }
+  // The words are worked out only while they are shown.
+  if (!ImGui::IsPopupOpen(kPopupId))
+    return;
   const auto wording =
       BuildPackRemovalWording(catalog.records, state.pending_pack_removal_id);
   const std::string title = wording.title + kPopupId;
@@ -566,26 +595,72 @@ void RenderPackRemovalConfirmation(InstallerViewState &state,
   }
   ImGui::TextWrapped("%s", wording.body.c_str());
   ImGui::Spacing();
-  ImGui::TextDisabled("%s", wording.subject.c_str());
+  const bool together = wording.subjects.size() > 1;
+  for (const auto &subject : wording.subjects) {
+    if (!together) {
+      ImGui::TextDisabled("%s", subject.name.c_str());
+      continue;
+    }
+    ImGui::BulletText("%s", subject.name.c_str());
+    if (!subject.needs.empty()) {
+      ImGui::SameLine();
+      ImGui::TextColored(cyxwiz::ui::CurrentTokens().accent_text, "%s",
+                         subject.needs.c_str());
+    }
+  }
   ImGui::Spacing();
-  const bool can_remove =
-      !operation_running && !state.pending_pack_removal_id.empty();
-  if (cyxwiz::ui::DangerButton(wording.confirm.c_str(), can_remove,
-                               "Wait for the current change to finish",
-                               cyxwiz::ui::ButtonSize::Regular)) {
+  if (!wording.reassurance.empty()) {
+    ImGui::PushStyleColor(ImGuiCol_Text, cyxwiz::ui::CurrentTokens().text_dim);
+    ImGui::TextWrapped("%s", wording.reassurance.c_str());
+    ImGui::PopStyleColor();
+    ImGui::Spacing();
+  }
+  const auto confirm = [&] {
+    const bool can_remove =
+        !operation_running && !state.pending_pack_removal_id.empty();
+    if (!cyxwiz::ui::DangerButton(wording.confirm.c_str(), can_remove,
+                                  "Wait for the current change to finish",
+                                  cyxwiz::ui::ButtonSize::Regular))
+      return;
     action.kind = InstallerViewActionKind::ApplyPlan;
-    action.plan.valid = true;
-    action.plan.remove_pack_ids = {state.pending_pack_removal_id};
-    state.custom_selection.erase(state.pending_pack_removal_id);
+    action.plan =
+        BuildPackRemovalPlan(catalog.records, state.pending_pack_removal_id);
+    // What is uninstalled is not ticked any more, in any version.
+    for (const auto &pack_id : action.plan.remove_pack_ids) {
+      state.custom_selection.erase(pack_id);
+      for (const auto &record : catalog.records) {
+        if (record.installed_pack_id == pack_id)
+          state.custom_selection.erase(record.pack_id);
+      }
+    }
     state.choice = BackendPackInstallChoice::Custom;
     state.pending_pack_removal_id.clear();
     ImGui::CloseCurrentPopup();
-  }
-  ImGui::SameLine();
-  if (cyxwiz::ui::SecondaryButton(wording.keep.c_str(), true, nullptr,
-                                  cyxwiz::ui::ButtonSize::Regular)) {
-    state.pending_pack_removal_id.clear();
-    ImGui::CloseCurrentPopup();
+  };
+  const auto keep = [&] {
+    if (cyxwiz::ui::SecondaryButton(wording.keep.c_str(), true, nullptr,
+                                    cyxwiz::ui::ButtonSize::Regular)) {
+      state.pending_pack_removal_id.clear();
+      ImGui::CloseCurrentPopup();
+    }
+  };
+  if (together) {
+    // Several go: the way back comes first, both at the right edge.
+    constexpr auto kSize = cyxwiz::ui::ButtonSize::Regular;
+    const float width =
+        cyxwiz::ui::ButtonWidth(wording.keep.c_str(), kSize) +
+        ImGui::GetStyle().ItemSpacing.x +
+        cyxwiz::ui::ButtonWidth(wording.confirm.c_str(), kSize);
+    ImGui::SetCursorPosX(
+        ImGui::GetCursorPosX() +
+        std::max(0.0f, ImGui::GetContentRegionAvail().x - width));
+    keep();
+    ImGui::SameLine();
+    confirm();
+  } else {
+    confirm();
+    ImGui::SameLine();
+    keep();
   }
   ImGui::EndPopup();
 }
@@ -955,8 +1030,11 @@ void RenderSummary(InstallerViewState &state,
                    InstallerViewAction &action) {
   const auto selection = ResolveBackendPackInstallerSelection(
       state.choice, catalog.records, SelectedPackIds(state.custom_selection));
-  const auto plan =
-      BuildBackendPackInstallerPlan(selection, catalog.records, catalog.mode);
+  const auto effective = ResolveEffectiveSelection(
+      catalog.records, {selection.pack_ids.begin(), selection.pack_ids.end()},
+      catalog.mode);
+  const auto plan = BuildBackendPackInstallerPlan(
+      selection, effective, catalog.records, catalog.mode);
 
   const bool downloads =
       !plan.pack_ids.empty() || !plan.plugin_pack_ids.empty();
@@ -1040,7 +1118,7 @@ void RenderSummary(InstallerViewState &state,
     }
   }
   for (const auto &line :
-       SummaryAddOnLines(plan, selection.pack_ids, catalog.records)) {
+       SummaryAddOnLines(plan, effective, catalog.records)) {
     component(line);
   }
   if (const auto optional = OptionalPacksForThisComputer(catalog.records, selection.pack_ids);

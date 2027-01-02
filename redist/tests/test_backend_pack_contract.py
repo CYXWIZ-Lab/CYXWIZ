@@ -24,6 +24,8 @@ SPEC.loader.exec_module(contract)
 # A plugin pack's name and description: the cases this suite and the
 # bootstrapper's verifier test both run.
 DISPLAY_TEXT_CASES = Path(__file__).resolve().parent / "fixtures" / "plugin_display_text_cases.json"
+# The add-ons a plugin pack needs: run by both suites as well.
+PLUGIN_REQUIRES_CASES = Path(__file__).resolve().parent / "fixtures" / "plugin_requires_cases.json"
 
 SHA = "a" * 64
 SIGNATURE = "A" * 86
@@ -271,6 +273,21 @@ class BackendPackContractTests(unittest.TestCase):
         with self.assertRaisesRegex(contract.ContractError, "later than"):
             contract.validate_catalog(document)
 
+    def test_times_take_ascii_digits_only(self) -> None:
+        # The verifier (IsUtc) refuses any other digit, which \d would take
+        for why, digit in (("full-width", "\uff12"), ("Arabic-Indic", "\u0662")):
+            time = digit + "026-08-13T20:00:00Z"
+            for document, validate, field in (
+                (pack_manifest(), contract.validate_pack_manifest, "generated_utc"),
+                (plugin_manifest(), contract.validate_pack_manifest, "generated_utc"),
+                (catalog(), contract.validate_catalog, "generated_utc"),
+                (catalog(), contract.validate_catalog, "expires_utc"),
+            ):
+                document["signed"][field] = time
+                with self.subTest(why, kind=document["kind"], field=field):
+                    with self.assertRaisesRegex(contract.ContractError, f"{field} must use UTC"):
+                        validate(document)
+
     def test_trust_root_passes(self) -> None:
         contract.validate_trust_root(trust_root())
 
@@ -359,6 +376,39 @@ class BackendPackContractTests(unittest.TestCase):
         document = plugin_manifest()
         document["signed"]["plugin_author"] = "Example"
         with self.assertRaisesRegex(contract.ContractError, "unsupported fields"):
+            contract.validate_pack_manifest(document)
+
+    def test_plugin_requires_cases_shared_with_the_verifier(self) -> None:
+        # The same file is run by test_backend_pack_metadata_verifier.cpp:
+        # packaging and the bootstrapper judge every case alike.
+        shared = json.loads(PLUGIN_REQUIRES_CASES.read_text(encoding="ascii"))
+        self.assertGreater(len(shared["cases"]), 12)
+        for case in shared["cases"]:
+            document = plugin_manifest()
+            document["signed"]["plugin_id"] = shared["plugin_id"]
+            document["signed"]["plugin_requires"] = case["requires"]
+            with self.subTest(case["why"]):
+                if case["accepted"]:
+                    contract.validate_pack_manifest(document)
+                else:
+                    with self.assertRaisesRegex(contract.ContractError, "plugin_requires"):
+                        contract.validate_pack_manifest(document)
+
+    def test_plugin_requires_names_what_is_wrong(self) -> None:
+        for requires, message in (
+            ([], "must not be empty"),
+            (["b.two", "a.one"], "must be sorted and name each plugin once"),
+            (["a.one", "a.one"], "must be sorted and name each plugin once"),
+            (["a.one", "com.example.world-editor"], "must not name the pack's own plugin"),
+            (["A.One"], "is not a canonical identifier"),
+            ("a.one", "must be an array"),
+        ):
+            with self.assertRaisesRegex(contract.ContractError, message):
+                contract.plugin_requires(requires, "signed.plugin_requires", "com.example.world-editor")
+        # A backend pack does not carry it
+        document = pack_manifest()
+        document["signed"]["plugin_requires"] = ["a.one"]
+        with self.assertRaisesRegex(contract.ContractError, "unsupported fields: plugin_requires"):
             contract.validate_pack_manifest(document)
 
     def test_plugin_display_text_cases_shared_with_the_verifier(self) -> None:

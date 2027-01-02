@@ -7,6 +7,10 @@
     "plugin_id": "org.example.simulacion",
     "plugin_name": "Simulaci\u00f3n \u00fc",
     "plugin_description": "F\u00edsica para rob\u00f3tica: p\u00e9ndulos, \u6d41\u4f53 \ud83c\udf0a.",
+    "plugin_requires": [
+      "com.example.robot-worlds",
+      "org.example.liquidos"
+    ],
     "package_version": "1",
     "platform": "win64",
     "architecture": "x86_64",
@@ -48,8 +52,8 @@
       },
       {
         "path": "plugin.json",
-        "size": 242,
-        "sha256": "1d1112b407e1dea5a9508bd5aba64e06b1af6e2f436e69de859f40c98afa13ee",
+        "size": 371,
+        "sha256": "dd14658e9246f5d2c30fba009d9734e691af91ffc76c71ac81dd4dc180ba0765",
         "source": "cyxwiz-plugin",
         "executable": false
       },
@@ -73,8 +77,8 @@
     ],
     "archive": {
       "file_name": "cyxwiz-plugin-simulacion-1.0.0-1-win64-x86_64.zip",
-      "size": 967,
-      "sha256": "87efd9a84f16d985898be1886f0fa8984459c6cf4ffb7e03281fca29f12c828e"
+      "size": 1019,
+      "sha256": "8f253bfa7f531d4ac6ac5fbb723d96d3416c6591a12ebe498a297c07f3cf25a3"
     },
     "generated_utc": "2026-11-06T12:00:00Z"
   },
@@ -82,7 +86,7 @@
     {
       "key_id": "pack-fixture",
       "algorithm": "ed25519",
-      "value": "IgkhdrfiiFUvco0Ze_nx983VkWYKFP2Z9--3YcVZ1CZr0RNHCH60FuUwUO6fkymaT1hG305draB2WJvejC8vDA"
+      "value": "JrRjW0Glp2n-9KjuKu6fJ2emRtRQy5AxybTyPYL0UqJo7gIQmUTrqJI5IVJ-jKAZYfrf9kJfx3Qro-vOudOsCQ"
     }
   ]
 }

@@ -6,7 +6,9 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -63,6 +65,12 @@ struct BackendPackManagerRecord {
   std::string plugin_description;
   // When that manifest was generated (signed, UTC): which pack is newest.
   std::string plugin_words_utc;
+  // The plugin ids of the add-ons this plugin pack needs, from its signed
+  // manifest. Ids only: the Engine checks the versions at plugin start.
+  std::vector<std::string> plugin_requires;
+  // The same for the installed pack, which may be another one than pack_id:
+  // what uninstalling an add-on takes with it follows what is installed.
+  std::vector<std::string> installed_requires;
   std::string pack_id;
   std::string installed_pack_id;
   std::string package_version;
@@ -135,14 +143,23 @@ struct BackendPackInstallerPlan {
   bool update_base = false;
   std::string base_pack_id;
   std::vector<std::string> pack_ids;
-  // Plugin packs (add-ons) to install or update; installed after the base
-  // and the backend packs, with no route qualification. A base update also
-  // queues the new base's pack of every installed add-on, so none is lost.
+  // Plugin packs (add-ons) to install or update, in install order
+  // (ResolveEffectiveSelection: the ticked ones and those they need);
+  // installed after the base and the backend packs, with no route
+  // qualification. A base update also queues the new base's pack of every
+  // installed add-on, so none is lost.
   std::vector<std::string> plugin_pack_ids;
   // The ones of plugin_pack_ids that are installed and damaged: repaired
   // from their signed pack (the helper's --plugin-pack-id with --repair).
   std::vector<std::string> repair_plugin_pack_ids;
+  // The ones of plugin_pack_ids that are there only because other add-ons
+  // need them: pack id -> the plugin ids of those add-ons
+  // (InstallerSelectedPack::needed_by).
+  std::map<std::string, std::vector<std::string>> needed_plugin_packs;
+  // In order: an add-on before the one it needs (PacksUninstalledWith).
   std::vector<std::string> remove_pack_ids;
+  // What a message calls the add-ons of remove_pack_ids: pack id -> name.
+  std::map<std::string, std::string> remove_names;
   std::vector<std::string> deactivate_backends;
   std::uint64_t download_size_bytes = 0;
   std::string message;
@@ -167,6 +184,20 @@ bool HasSelectableCustomBackendPack(
 
 bool IsBackendPackSelectableForInstaller(
     const BackendPackManagerRecord &record);
+
+// The update policy keeps the installed version: the catalog's pack is older,
+// or cannot be compared with it safely.
+bool IsUpdateRefused(const BackendPackManagerRecord &record);
+
+// Whether the plan can install, update or repair a pack: the catalog offers it
+// here and its update is not refused. The plan, the walk of an add-on's needs
+// and the add-on cards all ask this, so that none of them offers a pack the
+// plan then refuses.
+bool CanPlanInstallPack(const BackendPackManagerRecord &record);
+
+// Installed in the version the catalog has, and not damaged: a tick of it
+// changes nothing.
+bool IsInstalledAndCurrent(const BackendPackManagerRecord &record);
 
 bool IsBackendPackRecommended(const BackendPackManagerRecord &record);
 
@@ -201,10 +232,112 @@ FindAddOnPackForBase(const std::vector<BackendPackManagerRecord> &records,
                      const std::string &plugin_id,
                      const std::string &base_pack_id);
 
+// An add-on built for another CyxWiz Engine release than this installation's.
+bool IsBuiltForAnotherEngine(const BackendPackManagerRecord &record);
+
+// The pack an add-on's card shows, and its tick installs, when the catalog
+// lists several packs of one add-on: the update, else the installed one, else
+// the first one this installation can take, else the first deliverable one.
+// Packs installed for another CPU base are not offers. nullptr when the
+// catalog and the installation have none.
+const BackendPackManagerRecord *
+OfferedAddOnPack(const std::vector<BackendPackManagerRecord> &records,
+                 const std::string &plugin_id);
+
+// What an add-on's pack needs before the Engine can start it, through the
+// chain (A needs B, B needs C).
+struct AddOnNeeds {
+  // The packs to install with it: the needed add-ons that are not installed,
+  // are damaged, are installed for another CPU base, or have an update (a
+  // pack names no versions, so a needed add-on comes in the version the same
+  // signed catalog offers). One that is installed and loaded adds no pack.
+  std::vector<std::string> pack_ids;
+  // Every add-on it needs, installed or not.
+  std::set<std::string> plugin_ids;
+  // Why a need cannot be met, as the end of a sentence that starts with the
+  // add-on's name: "needs the Robot Worlds add-on, which the current signed
+  // release does not offer". Empty when all can. An add-on that needs itself,
+  // directly or through others, cannot be installed either.
+  std::string blocked;
+  // The plugin id of the needed add-on that `blocked` is about; empty when
+  // add-ons need each other in a circle, where none is missing.
+  std::string unmet;
+};
+
+// base_update: the CPU base update that is installed with it (FindBaseUpdate),
+// so that the needed packs are the new base's; nullptr otherwise.
+AddOnNeeds ResolveAddOnNeeds(
+    const std::vector<BackendPackManagerRecord> &records,
+    const BackendPackManagerRecord &pack,
+    const BackendPackManagerRecord *base_update = nullptr);
+
+// One pack an installation's plan takes.
+struct InstallerSelectedPack {
+  std::string pack_id;
+  // The user ticked it, or the CPU base update reinstalls it. False when only
+  // the need of another add-on selects it.
+  bool chosen = false;
+  // The plugin ids of the chosen add-ons that need it, through the chain:
+  // unticking those frees it.
+  std::vector<std::string> needed_by;
+};
+
+struct EffectiveInstallerSelection {
+  // The compute packs by pack id, then the add-ons in install order: an
+  // add-on after every add-on it needs, and by pack id where no need decides.
+  std::vector<InstallerSelectedPack> packs;
+  // Why a ticked add-on cannot be installed, as a sentence; empty when all can.
+  std::string blocked;
+  // A CPU base update only: the installed add-ons it reinstalls, and those it
+  // loses, because they have no pack for the new base, or (lost_by_need of
+  // them) an add-on they need has none, or (lost_in_circle of them) the new
+  // packs need each other in a circle.
+  std::size_t kept_add_ons = 0;
+  std::size_t lost_add_ons = 0;
+  std::size_t lost_by_need = 0;
+  std::size_t lost_in_circle = 0;
+
+  const InstallerSelectedPack *Find(const std::string &pack_id) const;
+};
+
+// What the user's own ticks install: those packs, the add-ons they need, and
+// with the CPU base update that mode applies (FindBaseUpdate) the installed
+// add-ons' packs for the new base. The one place that decides it: the plan,
+// the cards and the summary all ask here, so a tick is only ever stored as the
+// user's own and an add-on stops being selected with the add-on that needed it.
+EffectiveInstallerSelection ResolveEffectiveSelection(
+    const std::vector<BackendPackManagerRecord> &records,
+    const std::set<std::string> &ticked_pack_ids, CyxWizInstallerMode mode);
+
+// The packs that go when one installed pack is uninstalled, in the order to
+// remove them: the installed add-ons that need it, through the chain, each
+// before the ones it needs, and the pack itself last. Just the pack itself
+// when nothing needs it, and for a compute pack.
+std::vector<std::string>
+PacksUninstalledWith(const std::vector<BackendPackManagerRecord> &records,
+                     const std::string &installed_pack_id);
+
+// The plan that uninstalls one installed pack with those that go with it
+// (PacksUninstalledWith).
+BackendPackInstallerPlan
+BuildPackRemovalPlan(const std::vector<BackendPackManagerRecord> &records,
+                     const std::string &installed_pack_id);
+
+// selection.pack_ids are the user's own ticks; the plan takes what they
+// install (ResolveEffectiveSelection).
 BackendPackInstallerPlan BuildBackendPackInstallerPlan(
     const BackendPackInstallerSelection &selection,
     const std::vector<BackendPackManagerRecord> &catalog_records,
     CyxWizInstallerMode mode = CyxWizInstallerMode::Maintenance);
+
+// The same plan for a caller that has what the ticks install already:
+// effective is ResolveEffectiveSelection of selection.pack_ids for the same
+// records and mode.
+BackendPackInstallerPlan BuildBackendPackInstallerPlan(
+    const BackendPackInstallerSelection &selection,
+    const EffectiveInstallerSelection &effective,
+    const std::vector<BackendPackManagerRecord> &catalog_records,
+    CyxWizInstallerMode mode);
 
 CyxWizInstallLocation ResolveCyxWizInstallLocation(
     std::filesystem::path install_root,
