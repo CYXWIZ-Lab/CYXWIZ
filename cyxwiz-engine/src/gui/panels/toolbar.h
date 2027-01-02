@@ -38,6 +38,8 @@ namespace cyxwiz {
     class AsyncTask;
     class RouteQualificationService;
     struct RouteQualificationProgress;
+    struct RouteQualificationSnapshot;
+    struct RoutePerformanceRecommendation;
     namespace runtime {
         class BackendPackLifecycleService;
     }
@@ -646,6 +648,7 @@ private:
     bool device_selection_dirty_ = false;
     bool show_device_selection_error_ = false;
     std::string device_selection_error_;
+    std::string device_inventory_notice_;
     std::vector<int> device_selection_recommendation_indices_;
     bool devices_initialized_ = false;
     struct CachedDevice {
@@ -694,7 +697,10 @@ private:
     std::shared_ptr<RouteQualificationService> route_qualification_service_;
     // Keep the last verification error visible even after task history rotates.
     std::shared_ptr<AsyncTask> route_qualification_task_;
-    bool route_qualification_task_refreshed_ = true;
+    // Reuse startup discovery once, then only fresh Verify/commit results.
+    bool reuse_verified_inventory_ = true;
+    std::shared_ptr<const RouteQualificationSnapshot> device_evidence_;
+    std::shared_ptr<const RoutePerformanceRecommendation> fastest_route_;
     std::function<void()> device_evidence_applied_callback_;
     // Set by a Verify that published new evidence; its provider checks are
     // applied on the next frame no run holds a device (a run keeps the

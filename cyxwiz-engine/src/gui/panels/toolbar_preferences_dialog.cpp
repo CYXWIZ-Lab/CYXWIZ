@@ -13,7 +13,7 @@
 #include "../../core/project_manager.h"
 #include "../../core/data_budget.h"
 #include "../../core/async_task_manager.h"
-#include "../../core/execution_device_preferences.h"
+#include "../compute_device_inventory.h"
 #include "../../core/route_qualification_service.h"
 #include "../../core/route_recommendation.h"
 #include "../../core/training_manager.h"
@@ -836,7 +836,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                             t.warning,
                             "%s The device is in use (a training run or a playing policy); device changes are disabled until it ends.",
                             ICON_FA_TRIANGLE_EXCLAMATION);
-                    } else if (device_selection_dirty_ && selected_device_index_ >= 0 &&
+                    } else if (devices_initialized_ && device_selection_dirty_ && selected_device_index_ >= 0 &&
                                selected_device_index_ < static_cast<int>(cached_devices_.size())) {
                         const auto& candidate = cached_devices_[static_cast<size_t>(selected_device_index_)];
                         ImGui::AlignTextToFramePadding();
@@ -857,15 +857,21 @@ void ToolbarPanel::RenderPreferencesDialog() {
                     }
                     ImGui::Spacing();
 
-                    // Initialize device list if needed
                     if (!devices_initialized_ &&
                         !HasActiveExecutionDeviceContext()) {
-                        cached_devices_.clear();
+                        pending_oneapi_device_index_ = -1;
+                        device_selection_recommendation_indices_.clear();
+                        device_inventory_notice_.clear();
+                        device_evidence_.reset();
+                        fastest_route_.reset();
                         try {
-                            auto devices = cyxwiz::Device::GetAvailableDevices();
-                            // Read again on Refresh devices, after Verify and after
-                            // a commit: Compile's route is resolved against it
-                            cyxwiz::RefreshExecutionRouteResolution(devices);
+                            const auto devices = cyxwiz::DeviceInventoryForDisplay(!reuse_verified_inventory_);
+                            auto snapshot = cyxwiz::GetRouteQualificationSnapshot();
+                            const int candidate = device_selection_dirty_
+                                ? RefreshedDeviceCandidate(cached_devices_, selected_device_index_, devices)
+                                : -1;
+                            cached_devices_.clear();
+                            cached_devices_.reserve(devices.size());
                             for (const auto& dev : devices) {
                                 CachedDevice cached;
                                 cached.type = static_cast<int>(dev.type);
@@ -909,7 +915,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                 cached.memory_available_known =
                                     dev.memory_available_known;
                                 const auto qualification =
-                                    cyxwiz::EvaluateRouteQualification(dev);
+                                    cyxwiz::EvaluateRouteQualification(dev, snapshot);
                                 if (cached.name_is_fallback &&
                                     qualification.display_name_available) {
                                     cached.name = qualification.display_name;
@@ -952,17 +958,45 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                         .bounded_interpretation;
                                 cached.recommended_action =
                                     authorization.failure.recommended_action;
-                                cached_devices_.push_back(cached);
+                                cached_devices_.push_back(std::move(cached));
                             }
 
-                            // Device enumeration is read-only. Opening Preferences must
-                            // never change the runtime backend.
-                            selected_device_index_ = -1;
-                            selected_backend_type_ = -1;
+                            // Filter retained timings against this same inventory and
+                            // verification snapshot before choosing the minimum.
+                            const auto recommended = cyxwiz::RecommendFastestVerifiedRoute(
+                                snapshot, [&](cyxwiz::DeviceType type, int id) {
+                                    return std::any_of(cached_devices_.begin(), cached_devices_.end(),
+                                        [&](const CachedDevice& card) {
+                                            return card.training_authorized &&
+                                                   card.type == static_cast<int>(type) && card.device_id == id;
+                                        });
+                                });
+                            if (recommended) fastest_route_ = std::make_shared<RoutePerformanceRecommendation>(*recommended);
+                            if (snapshot) device_evidence_ = std::make_shared<RouteQualificationSnapshot>(std::move(*snapshot));
+                            selected_device_index_ = candidate;
+                            selected_backend_type_ = candidate >= 0 ? cached_devices_[candidate].type : -1;
+                            if (device_selection_dirty_ && candidate < 0) {
+                                device_selection_dirty_ = false;
+                                device_inventory_notice_ =
+                                    "Could not confirm the candidate's identity after refresh. Select a device again.";
+                            }
                         } catch (...) {
+                            cached_devices_.clear();
+                            device_evidence_.reset();
+                            fastest_route_.reset();
+                            device_selection_dirty_ = false;
+                            selected_device_index_ = selected_backend_type_ = -1;
+                            device_inventory_notice_ = "Device discovery failed. Refresh devices to retry.";
                             spdlog::warn("Failed to enumerate devices");
                         }
+                        reuse_verified_inventory_ = false;
                         devices_initialized_ = true;
+                    }
+
+                    if (!device_inventory_notice_.empty()) {
+                        ImGui::PushTextWrapPos(0.0f);
+                        ImGui::TextColored(t.caution, "%s", device_inventory_notice_.c_str());
+                        ImGui::PopTextWrapPos();
                     }
 
                     // Device selection list
@@ -1052,6 +1086,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                         }
 
                         const auto select_candidate = [&](size_t index) {
+                            device_inventory_notice_.clear();
                             const auto& selected = cached_devices_[index];
                             selected_device_index_ = static_cast<int>(index);
                             selected_backend_type_ = selected.type;
@@ -1239,11 +1274,6 @@ void ToolbarPanel::RenderPreferencesDialog() {
                              cyxwiz::TaskState::Pending ||
                          qualification_task->GetState() ==
                              cyxwiz::TaskState::Running);
-                    if (qualification_task && !qualification_running &&
-                        !route_qualification_task_refreshed_) {
-                        devices_initialized_ = false;
-                        route_qualification_task_refreshed_ = true;
-                    }
 
                     // Individual device and pack checks merge into existing
                     // evidence without a benchmark. Verify all replaces it.
@@ -1275,7 +1305,6 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                 route_qualification_service_;
                             const auto evidence_pending =
                                 compute_path_evidence_pending_;
-                            route_qualification_task_refreshed_ = false;
                             device_selection_error_.clear();
                             route_qualification_task_ =
                                 std::make_shared<cyxwiz::LambdaTask>(
@@ -1427,14 +1456,10 @@ void ToolbarPanel::RenderPreferencesDialog() {
                     }
 
                     if (!qualification_running) {
-                        const auto snapshot =
-                            cyxwiz::GetRouteQualificationSnapshot();
-                        if (snapshot.has_value()) {
+                        if (device_evidence_) {
                             ImGui::Spacing();
                             ImGui::SeparatorText("Latest verification result");
-                            const auto fastest =
-                                cyxwiz::RecommendFastestVerifiedRoute(snapshot);
-                            if (fastest.has_value()) {
+                            if (const auto& fastest = fastest_route_) {
                                 int fastest_index = -1;
                                 for (size_t index = 0;
                                      index < cached_devices_.size(); ++index) {
@@ -1478,6 +1503,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                 if (fastest_index >= 0) {
                                     if (training_active) ImGui::BeginDisabled();
                                     if (ui::SecondaryButton(ICON_FA_WAND_MAGIC_SPARKLES " Use fastest route")) {
+                                        device_inventory_notice_.clear();
                                         selected_device_index_ = fastest_index;
                                         selected_backend_type_ =
                                             cached_devices_[fastest_index].type;
@@ -1497,6 +1523,7 @@ void ToolbarPanel::RenderPreferencesDialog() {
 
                     // Refresh button
                     if (ui::SecondaryButton(ICON_FA_ARROWS_ROTATE " Refresh devices")) {
+                        reuse_verified_inventory_ = false;
                         devices_initialized_ = false;
                     }
 
@@ -1683,6 +1710,7 @@ bool ToolbarPanel::CommitDeviceSelection() {
     if (selection_committed) {
         device_selection_dirty_ = false;
         device_selection_recommendation_indices_.clear();
+        reuse_verified_inventory_ = true;  // commit revalidated the live device list
         devices_initialized_ = false;  // the list shows the device in use
         spdlog::info("Compute device switched");
     } else {

@@ -2,6 +2,7 @@
 
 #include "route_qualification_snapshot.h"
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -51,6 +52,7 @@ RouteRecommendationResult RecommendExecutionRoutes(
 // The fastest of the verified routes the Engine suggests for training.
 std::optional<RoutePerformanceRecommendation>
 RecommendFastestVerifiedRoute(
-    const std::optional<RouteQualificationSnapshot>& qualification);
+    const std::optional<RouteQualificationSnapshot>& qualification,
+    const std::function<bool(DeviceType, int)>& eligible = {});
 
 }  // namespace cyxwiz

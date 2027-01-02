@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 #include <filesystem>
 #include <map>
@@ -880,7 +881,7 @@ void TestView::RenderThreshold(const TestingMetrics& m) {
             ImGui::EndTable();
         }
         Wrapped(t.text_dim, std::to_string(f.fp) + " of " + rest + " called " + positive + ", " + std::to_string(f.fn) + " " +
-                                positive + " missed, of " + FormatCompiledCount(f.tp + f.fp + f.tn + f.fn) + ".");
+                                positive + " missed, of " + FormatCompiledCount(static_cast<int64_t>(f.tp) + f.fp + f.tn + f.fn) + ".");
         ImGui::EndTable();
     }
     if (two && keep_decision && source_ == Source::Latest) {
@@ -1048,6 +1049,10 @@ void TestView::RenderPredictions(const TestingMetrics& m) {
     const size_t samples = std::min(m.predictions.size(), m.ground_truth.size());
     if (samples == 0) {
         ImGui::TextColored(t.text_dim, "No predictions were kept for this run.");
+        return;
+    }
+    if (samples > static_cast<size_t>((std::numeric_limits<int>::max)())) {
+        ImGui::TextColored(t.caution, "Too many test rows for the interactive predictions list.");
         return;
     }
     const std::string all = "All " + FormatCompiledCount(static_cast<long long>(samples));

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -83,6 +84,72 @@ TestingMetrics SpeciesRun(const nlohmann::json& truth_fixture) {
     return m;
 }
 
+void CheckThresholdBoundaries() {
+    // Two positives scoring 0.9 and 0.1 and two negatives tied at 0.4.
+    // Split the tied score over two points to check that the last wins.
+    const double inf = std::numeric_limits<double>::infinity();
+    ROCCurveData roc;
+    roc.success = true;
+    roc.thresholds = {inf, 0.9, 0.4, 0.4, 0.1};
+    roc.tpr = {0, 0.5, 0.5, 0.5, 1};
+    roc.fpr = {0, 0, 0.5, 1, 1};
+    const auto sweep = SweepThresholds(roc, 2, 2);
+    Check(sweep.thresholds == std::vector<double>{0.1, 0.4, 0.9}, "one ascending point per distinct score");
+    Check(sweep.recall == std::vector<double>{1, 0.5, 0.5} &&
+              sweep.precision == std::vector<double>{0.5, 1.0 / 3, 1}, "sweep includes both negatives tied at 0.4");
+    Check(sweep.f1.size() == 3 && Near(sweep.f1[0], 2.0 / 3) && Near(sweep.f1[1], 0.4) &&
+              Near(sweep.f1[2], 2.0 / 3), "tied best F1 at both ends");
+    Check(BestF1Threshold(roc, 2, 2) == 0.1 && LowestCostThreshold(roc, 2, 2, 1, 2) == 0.1,
+          "lowest threshold wins F1 and cost ties");
+    Check(ThresholdForRecall(roc, 2, 2, 0.5) == 0.9 && ThresholdForRecall(roc, 2, 2, 1) == 0.1,
+          "highest score meeting the recall target");
+    for (double t : {-inf, 0.1, 0.2, 0.4, 0.6, 0.9, inf}) {
+        const auto at = AtThreshold(roc, 2, 2, t);
+        const int tp = (0.9 >= t) + (0.1 >= t);
+        const int fp = 2 * (0.4 >= t);
+        Check(at.ok && at.threshold == t && at.tp == tp && at.fp == fp && at.fn == 2 - tp && at.tn == 2 - fp,
+              "threshold counts match direct score comparisons at " + Num(t));
+    }
+
+    ROCCurveData perfect;
+    perfect.success = true;
+    perfect.thresholds = {inf, 1, 0};
+    perfect.tpr = {0, 1, 1};
+    perfect.fpr = {0, 0, 1};
+    const int many = (std::numeric_limits<int>::max)();
+    const auto large = AtThreshold(perfect, many, many, 0.5);
+    const double high = (std::numeric_limits<double>::max)();
+    Check(LowestCostThreshold(perfect, 2, 2, 1e-14, 1e-14) == 1 &&
+              LowestCostThreshold(roc, 2, 2, high, high) == 0.9 &&
+              LowestCostThreshold(roc, 2, 2, 0, 0) == 0.1,
+          "costs remain ordered at tiny and large scales, zero costs tie");
+    Check(large.ok && large.tp == many && large.tn == many && large.accuracy == 1.0,
+          "positive plus negative count can exceed INT_MAX");
+
+    const auto reject = [](const ROCCurveData& bad) {
+        Check(!AtThreshold(bad, 2, 2, 0.5).ok && SweepThresholds(bad, 2, 2).thresholds.empty() &&
+                  std::isnan(BestF1Threshold(bad, 2, 2)) && std::isnan(ThresholdForRecall(bad, 2, 2, 0.5)) &&
+                  std::isnan(LowestCostThreshold(bad, 2, 2, 1, 2)), "invalid ROC produces no threshold figures");
+    };
+    auto bad = roc;
+    bad.tpr.back() = 0.5;
+    reject(bad);
+    bad = roc;
+    bad.fpr.pop_back();
+    reject(bad);
+    bad = roc;
+    bad.thresholds[2] = 0.99;
+    reject(bad);
+    bad = roc;
+    bad.tpr[2] = std::numeric_limits<double>::quiet_NaN();
+    reject(bad);
+    bad = roc;
+    bad.fpr[4] = 1.25;
+    reject(bad);
+    Check(!AtThreshold(roc, 2, 2, NAN).ok && std::isnan(ThresholdForRecall(roc, 2, 2, 1.1)) &&
+              std::isnan(LowestCostThreshold(roc, 2, 2, -1, 0)), "invalid threshold, target and costs are refused");
+}
+
 void CheckThreshold(const nlohmann::json& source, const nlohmann::json& f) {
     const auto& b = source.at("binary");
     std::vector<int> truth;
@@ -125,6 +192,34 @@ void CheckFloor(const nlohmann::json& f) {
               "confidence floor " + Num(at.floor) + ": " + std::to_string(at.answered) + " answered");
     }
     Check(ConfidenceFloorCurve(m).size() == 100, "the floor curve, 0.00 to 0.99");
+
+    // Missing or invalid confidence leaves that row unanswered at every floor.
+    TestingMetrics edges;
+    edges.confidences = {0.0f, 0.5f, 0.7f, std::nextafter(0.7f, 1.0f), 1.0f,
+                         std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -0.1f, 1.1f};
+    edges.ground_truth.assign(edges.confidences.size(), 1);
+    edges.predictions = {0, 1, 1, 0, 1, 1, 1, 1, 1};
+    const auto curve = ConfidenceFloorCurve(edges);
+    Check(curve.size() == 100, "all hundred floors with invalid scores");
+    for (size_t k = 0; k < curve.size(); ++k) {
+        const double floor = static_cast<double>(k) / 100.0;
+        int answered = 0, right = 0;
+        for (size_t i = 0; i < edges.confidences.size(); ++i) {
+            const double score = edges.confidences[i];
+            if (score >= floor && score <= 1.0) {
+                ++answered;
+                right += edges.predictions[i] == edges.ground_truth[i];
+            }
+        }
+        const auto at = AtConfidenceFloor(edges, floor);
+        const auto& point = curve[k];
+        Check(point.floor == floor && point.answered == answered && point.total == 9 &&
+                  Near(point.answered_share, answered / 9.0) && Near(point.accuracy, static_cast<double>(right) / answered) &&
+                  at.total == point.total && at.answered == point.answered && at.answered_share == point.answered_share &&
+                  at.accuracy == point.accuracy, "direct and plotted coverage at " + Num(floor));
+    }
+    Check(AtConfidenceFloor(edges, 1.0).answered == 1 && AtConfidenceFloor(edges, NAN).answered == 0,
+          "unit floor includes a perfect score and invalid floor accepts no rows");
 }
 
 void CheckReliability(const char* what, const Reliability& r, const nlohmann::json& want) {
@@ -148,6 +243,9 @@ void CheckCalibration(const nlohmann::json& source, const nlohmann::json& f) {
     }
     CheckReliability("yes / no reliability", ReliabilityOf(p, male), f.at("binary_reliability_all"));
 
+    const auto binary_temperature = Calibrate(binary, CalibrationMethod::Temperature);
+    Check(binary_temperature.ok && binary_temperature.headline.find("is right") != std::string::npos,
+          "temperature calibration describes top-label accuracy even for binary predictions");
     const auto platt = Calibrate(binary, CalibrationMethod::Platt, 1);
     Check(platt.ok && platt.yes_no && platt.fit_rows == 34 && platt.check_rows == 33, "Platt on the even rows: " + platt.error);
     Check(Near(platt.platt.a, f.at("platt").at("a").get<double>(), 1e-5) && Near(platt.platt.b, f.at("platt").at("b").get<double>(), 1e-5),
@@ -206,6 +304,26 @@ void CheckCalibration(const nlohmann::json& source, const nlohmann::json& f) {
     // Platt / isotonic on several classes fall back to the temperature.
     Check(Calibrate(species, CalibrationMethod::Isotonic).method == CalibrationMethod::Temperature,
           "several classes: temperature scaling");
+    const auto multi = Calibrate(species, CalibrationMethod::Platt, -1);
+    Check(multi.ok && multi.method == CalibrationMethod::Temperature && Near(multi.temperature, temperature.temperature),
+          "multiclass temperature ignores the binary positive class");
+    Check(Calibrate(binary, CalibrationMethod::Isotonic, 0).ok, "class zero is a valid binary positive");
+    for (int positive : {-1, 2}) {
+        const auto invalid = Calibrate(binary, CalibrationMethod::Platt, positive);
+        Check(!invalid.ok && !invalid.error.empty() && !Calibrate(binary, CalibrationMethod::Isotonic, positive).ok,
+              "binary calibration needs an existing probability column");
+    }
+    auto malformed = binary;
+    malformed.ground_truth[0] = 2;
+    Check(!Calibrate(malformed, CalibrationMethod::Temperature).ok, "reject invalid class before the temperature fit");
+    malformed.ground_truth[0] = binary.ground_truth[0];
+    malformed.class_probabilities[3] = std::numeric_limits<float>::quiet_NaN();
+    Check(!Calibrate(malformed, CalibrationMethod::Platt).ok, "reject invalid confidence before reliability binning");
+    malformed.class_probabilities[3] = binary.class_probabilities[3];
+    malformed.class_probabilities.pop_back();
+    Check(!Calibrate(malformed, CalibrationMethod::Temperature).ok, "reject a partial probability row");
+    malformed.probability_classes = (std::numeric_limits<int>::max)();
+    Check(!Calibrate(malformed, CalibrationMethod::Temperature).ok, "reject impossible class width before allocating");
     TestingMetrics bare;
     bare.predictions = {0, 1};
     bare.ground_truth = {0, 1};
@@ -343,6 +461,7 @@ int main() {
     if (!source_in.good() || !truth_in.good()) return 1;
     const auto source = nlohmann::json::parse(source_in);
     const auto truth = nlohmann::json::parse(truth_in);
+    CheckThresholdBoundaries();
     CheckThreshold(source, truth);
     CheckFloor(truth);
     CheckCalibration(source, truth);

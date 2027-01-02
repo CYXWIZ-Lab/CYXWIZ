@@ -652,6 +652,24 @@ struct RequestedRouteTrainingReadiness {
     std::string message;            // why the requested route may not train
 };
 
+// Recovery needs its own inventory entry and evidence, even if the requested
+// route was qualified and failed only while activating. Never carry that
+// route's verdict into a missing or unverified CPU.
+inline std::optional<int> ResolveQualifiedCpuRecovery(
+    const std::vector<DeviceInfo>& inventory,
+    const std::optional<RouteQualificationSnapshot>& snapshot,
+    RouteQualificationDecision& decision) {
+    for (const auto& candidate : inventory) {
+        if (candidate.type != DeviceType::CPU) continue;
+        decision = EvaluateRouteQualification(candidate, snapshot);
+        if (!decision.qualified) return std::nullopt;
+        return candidate.device_id;
+    }
+    decision = {};
+    decision.message = "ArrayFire CPU recovery route is not present in the current inventory";
+    return std::nullopt;
+}
+
 // Non-throwing preview of the run preflight's route decision, for Compile:
 // tells whether training would be refused (or fall back) before a run starts.
 // Judged against the selection's cached inventory
@@ -669,16 +687,15 @@ inline RequestedRouteTrainingReadiness PreviewRequestedRouteTrainingReadiness() 
         return readiness;
     }
     readiness.route_available = true;
+    const auto snapshot = GetRouteQualificationSnapshot();
+    RouteQualificationDecision recovery;
+    readiness.cpu_recovery_qualified = ResolveQualifiedCpuRecovery(inventory, snapshot, recovery).has_value();
     const DeviceInfo* route = nullptr;
-    const DeviceInfo* cpu_route = nullptr;
     for (const auto& candidate : inventory) {
         if (candidate.type == readiness.type && candidate.device_id == readiness.device_id) {
             route = &candidate;
+            break;
         }
-        if (candidate.type == DeviceType::CPU && cpu_route == nullptr) cpu_route = &candidate;
-    }
-    if (cpu_route != nullptr) {
-        readiness.cpu_recovery_qualified = EvaluateRouteQualification(*cpu_route).qualified;
     }
     if (!route_error.empty()) {
         readiness.message = route_error;
@@ -689,7 +706,7 @@ inline RequestedRouteTrainingReadiness PreviewRequestedRouteTrainingReadiness() 
         return readiness;
     }
     readiness.route_name = route->name;
-    const auto qualification = EvaluateRouteQualification(*route);
+    const auto qualification = EvaluateRouteQualification(*route, snapshot);
     const auto authorization = EvaluateRouteTrainingAuthorization(*route, qualification);
     readiness.authorized = authorization.authorized;
     if (!authorization.authorized) readiness.message = authorization.message;
@@ -729,6 +746,7 @@ inline ExecutionDeviceContext PrepareExecutionDeviceForRun(
     };
 
     const Device requested(requested_type, requested_device_id);
+    const auto snapshot = GetRouteQualificationSnapshot();
     RouteQualificationDecision requested_qualification;
     DeviceActivationResult requested_activation;
     SelectionFallbackCause requested_failure = SelectionFallbackCause::DidNotStart;
@@ -747,7 +765,7 @@ inline ExecutionDeviceContext PrepareExecutionDeviceForRun(
     } else if (const DeviceInfo* requested_route =
                    find_route(requested_type, requested_device_id)) {
         requested_qualification =
-            EvaluateRouteQualification(*requested_route);
+            EvaluateRouteQualification(*requested_route, snapshot);
         const auto authorization = EvaluateRouteTrainingAuthorization(
             *requested_route, requested_qualification);
         if (!authorization.authorized) {
@@ -770,8 +788,7 @@ inline ExecutionDeviceContext PrepareExecutionDeviceForRun(
         requested_failure = SelectionFallbackCause::DeviceNotFound;
     }
     DeviceActivationResult effective_activation = requested_activation;
-    RouteQualificationDecision effective_qualification =
-        requested_qualification;
+    RouteQualificationDecision recovery_qualification;
     bool selection_fallback_applied = false;
 
     if (!requested_activation.success) {
@@ -781,32 +798,19 @@ inline ExecutionDeviceContext PrepareExecutionDeviceForRun(
                 FormatActivationFailure(requested_activation));
         }
 
-        const DeviceInfo* cpu_route = nullptr;
-        for (const auto& candidate : inventory) {
-            if (candidate.type == DeviceType::CPU) {
-                cpu_route = &candidate;
-                break;
-            }
-        }
-        if (cpu_route != nullptr) {
-            effective_qualification =
-                EvaluateRouteQualification(*cpu_route);
-        } else {
-            effective_qualification.message =
-                "ArrayFire CPU recovery route is not present in the current inventory";
-        }
-        if (!effective_qualification.qualified) {
+        const auto cpu_device_id = ResolveQualifiedCpuRecovery(inventory, snapshot, recovery_qualification);
+        if (!cpu_device_id) {
             throw std::runtime_error(
                 "Requested ArrayFire device preflight failed (" +
                 FormatActivationFailure(requested_activation) +
                 "). ArrayFire CPU recovery is not qualified (" +
-                effective_qualification.message +
+                recovery_qualification.message +
                 "). Open Preferences > Devices and choose Verify for the requested device. "
                 "Verify the CPU separately for recovery, then train again.");
         }
 
         effective_activation =
-            Device(DeviceType::CPU, cpu_route->device_id).ActivateExact(true);
+            Device(DeviceType::CPU, *cpu_device_id).ActivateExact(true);
         if (!effective_activation.success) {
             throw std::runtime_error(
                 "Requested ArrayFire device preflight failed (" +
@@ -824,8 +828,9 @@ inline ExecutionDeviceContext PrepareExecutionDeviceForRun(
     context.requested_device_id = requested_device_id;
     context.requested_qualification =
         MakeExecutionRouteQualification(requested_qualification);
-    context.effective_qualification =
-        MakeExecutionRouteQualification(effective_qualification);
+    context.effective_qualification = selection_fallback_applied
+        ? MakeExecutionRouteQualification(recovery_qualification)
+        : context.requested_qualification;
     context.activation_succeeded = effective_activation.success;
     context.execution_validated =
         effective_activation.execution_validated;

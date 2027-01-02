@@ -3,6 +3,7 @@
 #include <cyxwiz/backend_fallback_reason.h>
 #include <cyxwiz/device.h>
 
+#include "../../cyxwiz-backend/src/core/device_enumeration_count.h"
 #include "../../cyxwiz-backend/src/core/device_identity.h"
 #include "../../cyxwiz-backend/src/core/device_probe.h"
 #include "../../cyxwiz-engine/src/core/compute_runtime_config.h"
@@ -2887,6 +2888,54 @@ TEST_CASE("ArrayFire probe distinguishes a loaded backend with no devices",
     CHECK(result.failures[0].error_code == 0);
     CHECK(result.failures[0].message ==
           "Backend loaded but exposed no compatible devices");
+}
+
+TEST_CASE("Backend availability stops at the first selectable device without requesting metadata",
+          "[device][probe][availability]") {
+    using cyxwiz::detail::ProbeSelectableArrayFireDevice;
+    constexpr auto type = cyxwiz::DeviceType::OPENCL;
+    FakeArrayFireProbeAdapter adapter;
+    // The fake throws on any unexpected backend, index, or metadata query.
+    adapter.backend_status[type] = {false, 101, "backend unavailable"};
+    CHECK_FALSE(ProbeSelectableArrayFireDevice(adapter, type));
+    adapter.backend_status[type] = ProbeSuccess();
+    adapter.device_counts[type] = {{false, 202, "enumeration failed"}, 1};
+    CHECK_FALSE(ProbeSelectableArrayFireDevice(adapter, type));
+    adapter.device_counts[type] = {ProbeSuccess(), 0};
+    CHECK_FALSE(ProbeSelectableArrayFireDevice(adapter, type));
+    adapter.device_counts[type] = {ProbeSuccess(), 1};
+    adapter.device_status[{type, 0}] = {false, 303, "device selection failed"};
+    CHECK_FALSE(ProbeSelectableArrayFireDevice(adapter, type));
+    adapter.device_counts[type] = {ProbeSuccess(), 3};
+    adapter.device_status[{type, 1}] = ProbeSuccess();
+    CHECK(ProbeSelectableArrayFireDevice(adapter, type));
+}
+
+TEST_CASE("Backend availability matches inventory without enumerating or changing the selected device",
+          "[device][arrayfire][availability]") {
+    ArrayFireStateGuard restore;
+    const auto backend = af::getActiveBackend();
+    const int device = af::getDevice();
+    const auto process = cyxwiz::Device::GetProcessDevice();
+    const auto inventory = cyxwiz::Device::GetAvailableDevices();
+    const auto before = cyxwiz::detail::DeviceEnumerationCount();
+    using cyxwiz::DeviceType;
+    for (const auto type : {DeviceType::CPU, DeviceType::CUDA, DeviceType::OPENCL,
+                             DeviceType::ONEAPI, DeviceType::METAL}) {
+        CAPTURE(type);
+        const bool listed = std::any_of(inventory.begin(), inventory.end(),
+                                         [type](const auto& d) { return d.type == type; });
+        CHECK(cyxwiz::detail::HasSelectableArrayFireDevice(type) == listed);
+        CHECK(af::getActiveBackend() == backend);
+        CHECK(af::getDevice() == device);
+        const auto current = cyxwiz::Device::GetProcessDevice();
+        REQUIRE(current.has_value() == process.has_value());
+        if (process) {
+            CHECK(current->type == process->type);
+            CHECK(current->device_id == process->device_id);
+        }
+    }
+    CHECK(cyxwiz::detail::DeviceEnumerationCount() == before);
 }
 
 TEST_CASE("Device enumeration", "[device]") {
