@@ -749,7 +749,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_data_loader.cpp` | Helper to create a test CSV file |
 | `tests/unit/test_debug.cpp` | *No description in the source yet.* |
 | `tests/unit/test_dense_layer.cpp` | Cases "DenseLayer supports unbiased rank-1 affine gradients", "DenseLayer rejects invalid state before compute", "DenseLayer with one input feature keeps [out, 1] weights through an optimizer step" and 21 more |
-| `tests/unit/test_device.cpp` | Cases "Device kind and identity names preserve unknown values", "An OpenCL device carries the name of the device that computes", "A device says whether it computes in the computer's RAM" and 46 more |
+| `tests/unit/test_device.cpp` | Cases "Device kind and identity names preserve unknown values", "An OpenCL device carries the name of the device that computes", "A device says whether it computes in the computer's RAM" and 48 more |
 | `tests/unit/test_device_memory.cpp` | The CPU backend, whatever the machine's default is: these checks are about the bookkeeping, not about a graphics card. |
 | `tests/unit/test_device_process_selection.cpp` | The process-wide selected device vs ArrayFire's thread-local active backend. |
 | `tests/unit/test_dropout_layer.cpp` | Cases "Dropout eval and boundary probabilities match PyTorch", "Dropout backward follows the exact forward mask contract", "Dropout distribution matches PyTorch and backend seed replays" and 1 more |
@@ -858,7 +858,7 @@ In `cyxwiz-backend/python/tests/`. Run with `python -m pytest cyxwiz-backend/pyt
 | `test_python_optimize` | Pycyxwiz.optimize and pycyxwiz.calculus against the Python truth. |
 | `test_python_rl_host` | Pycyxwiz.rl's plugin host, _cyxwiz_envs: it loads, and says what does not fit. |
 | `test_python_rl_training` | Pycyxwiz.rl trains a graph with the Engine's own learners. |
-| `test_python_system` | Pycyxwiz.system: the Engine's memory figures. |
+| `test_python_system` | Check the current device and the Engine's memory figures. |
 | `test_python_terms` | Reward terms of a reinforcement-learning task (pycyxwiz.nodes.reward_term). |
 | `test_python_text` | Pycyxwiz.text against the Python truth. |
 | `test_python_utilities` | Pycyxwiz.utilities against Python's own libraries. |

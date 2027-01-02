@@ -29,6 +29,7 @@ from backend_pack_contract import (  # noqa: E402
     ContractError,
     canonical_json_bytes,
     display_text,
+    plugin_requires,
     validate_pack_manifest,
 )
 from backend_pack_target import (  # noqa: E402
@@ -1659,6 +1660,30 @@ def plugin_program_entries(plugin_dir: Path, plugin_manifest: dict, system: str)
     return entries
 
 
+def plugin_required_ids(plugin_manifest: dict, plugin_id: str) -> list[str]:
+    """The plugins plugin.json lists in "dependencies", as the pack signs them.
+
+    The ids alone, sorted and each once (one plugin may be listed twice, with
+    two version limits): the versions stay with the Engine, which checks them
+    when the plugin starts.
+    """
+    dependencies = plugin_manifest.get("dependencies")
+    if dependencies is None or dependencies == []:
+        return []
+    if not isinstance(dependencies, list):
+        raise PackageError('plugin.json "dependencies" is not a list')
+    ids: set[str] = set()
+    for dependency in dependencies:
+        required = dependency.get("id") if isinstance(dependency, dict) else None
+        if not isinstance(required, str) or not required:
+            raise PackageError(f'plugin.json "dependencies": {dependency!r} has no plugin id')
+        ids.add(required)
+    try:
+        return plugin_requires(sorted(ids), 'plugin.json "dependencies"', plugin_id)
+    except ContractError as error:
+        raise PackageError(str(error)) from error
+
+
 def build_plugin_pack(
     args: argparse.Namespace,
     paths: PackagePaths,
@@ -1711,6 +1736,7 @@ def build_plugin_pack(
             plugin_words[field] = display_text(value, f"plugin.json {source}", maximum)
         except ContractError as error:
             raise PackageError(str(error)) from error
+    required_ids = plugin_required_ids(plugin_manifest, plugin_id)
     library = plugin_dir / library_relative
     require_file(library, "plugin library")
     plugin_license = plugin_license_file(plugin_dir)
@@ -1815,6 +1841,8 @@ def build_plugin_pack(
         "pack_kind": "plugin_pack",
         "plugin_id": plugin_id,
         **plugin_words,
+        # Left out when the plugin needs none, as its words are
+        **({"plugin_requires": required_ids} if required_ids else {}),
         "package_version": pack_version,
         "platform": platform_name,
         "architecture": architecture,

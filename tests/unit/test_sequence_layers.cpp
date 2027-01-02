@@ -6,6 +6,7 @@
 #include <cyxwiz/optimizer.h>
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
+#include <arrayfire.h>
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -320,6 +321,58 @@ TEST_CASE("EmbeddingModule - device ids, scatter-add and refusals", "[embedding]
     REQUIRE_THROWS_AS(embed.Forward(Tensor({1, 2}, outside.data(), DataType::Int64)), std::runtime_error);
     const std::vector<int32_t> negative = {-1, 0};
     REQUIRE_THROWS_AS(embed.Forward(Tensor({1, 2}, negative.data(), DataType::Int32)), std::runtime_error);
+}
+
+TEST_CASE("Embedding IDs keep row order with or without a host mirror", "[embedding][layout]") {
+    EmbeddingModule embed(4, 2, 3);
+    const float table[] = {1, 2, 3, 4, 5, 6, 7, 8};
+    embed.LoadPretrainedWeights(Tensor({4, 2}, table, DataType::Float32), false);
+    const int32_t values[] = {0, 2, 1, 2, 3, 0};
+    const int32_t bad[] = {0, 2, 1, 4, -1, 0};
+    const float gradient[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    const std::vector<float> expected{1, 2, 5, 6, 3, 4, 5, 6, 0, 0, 1, 2};
+    const std::vector<float> expected_grad{12, 14, 5, 6, 10, 12, 0, 0};
+    for (bool host : {true, false}) {
+        const auto make_input = [host](const int32_t* ids) {
+            Tensor original({2, 3}, ids, DataType::Int32);
+            auto semantic = original.GetSemanticArray();
+            if (host) return original;
+            return Tensor::FromSemanticArray(semantic, {2, 3});
+        };
+        const Tensor ids = make_input(values);
+        REQUIRE(ids.HasCurrentHostData() == host);
+        const auto out = embed.Forward(ids);
+        REQUIRE(out.Shape() == std::vector<size_t>{2, 3, 2});
+        REQUIRE(std::equal(expected.begin(), expected.end(), out.ReadData<float>()));
+        embed.Backward(Tensor({2, 3, 2}, gradient, DataType::Float32));
+        const auto dw = embed.GetGradients().at("weight");
+        REQUIRE(std::equal(expected_grad.begin(), expected_grad.end(), dw.ReadData<float>()));
+        REQUIRE(ids.HasCurrentHostData() == host);
+        REQUIRE_THROWS_WITH(embed.Forward(make_input(bad)),
+                            "EmbeddingModule: token id 4.000000 at position 3 is not an integer in the vocabulary range [0, 4)");
+        REQUIRE_THROWS_AS(embed.Backward(out), std::runtime_error);
+    }
+}
+
+TEST_CASE("Incremental position windows cannot wrap or reuse a stale training pass", "[embedding][position]") {
+    PositionalEncodingModule fixed(4, 5);
+    REQUIRE_THROWS_AS(LearnedPositionalEmbeddingModule(65536, 65536), std::invalid_argument);
+    LearnedPositionalEmbeddingModule learned(4, 5);
+    const auto x = FilledTensor({1, 2, 4}, 1.0f);
+    for (Module* module : std::vector<Module*>{&fixed, &learned}) {
+        REQUIRE(module->ForwardIncremental(x, 3).Shape() == x.Shape());
+        REQUIRE_THROWS_AS(module->ForwardIncremental(x, 4), std::runtime_error);
+        module->Forward(x);
+        REQUIRE_THROWS_AS(module->ForwardIncremental(x, (std::numeric_limits<size_t>::max)()), std::runtime_error);
+    }
+    REQUIRE_THROWS_AS(learned.Backward(x), std::runtime_error);
+    learned.ForwardIncremental(x, 1);
+    REQUIRE_THROWS_AS(learned.Backward(x), std::runtime_error);
+    learned.Forward(x);
+    REQUIRE_THROWS_AS(learned.Backward(FilledTensor({2, 2, 4}, 1.0f)), std::runtime_error);
+    REQUIRE(learned.Backward(x).Shape() == x.Shape());
+    learned.SetParameters(learned.GetParameters());
+    REQUIRE_THROWS_AS(learned.Backward(x), std::runtime_error);
 }
 
 TEST_CASE("EmbeddingLayer - reject unindexable tables before allocation", "[embedding]") {

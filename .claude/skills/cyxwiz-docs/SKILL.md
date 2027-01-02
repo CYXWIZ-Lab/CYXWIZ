@@ -62,7 +62,7 @@ and understand how it works inside, without reading the code.
     (`D:\...`), machine names, IP addresses, ssh aliases, private repository
     details, secrets or personal data.
 15. Nothing about dropped features: crypto, tokens, wallets, staking,
-    Solana, the model marketplace or model publishing, Hugging Face.
+    Solana, the model marketplace or model publishing.
 16. Internal design notes stay in the private engineering notes; contributor
     explanations of public code go in `docs/internals/`.
 

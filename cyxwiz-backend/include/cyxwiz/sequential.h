@@ -19,6 +19,7 @@
 #include "activations/relu.h"
 #include "activations/sigmoid.h"
 #include "activations/tanh.h"
+#include <cstdint>
 #include <set>
 #include <vector>
 #include <memory>
@@ -1002,7 +1003,9 @@ private:
     Tensor ForwardAt(const Tensor& input, size_t position_offset);
     size_t d_model_;
     size_t max_sequence_length_;
-    size_t cached_seq_len_ = 0;
+    // Both dimensions are bounded by the checked device index range.
+    std::int32_t cached_batch_ = 0;
+    std::int32_t cached_seq_len_ = 0;
     Tensor weight_;
     Tensor grad_weight_;
 };

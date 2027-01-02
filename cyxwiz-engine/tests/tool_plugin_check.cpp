@@ -14,6 +14,10 @@
 // what they do against the environment contract (core/rl/task_check.h); list its panels
 // (they are not drawn: the check has no window) and its programs (each file
 // is there; none is started).
+// A plugin that needs others (plugin.json "dependencies") is checked with them
+// running: each one is started first, from the folder given on the same command
+// line whose plugin.json has its id, and unloaded afterwards. Give those
+// folders too; each is also checked in its own turn.
 // With --open, read each file through the plugin's dataset format as Data
 // Input's Apply does (the format its extension and CanLoad pick, every batch,
 // the data validated), and run each of its analytics on the columns that
@@ -24,6 +28,7 @@
 // environment passes, and every file opens and every analytic answers.
 #include <cyxwiz/gradient_check.h>
 #include "../src/core/extension_node_registry.h"
+#include "../src/core/join_words.h"
 #include "../src/core/rl/task_check.h"
 #include "../src/core/user_folders.h"
 #include "../src/plugin/plugin_loader.h"
@@ -450,7 +455,111 @@ bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environme
     return (!described.info.restarts_copies || CheckEnvironmentRestarts(described)) && measured;
 }
 
-bool CheckFolder(const fs::path& folder, const std::vector<fs::path>& files) {
+// The Engine asks the user before a plugin with a dangerous permission
+// starts; a command line cannot, so the check grants what plugin.json
+// declares for this run only (the store is never loaded or saved here).
+// whose: " of <id>" for a plugin that is started for another one's check.
+void GrantDeclaredPermissions(const cyxwiz::plugin::PluginManifest& manifest, const std::string& whose = {}) {
+    auto& permissions = cyxwiz::plugin::security::PermissionStore::Instance();
+    const std::string version = manifest.version.ToString();
+    for (const auto permission : permissions.GetUndecidedDangerous(manifest.id, version, manifest.permissions)) {
+        permissions.SetDecision(manifest.id, version, permission,
+                                cyxwiz::plugin::security::PermissionDecision::Allowed);
+        for (const auto& name : cyxwiz::plugin::PermissionsToStrings(static_cast<uint32_t>(permission)))
+            std::cout << "  permission " << name << whose
+                      << ": granted for this check only (the Engine asks the user)\n";
+    }
+}
+
+// The plugins another one needs, started from the folders on the command line
+// for its check and unloaded after it, the last one started first.
+class NeededPlugins {
+public:
+    explicit NeededPlugins(const std::vector<fs::path>& folders) : folders_(folders) {}
+    NeededPlugins(const NeededPlugins&) = delete;
+    NeededPlugins& operator=(const NeededPlugins&) = delete;
+    ~NeededPlugins() {
+        for (auto id = loaded_.rbegin(); id != loaded_.rend(); ++id) {
+            cyxwiz::plugin::PluginManager::Instance().UnloadPlugin(*id);
+            // Its own turn grants, and lists, its permissions itself
+            cyxwiz::plugin::security::PermissionStore::Instance().ClearPlugin(*id);
+        }
+    }
+
+    // Starts what `plugin` needs, through the chain. One that cannot start is
+    // left to the plugin's own start, which then fails with the Engine's
+    // reason; Advice() adds what to do about it.
+    void Start(const cyxwiz::plugin::PluginManifest& plugin) {
+        path_.push_back(plugin.id);
+        for (const auto& dependency : plugin.dependencies) {
+            const std::string& id = dependency.plugin_id;
+            if (std::find(path_.begin(), path_.end(), id) != path_.end()) {
+                circle_ = id == plugin.id ? id + " needs itself, so it cannot start"
+                                          : plugin.id + " needs " + id + " in turn, so neither can start";
+                continue;
+            }
+            // Two of them may need the same one
+            if (std::find(tried_.begin(), tried_.end(), id) != tried_.end()) continue;
+            tried_.push_back(id);
+            StartOne(id);
+        }
+        path_.pop_back();
+    }
+
+    // " (add the folder of <id> to the command line: ...)", or nothing.
+    std::string Advice() const {
+        std::vector<std::string> advice;
+        if (!missing_.empty()) {
+            advice.push_back("add the folder" + std::string(missing_.size() == 1 ? "" : "s") + " of " +
+                             cyxwiz::JoinWords(missing_) +
+                             " to the command line: the check starts a needed plugin from the folders given there");
+        }
+        if (!circle_.empty()) advice.push_back(circle_);
+        return advice.empty() ? std::string() : " (" + cyxwiz::JoinWords(advice) + ")";
+    }
+
+private:
+    void StartOne(const std::string& id) {
+        cyxwiz::plugin::PluginManifest manifest;
+        std::string error;
+        const auto given = std::find_if(folders_.begin(), folders_.end(), [&](const fs::path& folder) {
+            manifest = {};
+            return cyxwiz::plugin::PluginLoader::ParseManifest(folder, manifest, error) && manifest.id == id;
+        });
+        if (given == folders_.end()) {
+            missing_.push_back(id);
+            return;
+        }
+        Start(manifest);
+        auto& manager = cyxwiz::plugin::PluginManager::Instance();
+        if (!manager.LoadPlugin(*given, &error)) {
+            std::cout << "  needs " << id << ": did not load from " << given->string() << ": " << error << "\n";
+            return;
+        }
+        loaded_.push_back(id);
+        // Nothing in a circle can start: it stays loaded, and what needs it waits
+        if (!circle_.empty()) return;
+        GrantDeclaredPermissions(manifest, " of " + id);
+        if (manager.InitializePlugin(id)) {
+            std::cout << "  needs " << id << ": started from " << given->string() << " for this check\n";
+            return;
+        }
+        const auto* loaded = manager.GetLoadedPlugin(id);
+        std::cout << "  needs " << id << ": did not start from " << given->string()
+                  << (loaded && !loaded->error_message.empty() ? ": " + loaded->error_message : std::string())
+                  << "\n";
+    }
+
+    const std::vector<fs::path>& folders_;
+    std::vector<std::string> path_;     // the plugins whose needs are being started, outermost first
+    std::vector<std::string> tried_;    // the needed plugins, each once, whether or not one started
+    std::vector<std::string> loaded_;   // in the order they were loaded
+    std::vector<std::string> missing_;  // needed, and in none of the folders
+    std::string circle_;                // why plugins that need each other cannot start
+};
+
+// folders: every folder on the command line, where the plugins it needs are found.
+bool CheckFolder(const fs::path& folder, const std::vector<fs::path>& folders, const std::vector<fs::path>& files) {
     std::cout << folder.string() << "\n";
     cyxwiz::plugin::PluginManifest manifest;
     std::string error;
@@ -461,28 +570,20 @@ bool CheckFolder(const fs::path& folder, const std::vector<fs::path>& files) {
     std::cout << "  plugin " << manifest.id << " " << manifest.version.ToString() << " (API "
               << manifest.api_version.ToString() << ")\n";
 
+    NeededPlugins needed(folders);
+    needed.Start(manifest);
     auto& manager = cyxwiz::plugin::PluginManager::Instance();
     std::string load_error;
     if (!manager.LoadPlugin(folder, &load_error)) {
         std::cout << "  FAIL the plugin did not load: " << load_error << "\n";
         return false;
     }
-    // The Engine asks the user before a plugin with a dangerous permission
-    // starts; a command line cannot, so the check grants what plugin.json
-    // declares for this run only (the store is never loaded or saved here).
-    auto& permissions = cyxwiz::plugin::security::PermissionStore::Instance();
-    const std::string version = manifest.version.ToString();
-    for (const auto permission : permissions.GetUndecidedDangerous(manifest.id, version, manifest.permissions)) {
-        permissions.SetDecision(manifest.id, version, permission,
-                                cyxwiz::plugin::security::PermissionDecision::Allowed);
-        for (const auto& name : cyxwiz::plugin::PermissionsToStrings(static_cast<uint32_t>(permission)))
-            std::cout << "  permission " << name << ": granted for this check only (the Engine asks the user)\n";
-    }
+    GrantDeclaredPermissions(manifest);
     if (!manager.InitializePlugin(manifest.id)) {
         const auto* loaded = manager.GetLoadedPlugin(manifest.id);
         std::cout << "  FAIL the plugin did not initialise"
                   << (loaded && !loaded->error_message.empty() ? ": " + loaded->error_message : std::string())
-                  << "\n";
+                  << needed.Advice() << "\n";
         manager.UnloadPlugin(manifest.id);
         return false;
     }
@@ -643,6 +744,8 @@ int main(int argc, char** argv) {
     }
     if (folders.empty()) {
         std::cout << "usage: cyxwiz-plugin-check [--scratch] [--open <file>]... <plugin folder> [<plugin folder> ...]\n"
+                     "  A plugin that needs others (plugin.json \"dependencies\") is checked with them running:\n"
+                     "  give their folders too, in any order.\n"
                      "  --open <file>  read the file through the plugin's dataset format and run its analytics\n"
                      "  --scratch      use a user profile of its own for this run (removed at the end), so the\n"
                      "                 user's plugin cache, settings and permissions are not touched\n";
@@ -676,7 +779,7 @@ int main(int argc, char** argv) {
         std::cout << "user profile for this run: " << scratch_root.string() << "\n";
     }
     bool ok = true;
-    for (const auto& folder : folders) ok = CheckFolder(folder, files) && ok;
+    for (const auto& folder : folders) ok = CheckFolder(folder, folders, files) && ok;
     std::cout << (ok ? "cyxwiz-plugin-check: all plugins pass\n" : "cyxwiz-plugin-check: FAILED\n");
     if (scratch) {
         scratch_profile.reset();

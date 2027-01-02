@@ -48,7 +48,7 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 | `Device(self: Device, type: DeviceType, device_id: int = 0) -> None` |  |
 | `activate_exact(self: Device, validate_execution: bool = False) -> DeviceActivationResult` |  |
 | `get_available_devices() -> list[DeviceInfo]` |  |
-| `get_current_device() -> Device` |  |
+| `get_current_device() -> Device` | Return a snapshot of this thread's active device, or None if unavailable. |
 | `get_device_id(self: Device) -> int` |  |
 | `get_info(self: Device) -> DeviceInfo` |  |
 | `get_type(self: Device) -> DeviceType` |  |

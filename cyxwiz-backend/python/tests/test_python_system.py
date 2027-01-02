@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Part of the CyxWiz plugin SDK examples (see cmake/sdk/NOTICE).
-"""pycyxwiz.system: the Engine's memory figures.
+"""Check the current device and the Engine's memory figures.
 
 What the process holds on its compute device follows a tensor that is made and
 dropped; releasing unused device memory reports what it gave back; the device's
@@ -64,4 +64,26 @@ check(s.host_tensor_peak_bytes() >= s.host_tensor_bytes(), "the peak is at least
 s.reset_host_tensor_peak()
 check(s.host_tensor_peak_bytes() == s.host_tensor_bytes(), "reset starts the peak from the current value")
 
-sys.exit(check.finish("pycyxwiz.system reports the Engine's memory"))
+# ---- A device returned to Python must survive the next thread-local query.
+saved = cyx.Device.get_current_device()
+check(saved is not None and saved.is_active(), "current device is active")
+check(saved is not cyx.Device.get_current_device(), "device queries return independent snapshots")
+if saved is not None and saved.get_type() != cyx.DeviceType.CPU:
+    # Do not probe unrelated GPU stacks or change the process device.
+    original = (saved.get_type(), saved.get_device_id())
+    try:
+        cpu = cyx.Device(cyx.DeviceType.CPU, 0)
+        switch = cpu.activate_exact(False)
+        if not switch.success or not cpu.is_active():
+            raise RuntimeError(f"Could not switch to CPU for the snapshot check: {switch.message}")
+        check(not saved.is_active(), "the previous device is inactive after switching to CPU")
+        check((saved.get_type(), saved.get_device_id()) == original, "the snapshot keeps its backend and index")
+    finally:
+        # Restore from the original values even if the snapshot was overwritten.
+        restore = cyx.Device(*original)
+        result = restore.activate_exact(False)
+        if not result.success or not restore.is_active():
+            raise RuntimeError(f"Could not restore the test device: {result.message}")
+    check(saved.is_active(), "the previous device is active again after restoration")
+
+sys.exit(check.finish("pycyxwiz device snapshots and system memory"))

@@ -1,6 +1,8 @@
 #include "installer_operation.h"
+#include "core/join_words.h"
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 namespace cyxwiz::installer {
@@ -233,7 +235,9 @@ InstallerPlanExecutionResult ExecuteInstallerPlan(
     ++completed_steps;
   }
 
-  for (const auto &pack_id : plan.remove_pack_ids) {
+  for (auto next = plan.remove_pack_ids.begin();
+       next != plan.remove_pack_ids.end(); ++next) {
+    const auto &pack_id = *next;
     Report(observer, completed_steps, total_steps,
            "Uninstalling " + pack_id);
     const auto result = platform.RemovePack(
@@ -242,8 +246,24 @@ InstallerPlanExecutionResult ExecuteInstallerPlan(
                        0, 0, {});
         });
     AppendMessage(batch.message, result.message);
-    if (!result.succeeded)
+    if (!result.succeeded) {
+      // Packs that go together: the one that needs the other goes first, so
+      // what is left still has what it needs.
+      if (plan.remove_pack_ids.size() > 1) {
+        const auto name = [&](const std::string &id) {
+          const auto named = plan.remove_names.find(id);
+          return named == plan.remove_names.end() ? id : named->second;
+        };
+        std::string left = "The removal of " + name(pack_id) + " did not finish.";
+        std::vector<std::string> untouched;
+        std::transform(std::next(next), plan.remove_pack_ids.end(),
+                       std::back_inserter(untouched), name);
+        if (!untouched.empty())
+          left += " Still installed: " + JoinWords(untouched) + ".";
+        AppendMessage(batch.message, left);
+      }
       return batch;
+    }
     ++completed_steps;
   }
 

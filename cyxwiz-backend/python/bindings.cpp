@@ -23,6 +23,7 @@
 #include "cyxwiz/audio_processing.h"
 #include "cyxwiz/rl_interface.h"
 #include "cyxwiz/data_loader.h"
+#include "../src/core/device_probe.h"
 #include "bindings_tensor.h"
 #include "bindings_module.h"
 #include "bindings_sequence.h"
@@ -364,8 +365,11 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("set_active", &cyxwiz::Device::SetActive)
         .def("is_active", &cyxwiz::Device::IsActive)
         .def_static("get_available_devices", &cyxwiz::Device::GetAvailableDevices)
+        // GetCurrentDevice reuses thread-local storage on every query,
+        // including is_active(). Keep a snapshot owned by the Python caller.
         .def_static("get_current_device", &cyxwiz::Device::GetCurrentDevice,
-                   py::return_value_policy::reference);
+                   py::return_value_policy::copy,
+                   "Return a snapshot of this thread's active device, or None if unavailable.");
 
     BindTensor(m);
 
@@ -1506,35 +1510,19 @@ PYBIND11_MODULE(pycyxwiz, m) {
     // ============================================================================
 
     m.def("cuda_available", []() {
-        auto devices = cyxwiz::Device::GetAvailableDevices();
-        for (const auto& d : devices) {
-            if (d.type == cyxwiz::DeviceType::CUDA) return true;
-        }
-        return false;
+        return cyxwiz::detail::HasSelectableArrayFireDevice(cyxwiz::DeviceType::CUDA);
     }, "Check if CUDA is available");
 
     m.def("opencl_available", []() {
-        auto devices = cyxwiz::Device::GetAvailableDevices();
-        for (const auto& d : devices) {
-            if (d.type == cyxwiz::DeviceType::OPENCL) return true;
-        }
-        return false;
+        return cyxwiz::detail::HasSelectableArrayFireDevice(cyxwiz::DeviceType::OPENCL);
     }, "Check if OpenCL is available");
 
     m.def("oneapi_available", []() {
-        auto devices = cyxwiz::Device::GetAvailableDevices();
-        for (const auto& d : devices) {
-            if (d.type == cyxwiz::DeviceType::ONEAPI) return true;
-        }
-        return false;
+        return cyxwiz::detail::HasSelectableArrayFireDevice(cyxwiz::DeviceType::ONEAPI);
     }, "Check if oneAPI is available");
 
     m.def("metal_available", []() {
-        auto devices = cyxwiz::Device::GetAvailableDevices();
-        for (const auto& d : devices) {
-            if (d.type == cyxwiz::DeviceType::METAL) return true;
-        }
-        return false;
+        return cyxwiz::detail::HasSelectableArrayFireDevice(cyxwiz::DeviceType::METAL);
     }, "Check if Metal is available");
 
     m.def("get_device", [](cyxwiz::DeviceType type, int device_id) {

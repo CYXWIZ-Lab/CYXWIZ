@@ -72,9 +72,9 @@ void TransformerEncoderModule::SetTraining(bool training) {
 
 std::map<std::string, Tensor> TransformerEncoderModule::GetParameters() {
     std::map<std::string, Tensor> params;
-    for (const auto& [key, value] : layer_->GetParameters()) {
+    for (auto& [key, value] : layer_->GetParameters()) {
         if (!IsGradientParameterKey(key)) {
-            params[key] = value;
+            params.emplace(key, std::move(value));
         }
     }
     return params;
@@ -87,9 +87,9 @@ void TransformerEncoderModule::SetParameters(
 
 std::map<std::string, Tensor> TransformerEncoderModule::GetGradients() {
     std::map<std::string, Tensor> grads;
-    for (const auto& [key, value] : layer_->GetParameters()) {
+    for (auto& [key, value] : layer_->GetParameters()) {
         if (IsGradientParameterKey(key)) {
-            grads[NormalizeGradientParameterKey(key)] = value;
+            grads.insert_or_assign(NormalizeGradientParameterKey(key), std::move(value));
         }
     }
     return grads;
@@ -161,9 +161,9 @@ void TransformerDecoderModule::SetTraining(bool training) {
 
 std::map<std::string, Tensor> TransformerDecoderModule::GetParameters() {
     std::map<std::string, Tensor> params;
-    for (const auto& [key, value] : layer_->GetParameters()) {
+    for (auto& [key, value] : layer_->GetParameters()) {
         if (!IsGradientParameterKey(key)) {
-            params[key] = value;
+            params.emplace(key, std::move(value));
         }
     }
     return params;
@@ -176,9 +176,9 @@ void TransformerDecoderModule::SetParameters(
 
 std::map<std::string, Tensor> TransformerDecoderModule::GetGradients() {
     std::map<std::string, Tensor> grads;
-    for (const auto& [key, value] : layer_->GetParameters()) {
+    for (auto& [key, value] : layer_->GetParameters()) {
         if (IsGradientParameterKey(key)) {
-            grads[NormalizeGradientParameterKey(key)] = value;
+            grads.insert_or_assign(NormalizeGradientParameterKey(key), std::move(value));
         }
     }
     return grads;

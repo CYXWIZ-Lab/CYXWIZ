@@ -11,6 +11,7 @@
 #include "../pack_tone_colour.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
+#include "../ui_widgets.h"
 #include "../../core/addon_pack_presentation.h"
 #include "../../core/installer_catalog_arguments.h"
 #include "../../core/window_manager.h"
@@ -19,8 +20,19 @@
 
 #include <algorithm>
 #include <set>
+#include <string>
 
 namespace cyxwiz {
+namespace {
+
+// The last button's hover text, with what the action does to other add-ons.
+// Put together only while the pointer is on the button.
+void ActionTooltip(const char* text, const std::string& note) {
+    if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) return;
+    ui::Tooltip(note.empty() ? text : (std::string(text) + " " + note).c_str());
+}
+
+}  // namespace
 
 void ToolbarPanel::RenderBackendAddOns(
     const std::vector<BackendPackManagerRecord>& records,
@@ -63,6 +75,9 @@ void ToolbarPanel::RenderBackendAddOns(
             ImGui::TextDisabled("%s", card.description.c_str());
         }
         if (!card.facts.empty()) ImGui::TextDisabled("%s", card.facts.c_str());
+        if (!card.needs_note.empty()) {
+            ImGui::TextColored(t.accent_text, "%s", card.needs_note.c_str());
+        }
         if (!card.explanation.empty()) {
             const bool warn = card.status == AddOnCardStatus::NeedsEngineUpdate ||
                               card.status == AddOnCardStatus::NeedsReinstall ||
@@ -94,8 +109,8 @@ void ToolbarPanel::RenderBackendAddOns(
                     core::WithInstallerCatalog({"--runtime-root", runtime_root.string(), "--select", card.pack_id},
                                                core::EngineInstallerCatalog()));
             }
-            if (installer_available && ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Opens the CyxWiz Installer with this add-on selected.");
+            if (installer_available) {
+                ActionTooltip("Opens the CyxWiz Installer with this add-on selected.", card.needs_note);
             }
             action_drawn = true;
         }
@@ -108,8 +123,9 @@ void ToolbarPanel::RenderBackendAddOns(
                     core::WithInstallerCatalog({"--runtime-root", runtime_root.string(), "--select", card.pack_id},
                                                core::EngineInstallerCatalog()));
             }
-            if (installer_available && ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Opens the CyxWiz Installer with this add-on selected for repair.");
+            if (installer_available) {
+                ActionTooltip("Opens the CyxWiz Installer with this add-on selected for repair.",
+                              card.needs_note);
             }
             action_drawn = true;
         }
@@ -123,10 +139,10 @@ void ToolbarPanel::RenderBackendAddOns(
                                                 card.installed_pack_id},
                                                core::EngineInstallerCatalog()));
             }
-            if (installer_available && ImGui::IsItemHovered()) {
-                ImGui::SetTooltip(
-                    "Opens the CyxWiz Installer to confirm. The Engine stops loading it at "
-                    "its next start.");
+            if (installer_available) {
+                ActionTooltip("Opens the CyxWiz Installer to confirm. The Engine stops "
+                              "loading it at its next start.",
+                              card.uninstall_note);
             }
             action_drawn = true;
         }

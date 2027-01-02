@@ -305,7 +305,7 @@ std::map<std::string, Tensor> SequentialModel::GetParameters() {
         if (!modules_[i]->HasParameters()) continue;
         auto params = modules_[i]->GetParameters();
         for (auto& [key, tensor] : params) {
-            all_params[ParameterPrefix(i) + key] = tensor;
+            all_params.emplace(ParameterPrefix(i) + key, std::move(tensor));
         }
     }
 
@@ -322,7 +322,7 @@ std::map<std::string, Tensor> SequentialModel::GetTrainableParameters() {
         // only the forward pass may.
         for (const auto& name : modules_[i]->GetStateNames()) params.erase(name);
         for (auto& [key, tensor] : params) {
-            trainable[ParameterPrefix(i) + key] = tensor;
+            trainable.emplace(ParameterPrefix(i) + key, std::move(tensor));
         }
     }
 

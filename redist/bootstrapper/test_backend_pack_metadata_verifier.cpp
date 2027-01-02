@@ -6,10 +6,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
+#include <clocale>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -759,9 +762,94 @@ int main() {
         }
     }
 
+    // The add-ons a plugin pack needs: the cases packaging's plugin_requires
+    // runs too (redist/tests/test_backend_pack_contract.py), judged alike.
+    {
+        std::ifstream input(
+            std::filesystem::path(CYXWIZ_REDIST_TEST_FIXTURES) / "plugin_requires_cases.json",
+            std::ios::binary);
+        const Json document = Json::parse(input, nullptr, false);
+        if (!Expect(document.is_object() && document.contains("cases") && document["cases"].size() > 12,
+                    "the shared plugin-requires cases could not be read"))
+            return 1;
+        WriteJson(trust_path, TrustRoot(catalog_key, pack_key));
+        BackendPackMetadataVerifier case_verifier(
+            *BackendPackTrustStore::Load(trust_path, error), "0.2.0", "win64", "x86_64");
+        const auto path = temporary.Path() / "plugin-requires.json";
+        const auto verify = [&](const Json& body, VerifiedBackendPackManifest& verified) {
+            const auto bytes = WriteJson(
+                path, Envelope("cyxwiz-backend-pack-manifest", body, "pack-2026", pack_key, 2));
+            BackendPackCatalogEntry entry;
+            entry.pack_id = "mujoco-v1";
+            entry.manifest_url = "https://downloads.cyxwiz.com/mujoco-v1.json";
+            entry.manifest_sha256 = Sha256(bytes);
+            entry.signing_key_id = "pack-2026";
+            entry.support_status = BackendPackSupportStatus::Supported;
+            return case_verifier.VerifyManifest(path, entry, verified, error,
+                                                BackendPackManifestKind::PluginPack);
+        };
+        // One manifest object for every case: what one pack needs never stays
+        // behind for the next.
+        VerifiedBackendPackManifest verified;
+        // What is a letter does not depend on the C locale of the process:
+        // judged where the bytes of other alphabets are letters too, where the
+        // system has such a locale.
+        const std::string previous_locale = std::setlocale(LC_CTYPE, nullptr);
+#if defined(_WIN32)
+        constexpr const char* kLatin1Locales[] = {".1252"};
+#else
+        constexpr const char* kLatin1Locales[] = {"en_US.ISO-8859-1", "en_US.ISO8859-1", "en_US.iso88591"};
+#endif
+        // Some systems take any name: the locale counts when the bytes of the
+        // letter in the cases (E3 B5 B5) are lower-case letters in it.
+        if (std::none_of(std::begin(kLatin1Locales), std::end(kLatin1Locales), [](const char* name) {
+                return std::setlocale(LC_CTYPE, name) != nullptr && std::islower(0xE3) && std::islower(0xB5);
+            })) {
+            std::cout << "Skipped: no Latin-1 locale on this system to judge the plugin-requires cases in\n";
+        }
+        for (const auto& item : document["cases"]) {
+            auto body = PluginBody(pack_key);
+            body["plugin_id"] = document["plugin_id"];
+            body["plugin_requires"] = item["requires"];
+            const bool accepted = verify(body, verified);
+            if (!Expect(accepted == item["accepted"].get<bool>(),
+                        ("plugin requirements judged unlike packaging: " + item["why"].get<std::string>() +
+                         (accepted ? "" : " (" + error + ")")).c_str()) ||
+                !Expect(!accepted ||
+                            verified.plugin_requires == item["requires"].get<std::vector<std::string>>(),
+                        "accepted plugin requirements were not kept as signed"))
+                return 1;
+        }
+        std::setlocale(LC_CTYPE, previous_locale.c_str());
+        auto needing = PluginBody(pack_key);
+        needing["plugin_requires"] = Json::array({"com.example.robot-worlds"});
+        if (!Expect(verify(needing, verified) && verified.plugin_requires.size() == 1,
+                    "a pack that needs one add-on was refused or lost it"))
+            return 1;
+        if (!Expect(verify(PluginBody(pack_key), verified) && verified.plugin_requires.empty(),
+                    "a pack made before the field, or needing no add-on, was given requirements"))
+            return 1;
+        // Only a plugin pack carries it: a backend pack stays exact
+        for (const bool with_requires : {false, true}) {
+            auto backend = Manifest(pack_key)["signed"];
+            if (with_requires) backend["plugin_requires"] = Json::array({"com.example.robot-worlds"});
+            BackendPackCatalogEntry entry;
+            entry.pack_id = backend["pack_id"].get<std::string>();
+            entry.manifest_url = "https://downloads.cyxwiz.com/opencl-v1.json";
+            entry.manifest_sha256 = Sha256(WriteJson(
+                path, Envelope("cyxwiz-backend-pack-manifest", backend, "pack-2026", pack_key)));
+            entry.signing_key_id = "pack-2026";
+            entry.support_status = BackendPackSupportStatus::Supported;
+            if (!Expect(case_verifier.VerifyManifest(path, entry, verified, error) != with_requires,
+                        with_requires ? "a backend pack with plugin requirements was accepted" : error.c_str()))
+                return 1;
+        }
+    }
+
     // The cross-language round trip: a plugin manifest that Python packaging
     // built and the release signing step signed, with a name and description
-    // that are not ASCII (redist/tests/test_package_release.py writes it).
+    // that are not ASCII and the add-ons it needs
+    // (redist/tests/test_package_release.py writes it).
     // The verifier re-serialises the signed body before checking the
     // signature, so acceptance means both sides agree on the canonical bytes.
     {
@@ -797,7 +885,10 @@ int main() {
                         python_manifest.plugin_description ==
                             "F\xC3\xADsica para rob\xC3\xB3tica: p\xC3\xA9ndulos, "
                             "\xE6\xB5\x81\xE4\xBD\x93 \xF0\x9F\x8C\x8A.",
-                    "the non-ASCII name or description did not survive the round trip"))
+                    "the non-ASCII name or description did not survive the round trip") ||
+            !Expect(python_manifest.plugin_requires ==
+                        std::vector<std::string>{"com.example.robot-worlds", "org.example.liquidos"},
+                    "the add-ons the Python-packaged plugin needs did not survive the round trip"))
             return 1;
         // One changed byte of the name and the signature no longer holds
         Json altered = document;
@@ -808,6 +899,22 @@ int main() {
                                                     BackendPackManifestKind::PluginPack),
                     "a Python-signed manifest with a changed name was accepted"))
             return 1;
+        // The add-ons it needs are signed too: with another one, one less, or
+        // without the field the signature does not hold
+        for (const auto& requires_now : {Json::array({"com.example.robot-worlds", "org.example.other"}),
+                                         Json::array({"com.example.robot-worlds"}), Json(nullptr)}) {
+            altered = document;
+            if (requires_now.is_null()) altered["signed"].erase("plugin_requires");
+            else altered["signed"]["plugin_requires"] = requires_now;
+            entry.manifest_sha256 = Sha256(WriteJson(altered_path, altered));
+            error.clear();
+            if (!Expect(!python_verifier.VerifyManifest(altered_path, entry, python_manifest, error,
+                                                        BackendPackManifestKind::PluginPack) &&
+                            error.find("signature") != std::string::npos,
+                        ("a Python-signed manifest with changed requirements was accepted, or refused for "
+                         "another reason: " + error).c_str()))
+                return 1;
+        }
     }
 
     std::cout << "backend pack metadata verifier contract tests passed\n";

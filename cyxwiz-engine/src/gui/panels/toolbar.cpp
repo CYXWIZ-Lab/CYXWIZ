@@ -47,6 +47,10 @@ void ToolbarPanel::ApplyVerifiedComputePathEvidence() {
     auto inventory = Device::GetAvailableDevices();
     const auto applied = ApplyComputePathEvidence(*snapshot, inventory);
     RefreshExecutionRouteResolution(std::move(inventory));
+    // Publishing verification already read a live inventory. Rebuild the
+    // cards from that resolution even if Preferences closed during Verify.
+    reuse_verified_inventory_ = true;
+    devices_initialized_ = false;
     if (!applied.entries.empty()) spdlog::info("{}", applied.OutcomeLine());
     if (device_evidence_applied_callback_) device_evidence_applied_callback_();
 }
