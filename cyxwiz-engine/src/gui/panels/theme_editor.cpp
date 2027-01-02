@@ -313,7 +313,7 @@ void ThemeEditorPanel::RenderCanvasTab() {
     ImGui::Spacing();
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("Nodes are filled by their family, pins and links by their data type (Engine colours); "
-                        "the selection box and group frames use the accent.");
+                        "the frame of an expanded subgraph uses the accent.");
     ImGui::PopTextWrapPos();
     ImGui::EndChild();
 }

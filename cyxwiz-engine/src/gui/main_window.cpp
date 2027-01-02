@@ -4275,7 +4275,8 @@ void MainWindow::ReleaseOtherGraphsFoldsTables() {
         // A paired speech set has no table: the runner refuses it by name.
         if (!dataset && !config.HasFields())
             throw std::runtime_error("Cross-validation reads the prepared table from memory, and '" + dataset_name +
-                                     "' is kept on disk. Raise the data budget (Preferences) or use fewer rows.");
+                                     "' is kept on disk. Raise Data budget (MB) in Preferences > General, or use "
+                                     "fewer rows.");
         // The graph the folds train, after its loads: Train on all rows waits
         // for a run again once the canvas differs from it.
         launch.view->RunFingerprint(config.graph_fingerprint);

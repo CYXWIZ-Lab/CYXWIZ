@@ -762,12 +762,16 @@ void OptimizationPanel::RenderLineInputs() {
         ui::SettingsSection("Rule");
         static const char* const kRules[] = {"Adaptive (Gauss\xE2\x80\x93Kronrod)", "Trapezoid", "Midpoint", "Simpson", "Gauss\xE2\x80\x93Legendre"};
         ImGui::SetNextItemWidth(-1);
-        if (ImGui::Combo("##rule", &rule_, kRules, 5)) Changed();
+        constexpr int kMaxPoints = 1000;  // Gauss-Legendre's limit in calculus.cpp
+        if (ImGui::Combo("##rule", &rule_, kRules, 5)) {
+            if (rule_ == 4) n_ = (std::min)(n_, kMaxPoints);
+            Changed();
+        }
         if (rule_ != 0) {
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(rule_ == 4 ? "Points" : "Intervals");
             ImGui::SameLine();
-            if (ui::NumberField("##n", &n_, 1, 100000, rule_ == 3 ? 2 : 10, 80.0f)) Changed();
+            if (ui::NumberField("##n", &n_, 1, rule_ == 4 ? kMaxPoints : 100000, rule_ == 3 ? 2 : 10, 80.0f)) Changed();
         }
         Paragraph(rule_ == 0 ? "Splits where f is hard and stops when its error estimate is below 1.5e-8 of the answer, as "
                                "scipy.integrate.quad. The fixed rules are compared with it under the answer."

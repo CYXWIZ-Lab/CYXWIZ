@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-24
+last_reviewed: 2027-01-02
 related:
   - ../../main-window/properties.md
   - ../../main-window/node-dialogs.md
@@ -32,8 +32,8 @@ A node with a dialog still shows in Properties; when everything is set in
 the dialog the panel says **This node is set up in its dialog.**
 
 Double-click on a node without a dialog only selects it. The empty
-Properties panel says "Double-click a node to open its dialog.", but that
-works only for the nodes listed above; for the rest, click the node and use
+Properties panel says "Double-click a node to open its dialog, if it has
+one."; the nodes listed above have one. For the rest, click the node and use
 the Properties panel.
 
 Some dialog titles differ from the node's name: **Tokenizer** opens **Text

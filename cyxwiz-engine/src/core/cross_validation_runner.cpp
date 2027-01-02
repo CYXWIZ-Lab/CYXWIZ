@@ -272,8 +272,8 @@ FoldStepsRun RunPolicySteps(const CrossValidationGraph& graph, int feeder, const
     }
     const auto made = DataRegistry::Instance().GetArrowDataset(prepared.dataset);
     if (!made || !made->GetArrowTable()) {
-        out.error = "the data steps' table is kept on disk, and cross-validation reads it from memory. Raise the data "
-                    "budget (Preferences) or use fewer rows.";
+        out.error = "the data steps' table is kept on disk, and cross-validation reads it from memory. Raise Data "
+                    "budget (MB) in Preferences > General, or use fewer rows.";
         return out;
     }
     out.table = made->GetArrowTable();
@@ -1123,8 +1123,8 @@ CrossValidationOutcome RunFittedFolds(const CrossValidationGraph& graph, const C
     const std::string dataset_name = training_input::DatasetName(*source);
     const auto dataset = dataset_name.empty() ? nullptr : DataRegistry::Instance().GetArrowDataset(dataset_name);
     if (!dataset || !dataset->GetArrowTable())
-        return fail("'" + source->name + "' is not loaded in memory: load it (or raise the data budget in Preferences "
-                    "when it is kept on disk), then run again");
+        return fail("'" + source->name + "' is not loaded in memory: load it, or raise Data budget (MB) in "
+                    "Preferences > General when it is kept on disk, then run again");
     const std::shared_ptr<arrow::Table> table = dataset->GetArrowTable();
     const std::string& event_column = step->event_column;
     // The source's rows are marked for the folds, so only the column whose
@@ -1352,8 +1352,8 @@ AllRowsTable MarkAllRows(const TrainingConfiguration& config, const std::shared_
         return out;
     }
     if (!dataset || !dataset->GetArrowTable()) {
-        out.error = "the prepared table is not in memory, and training on all rows marks its rows in memory. Raise the "
-                    "data budget (Preferences) or use fewer rows";
+        out.error = "the prepared table is not in memory, and training on all rows marks its rows in memory. Raise "
+                    "Data budget (MB) in Preferences > General, or use fewer rows";
         return out;
     }
     std::shared_ptr<arrow::Table> table = dataset->GetArrowTable();

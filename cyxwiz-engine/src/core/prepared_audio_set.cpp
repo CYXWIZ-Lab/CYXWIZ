@@ -869,7 +869,8 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
         return result;
     } catch (const std::bad_alloc&) {
         result.error = "this computer ran out of memory preparing " + std::to_string(part_clips) +
-                       " recordings at a time; close other programs or lower the data budget in Preferences";
+                       " recordings at a time; close other programs or lower Data budget (MB) in "
+                       "Preferences > General";
         return result;
     } catch (const std::exception& e) {
         result.error = e.what();

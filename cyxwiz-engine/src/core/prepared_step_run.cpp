@@ -192,7 +192,7 @@ bool ReadSteps(PipelineExecutor& executor, const NodeIndex& index, const StepRun
         const std::string dataset = executor.ResultAsRead(run_id);
         if (registry.GetParquetBackedDataset(dataset)) {
             error = "'" + step->name + "' keeps its table on disk, and this run hands its tables back in memory. Raise "
-                    "the data budget (Preferences) or use fewer rows.";
+                    "Data budget (MB) in Preferences > General, or use fewer rows.";
             return false;
         }
         CapturedStep captured;

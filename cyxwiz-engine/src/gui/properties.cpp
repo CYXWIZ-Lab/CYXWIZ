@@ -430,7 +430,7 @@ void Properties::RenderGenericSections(MLNode& node) {
 void Properties::RenderEmpty() {
     const auto& t = cyxwiz::ui::CurrentTokens();
     cyxwiz::ui::EmptyState(ICON_FA_SLIDERS, "Select a node to edit its properties",
-                           "Double-click a node to open its dialog.");
+                           "Double-click a node to open its dialog, if it has one.");
     if (!node_editor_) return;
     // Keep the graph name and counts together when they fit (A7-4).
     const auto e = cyxwiz::properties_view::BuildEmpty(

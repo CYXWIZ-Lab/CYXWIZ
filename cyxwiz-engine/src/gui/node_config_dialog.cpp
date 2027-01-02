@@ -781,7 +781,7 @@ void TokenizerDialog::RenderVocabularyCard() {
         ImGui::SameLine(0.0f, 16.0f);
         ImGui::TextColored(t.text_dim, "min frequency %d", min_word_freq_);
         if (vocab_card_broken_ > 0) {
-            ImGui::TextColored(t.warning, "%zu tokens are broken bytes from before 2026-10-16: rebuild it",
+            ImGui::TextColored(t.warning, "%zu tokens are broken bytes from an older Engine: rebuild it",
                                vocab_card_broken_);
         }
     }

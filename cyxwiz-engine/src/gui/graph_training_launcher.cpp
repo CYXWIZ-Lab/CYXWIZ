@@ -480,12 +480,12 @@ std::vector<cyxwiz::ValidationIssue> CheckGraphLaunchReadiness(
                 issues.push_back({cyxwiz::IssueLevel::Warning, -1, "",
                     "Training device " + device + " is not qualified for training (" +
                         preview.message + "). The run would fall back to ArrayFire CPU. "
-                        "Open Preferences > Devices and choose Verify for this device.",
+                        "Open File > Preferences > Devices and choose Verify for this device.",
                     cyxwiz::errors::Training::InvalidTrainingSetup});
             } else {
                 issues.push_back({cyxwiz::IssueLevel::Error, -1, "",
                     "Training device " + device + " is not qualified for training on this machine (" +
-                        preview.message + "). Open Preferences > Devices and choose Verify for this device.",
+                        preview.message + "). Open File > Preferences > Devices and choose Verify for this device.",
                     cyxwiz::errors::Training::InvalidTrainingSetup});
             }
         } else if (preview.route_available && preview.authorized &&
@@ -496,7 +496,7 @@ std::vector<cyxwiz::ValidationIssue> CheckGraphLaunchReadiness(
             issues.push_back({cyxwiz::IssueLevel::Info, -1, "",
                 "CPU recovery is not verified on this machine. If " + device +
                     " fails its launch check, the run stops instead of falling back to ArrayFire CPU. "
-                    "To enable recovery, open Preferences > Devices and choose Verify for the CPU.",
+                    "To enable recovery, open File > Preferences > Devices and choose Verify for the CPU.",
                 cyxwiz::errors::Training::InvalidTrainingSetup});
         }
     }

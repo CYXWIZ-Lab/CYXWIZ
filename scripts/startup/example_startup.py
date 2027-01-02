@@ -1,10 +1,11 @@
 # An example startup script for the Engine's Python sessions.
 #
-# Add it in Preferences > Python > When Python starts > Startup scripts >
-# Add a script... It runs in each Python session before the session's first
-# command or script, and again after Restart, in the session's namespace:
-# what it defines is there in the Python console and in scripts. What it
-# prints goes to the Console log ("Startup script printed: ...").
+# Add it in File > Preferences > Python > When Python starts > Startup
+# scripts > Add a script... It runs in each Python session before the
+# session's first command or script, and again after Restart, in the
+# session's namespace: what it defines is there in the Python console and in
+# scripts. What it prints goes to the Console log ("Startup script printed:
+# ...").
 import json
 import math
 from pathlib import Path

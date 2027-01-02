@@ -1559,7 +1559,7 @@ void DataLoaderDialog::RenderContent() {
             has_changes_ = true;
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("epochs without improvement; 0 = off");
+        ImGui::TextDisabled("validation checks without improvement; 0 = off");
         Field("Keep resume checkpoints");
         if (cyxwiz::ui::NumberField("##keep_resume_checkpoints", &keep_resume_checkpoints_, 0, 100, 1, 60.0f,
                             "Resume checkpoints the run keeps in its folder"))

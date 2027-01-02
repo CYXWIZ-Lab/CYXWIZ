@@ -175,7 +175,8 @@ LoadedLanguageModel LoadFromCheckpoint(const LanguageModelLoadRequest& request, 
                              : nullptr;
     if (!dataset && prepared.disk_datasets.count(prepared.config.dataset_name))
         throw std::runtime_error("The training data '" + prepared.config.dataset_name +
-                                 "' is too large to load for its vocabulary; raise the data budget in Preferences");
+                                 "' is too large to load for its vocabulary; raise Data budget (MB) in "
+                                 "Preferences > General");
     RequireNotCancelled(cancel);
 
     if (progress) progress("Building the model and loading the weights", 3, 3);

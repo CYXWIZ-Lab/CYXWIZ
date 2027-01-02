@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-12-22
+last_reviewed: 2027-01-02
 related:
   - ../user-guide/graph-editor/node-properties.md
   - node-dialogs.md
@@ -26,7 +26,7 @@ graph file stores. For the steps of changing settings, see
 With nothing selected it shows **Select a node to edit its properties** and
 the graph in one line: name, node and link counts, and the compile state
 with the first error's node. It also says "Double-click a node to open its
-dialog.", which applies only to the nodes that have a dialog (below).
+dialog, if it has one."; the nodes that have a dialog are listed below.
 
 ## The header
 

@@ -805,7 +805,7 @@ inline ExecutionDeviceContext PrepareExecutionDeviceForRun(
                 FormatActivationFailure(requested_activation) +
                 "). ArrayFire CPU recovery is not qualified (" +
                 recovery_qualification.message +
-                "). Open Preferences > Devices and choose Verify for the requested device. "
+                "). Open File > Preferences > Devices and choose Verify for the requested device. "
                 "Verify the CPU separately for recovery, then train again.");
         }
 

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2027-01-02
 related:
   - loaded-data.md
   - steps-learn-from-train-rows.md
@@ -83,7 +83,7 @@ before loading, for example:
 
 > K-Means: its input (5,111,808 rows) is on disk and needs about 2.0 GB of
 > memory to read, over the data budget of 256 MB. Select fewer columns in
-> Data Input, or raise the data budget in Preferences > Data.
+> Data Input, or raise Data budget (MB) in Preferences > General.
 
 The budget it names is in **Preferences > General > Data**.
 
@@ -111,7 +111,7 @@ A Data Input kept on disk can feed training:
   > Before the Data Loader a table on disk runs only steps that stream
   > (Standard Scaler, Min-Max Scaler, Log Transform, Text Tokenizer with a
   > Word, Whitespace or Character tokenizer or a saved vocabulary, checks);
-  > raise the data budget (Preferences > Data) to load it in memory.
+  > raise Data budget (MB) in Preferences > General to load it in memory.
 
 - **Text labels on disk** (a label column of `no` / `yes`, `cat` / `dog`)
   are numbered in sorted order as in memory and give the same targets for
