@@ -402,14 +402,11 @@ private:
             }
             given = &fitted;
         }
-        if (const auto texts = given->text.find("values"); texts != given->text.end()) {
-            policy->classes = texts->second;
+        policy->classes = CategoryNames(*given);
+        if (given->text.contains("values")) {
             for (size_t i = 0; i < policy->classes.size(); ++i) policy->text_classes.emplace(policy->classes[i], static_cast<int32_t>(i));
         } else if (const auto numbers = given->state.find("values"); numbers != given->state.end()) {
-            for (const double value : numbers->second) {
-                policy->number_classes.emplace(value, static_cast<int32_t>(policy->classes.size()));
-                policy->classes.push_back(fmt::format("{}", value));
-            }
+            for (const double value : numbers->second) policy->number_classes.emplace(value, static_cast<int32_t>(policy->number_classes.size()));
         }
         if (given == &fitted && preparation.fitted) preparation.fitted->push_back(std::move(fitted));
         return policy;
@@ -843,6 +840,14 @@ std::atomic<uint64_t> files_read{0};
 uint64_t FilesReadSoFar() { return files_read; }
 void CountFilesRead() { ++files_read; }
 
+std::vector<std::string> CategoryNames(const FittedStep& step) {
+    if (const auto texts = step.text.find("values"); texts != step.text.end()) return texts->second;
+    std::vector<std::string> names;
+    if (const auto numbers = step.state.find("values"); numbers != step.state.end())
+        for (const double value : numbers->second) names.push_back(fmt::format("{}", value));
+    return names;
+}
+
 PartReaders::PartReaders(std::vector<std::unique_ptr<PartReader>> readers, size_t rows, std::vector<std::unique_ptr<PartReader>> asked)
     : readers_(std::move(readers)), asked_(std::move(asked)), memory_(readers_.size()), rows_(rows) {
     if (rows > std::numeric_limits<uint32_t>::max())
@@ -864,27 +869,47 @@ bool PartReaders::Prepare(PartPreparation preparation) {
     std::vector<PartReader*> left;
     for (const auto* of : {&readers_, &asked_})
         for (const auto& reader : *of) left.push_back(reader.get());
+    const std::vector<PartReader*> in_order = left;
+    std::stable_partition(left.begin(), left.end(), [](const PartReader* reader) { return reader->CanLoseRows(); });
+    std::vector<FittedStep>* const fitted = preparation.fitted;
+    const size_t given = fitted ? fitted->size() : 0;
+    std::vector<size_t> learned_by;  // the place in the list of pins of who added each step after those
+    std::vector<int8_t> staying;  // the rows' parts, once a row was lost
     while (!left.empty()) {
-        const size_t before = left.size();
-        for (auto next = left.begin(); next != left.end();) {
-            const std::vector<std::string> reads = (*next)->Reads();
-            if (!std::all_of(reads.begin(), reads.end(), [&](const std::string& pin) { return prepared.count(pin) > 0; })) {
-                ++next;
-                continue;
-            }
-            if (!(*next)->Prepare(preparation)) return false;
-            const bool known = (*next)->Known();
-            if (!known) unread_.push_back((*next)->Pin().name);
-            prepared.emplace((*next)->Pin().name, known ? *next : nullptr);
-            next = left.erase(next);
-        }
-        if (left.size() == before) {
+        const auto next = std::find_if(left.begin(), left.end(), [&](const PartReader* reader) {
+            const std::vector<std::string> reads = reader->Reads();
+            return std::all_of(reads.begin(), reads.end(), [&](const std::string& pin) { return prepared.count(pin) > 0; });
+        });
+        if (next == left.end()) {
             const std::vector<std::string> reads = left.front()->Reads();
             const auto lacking = std::find_if(reads.begin(), reads.end(), [&](const std::string& pin) { return prepared.count(pin) == 0; });
             throw std::runtime_error("Pin '" + left.front()->Pin().name + "' is made from pin '" + *lacking + "', which the model does not read. Wire '" + *lacking +
                                      "' too, or remove the wires of '" + left.front()->Pin().name + "'.");
         }
+        PartReader& reader = **next;
+        left.erase(next);
+        if (!reader.Prepare(preparation)) return false;
+        if (fitted) learned_by.resize(fitted->size() - given, static_cast<size_t>(std::find(in_order.begin(), in_order.end(), &reader) - in_order.begin()));
+        const bool known = reader.Known();
+        if (!known) unread_.push_back(reader.Pin().name);
+        prepared.emplace(reader.Pin().name, known ? &reader : nullptr);
+        std::string why;  // who takes the rows out of the run says it
+        const std::vector<uint32_t> lost = reader.RowsNotRead(why);
+        if (lost.empty()) continue;
+        if (staying.empty()) {
+            staying.assign(preparation.parts.begin(), preparation.parts.end());
+            staying.resize(rows_, 0);
+        }
+        for (const uint32_t row : lost) staying[row] = -1;
+        preparation.parts = staying;
     }
+    // A model's record lists what its pins learned in their order.
+    std::vector<size_t> places(learned_by.size());
+    std::iota(places.begin(), places.end(), size_t{0});
+    std::stable_sort(places.begin(), places.end(), [&](size_t a, size_t b) { return learned_by[a] < learned_by[b]; });
+    std::vector<FittedStep> steps;
+    for (const size_t at : places) steps.push_back(std::move((*fitted)[given + at]));
+    for (size_t i = 0; i < steps.size(); ++i) (*fitted)[given + i] = std::move(steps[i]);
     return true;
 }
 

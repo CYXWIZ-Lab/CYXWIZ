@@ -127,6 +127,25 @@ size_t TakeOutRowsNotRead(const PartReaders& readers, std::vector<int8_t>& parts
     return left;
 }
 
+void RefuseRowsWithoutSteps(const PartReaders& readers, const std::vector<std::string>& pins, std::span<const int8_t> parts) {
+    std::vector<int32_t> lengths;
+    for (const std::string& pin : pins) {
+        const PartReader* reader = readers.Find(pin);
+        if (!reader || !reader->Format().steps || std::find(readers.Unread().begin(), readers.Unread().end(), pin) != readers.Unread().end()) continue;
+        size_t empty = 0, first_empty = 0;
+        ForEveryRow(parts.size(), [&](size_t first, const BatchRows& rows) {
+            lengths.resize(rows.rows.size());
+            reader->Lengths(rows, lengths.data());
+            for (size_t i = 0; i < lengths.size(); ++i)
+                if (lengths[i] <= 0 && parts[first + i] >= 0 && parts[first + i] <= 2 && empty++ == 0) first_empty = first + i;
+        });
+        if (empty > 0)
+            throw std::runtime_error("Pin '" + pin + "': " + std::to_string(empty) + (empty == 1 ? " row holds" : " rows hold") +
+                                     " nothing to read, such as an empty list or a text of spaces, first row " + std::to_string(first_empty) +
+                                     ". Leave such rows out before the Data Split (a SQL Query step can), or fix the file.");
+    }
+}
+
 PinsBatcher::PinsBatcher(PinsSource source)
     : table_(std::move(source.table)),
       parts_(std::move(source.parts)),
@@ -224,7 +243,7 @@ bool PinsBatcher::LeaveOutRowsNotRead() {
 void PinsBatcher::TellRun(TrainingConfiguration& config) const {
     for (auto& [name, sounds] : config.loader_pins.sounds) {
         const PartReader* const reader = prepared_ ? readers_.Find(name) : nullptr;
-        const PartReader::TimeOfRows time = reader ? reader->Time() : PartReader::TimeOfRows{};
+        const PartReader::TimeOfRows time = reader ? reader->Time(parts_) : PartReader::TimeOfRows{};
         if (time.rate <= 0) continue;
         if (sounds.shortest == 0)  // Compile, which says it, did not know the rate
             if (const std::string warning = EmptyMelBandsWarning(sounds.features, time.rate); !warning.empty()) spdlog::warn("{}", warning);
@@ -256,7 +275,7 @@ std::vector<FittedStep> PinsBatcher::PrepareFittedSteps(const std::vector<Fitted
     whole(readers_.Prepare(preparation));
     const bool fewer = LeaveOutRowsNotRead();
     if (check_) check_(readers_, parts_);
-    RefuseRowsWithoutSteps();
+    RefuseRowsWithoutSteps(readers_, pins_, parts_);
     // What only the order of the Train rows reads is no part of the model: a
     // run that goes on from another's checkpoint may number it itself, and a
     // value no Train row has is of no account.
@@ -275,24 +294,6 @@ std::vector<FittedStep> PinsBatcher::PrepareFittedSteps(const std::vector<Fitted
     PassOver(passed_);
     prepared_ = true;
     return steps_;
-}
-
-// A loss that reads the lengths divides by a batch's real steps on the device
-// and reads nothing back, and a recurrent layer ends a row at its last step.
-void PinsBatcher::RefuseRowsWithoutSteps() const {
-    std::vector<int32_t> lengths;
-    for (const std::string& pin : pins_) {
-        const PartReader& reader = *readers_.Find(pin);
-        if (!reader.Format().steps) continue;
-        ForEveryRow(parts_.size(), [&](size_t first, const BatchRows& rows) {
-            lengths.resize(rows.rows.size());
-            reader.Lengths(rows, lengths.data());
-            for (size_t i = 0; i < lengths.size(); ++i)
-                if (lengths[i] <= 0 && parts_[first + i] >= 0 && parts_[first + i] <= 2)
-                    throw std::runtime_error("Pin '" + pin + "': row " + std::to_string(first + i) +
-                                             " is empty, and every row needs at least one step. Remove such rows with a step.");
-        });
-    }
 }
 
 void PinsBatcher::ReadRowFacts() {

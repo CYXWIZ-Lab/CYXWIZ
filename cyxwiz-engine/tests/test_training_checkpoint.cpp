@@ -1085,6 +1085,17 @@ void TestResumePlan(const fs::path& work) {
         const auto other = cyxwiz::CheckResumePlan(saved, plan, now, plan);
         Check(same.refusal.empty() && other.refusal.find("are not those the checkpoint's run read") != std::string::npos,
               "a folder is compared by its files (" + same.refusal + " | " + other.refusal + ")");
+        // A table that names them is compared as the file it is, too.
+        const std::string table = data_file.string();
+        const auto named = [&table] { return cyxwiz::WithFolderFingerprints(cyxwiz::DataFilesManifestJson({{"clips", table}}), {{"clips", "ab12"}}); };
+        cyxwiz::RunIdentity saved_table, table_now;
+        saved_table.dataset_manifest_json = table_now.dataset_manifest_json = named();
+        const auto untouched = cyxwiz::CheckResumePlan(saved_table, plan, table_now, plan);
+        fs::last_write_time(data_file, fs::last_write_time(data_file) + std::chrono::seconds(2));
+        table_now.dataset_manifest_json = named();
+        const auto rewritten = cyxwiz::CheckResumePlan(saved_table, plan, table_now, plan);
+        Check(untouched.refusal.empty() && rewritten.refusal.find("was rewritten since the checkpoint") != std::string::npos,
+              "a table whose cells name files is compared by both (" + untouched.refusal + " | " + rewritten.refusal + ")");
         // What an Engine before folder fingerprints saved: no record at all
         // (the folder was the run's only data), the other inputs' files
         // without the folder, or the Data Input's file path in its place.

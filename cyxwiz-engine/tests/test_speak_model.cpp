@@ -829,6 +829,11 @@ void TestSpeakRefusals(const fs::path& root) {
     Made alone_made(voices);
     for (auto& step : alone_made.state.preparation.fitted_steps)
         if (step.kind == cyxwiz::kCategoryValues) step.text["values"] = {"ann"};
+    Made numbered(voices);  // a column of whole numbers keeps them as numbers
+    for (auto& step : numbered.state.preparation.fitted_steps)
+        if (step.kind == cyxwiz::kCategoryValues) step.text.clear(), step.state["values"] = {225, 226, 227};
+    const auto by_number = SpeakModel::Load(numbered.Save(root));
+    Check(by_number->Speak("cat", "226").mel == three->Speak("cat", "bob").mel, "a speaker that is a number is asked for by it");
     const auto alone = SpeakModel::Load(alone_made.Save(root));
     Check(alone->Speak("cat", "").mel == alone->Speak("cat", "ann").mel, "one speaker needs no choice");
 

@@ -887,6 +887,29 @@ void TestKeptFormats() {
     Check(own, "nor are those of a table that is gone");
 }
 
+// Cells no step fills in and no offer of Train names: Compile says them.
+void TestEmptyCells() {
+    Model m = PictureWithText();
+    m.g.Node(m.g.loader).parameters[cyxwiz::kPinsParameter] = "picture: tile(p); text: text(note); Labels: category(*label)";
+    Refused(m, "Loader", "missing values (empty cells or NaN), which training does not use: feature 'note' ", "a text column with empty cells");
+
+    std::vector<std::optional<double>> numbers(kRows, 1.0);
+    std::vector<std::optional<std::string>> texts(kRows, "ab");
+    const auto problem_of = [&](const std::string& pins, const std::string& wired) {
+        Model of = On(pins);
+        const int read = wired == "x" ? of.OnPin("x", T::Dense, "Hidden", {{"units", "2"}}) : of.After(of.OnPin("t", T::Embedding, "Characters", kEmbedding), T::GlobalAvgPool, "Read");
+        of.Loss(T::MSELoss, "Error", of.After(read, T::Dense, "Out", {{"units", "1"}}), "y");
+        const auto compiled = Compiled(of);
+        const auto table = TableOf({{"a", Reals(numbers)}, {"t", Texts(texts)}, {"y", Reals(std::vector<std::optional<double>>(kRows, 0.5))}, {"label", Texts(std::vector<std::optional<std::string>>(kRows, "cat"))}});
+        return Errors(compiled) + cyxwiz::PinFormatsOf(compiled, table, "label")->problem;
+    };
+    numbers[3] = std::nullopt;
+    Check(problem_of("x: numbers(a); y: numbers(y)", "x").empty(), "empty numbers are left to the offer of Train, which fills them: " + problem_of("x: numbers(a); y: numbers(y)", "x"));
+    texts[4] = "  ";
+    const std::string spaces = problem_of("t: text(t); y: numbers(y)", "t");
+    Check(Has(spaces, "Pin 't': 1 row holds nothing to read") && Has(spaces, "first row 4"), "a text of spaces alone is refused before the run: " + spaces);
+}
+
 void TestRefusals() {
     const auto with = [](Model m, const std::string& pins) {
         m.g.Node(m.g.loader).parameters[cyxwiz::kPinsParameter] = pins;
@@ -1028,6 +1051,7 @@ int main() {
         TestShown();
         TestKeptFormats();
         TestExport();
+        TestEmptyCells();
         TestRefusals();
         TestLoaderSettings();
     } catch (const std::exception& e) {

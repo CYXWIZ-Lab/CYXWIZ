@@ -208,6 +208,9 @@ public:
     // After Prepare: the rows it cannot give, ascending, and in `why` what keeps
     // the first of them from being read. They leave their part of the split.
     virtual std::vector<uint32_t> RowsNotRead(std::string& /*why*/) const { return {}; }
+    // Whether that can be. It is then prepared before those that read every
+    // row, which learn of the rows that stay.
+    virtual bool CanLoseRows() const { return false; }
     // After Prepare: what tells that a file its cells name has changed (SHA-256
     // over each one's path, size and time), for a run that is resumed. Empty:
     // it reads the table alone.
@@ -217,12 +220,13 @@ public:
 
     // After Prepare, of rows that last: `rate` samples a second, `step` of them
     // from one step to the next, and in samples the shortest and the longest
-    // there is. Zero: its rows are no time, or how long they are is not known.
+    // of the rows that `parts` has in a part (PartPreparation::parts). Zero: its
+    // rows are no time, or how long they are is not known.
     struct TimeOfRows {
         int rate = 0, step = 0;
         int64_t shortest = 0, longest = 0;
     };
-    virtual TimeOfRows Time() const { return {}; }
+    virtual TimeOfRows Time(std::span<const int8_t> /*parts*/) const { return {}; }
     // After Prepare, by row: how many seconds it lasts, which is its length for
     // an order that reads the rows' lengths. Empty: its steps are.
     virtual std::vector<float> Seconds() const { return {}; }
@@ -331,6 +335,8 @@ std::unique_ptr<PartReader> MakeNumberListReader(const PartSource& source);
 
 // The step a Category pin fits (fitted_step.h): its values by class number.
 inline constexpr const char* kCategoryValues = "category_values";
+// The values of such a step as they are shown, by class number.
+std::vector<std::string> CategoryNames(const FittedStep& step);
 // The step of a pin of every number column: their names, in the order the model
 // learned them by. A table's Data keeps its own (table_feature_order.h).
 inline constexpr const char* kNumberColumns = "number_columns";
