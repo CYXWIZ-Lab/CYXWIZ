@@ -3549,6 +3549,47 @@ TEST_CASE("The program and its libraries are opened to jobs once", "[closed_in]"
     fs::remove_all(folder);
 }
 
+// NOGDI takes it out of Windows's own headers, for the screen's mode that it can have
+extern "C" __declspec(dllimport) HDESK WINAPI CreateDesktopW(LPCWSTR, LPCWSTR, void*, DWORD, ACCESS_MASK, LPSECURITY_ATTRIBUTES);
+
+// The rights on it, as Windows writes them
+static std::string RightsOn(HANDLE desktop) {
+    PSECURITY_DESCRIPTOR rights = nullptr;
+    REQUIRE(GetSecurityInfo(desktop, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, nullptr, &rights) == 0);
+    char* text = nullptr;
+    REQUIRE(ConvertSecurityDescriptorToStringSecurityDescriptorA(rights, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &text, nullptr));
+    const std::string all = text;
+    LocalFree(text);
+    LocalFree(rights);
+    return all;
+}
+
+TEST_CASE("The programs of jobs may start on a desktop without a screen", "[closed_in]") {
+    const auto station = GetProcessWindowStation();
+    const auto screens = RightsOn(station);
+    cyxwiz::servernode::core::OpenProgramToJobs(CYXWIZ_NODE_JOB);
+    if (screens.find(";;;AC)") != std::string::npos) CHECK(RightsOn(station) == screens);  // Windows opens it to every container
+
+    // As a node has it that was started over SSH: for everyone, which does not count containers
+    SECURITY_ATTRIBUTES everyone{sizeof(everyone)};
+    REQUIRE(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;WD)", SDDL_REVISION_1, &everyone.lpSecurityDescriptor, nullptr));
+    const auto without = CreateWindowStationW(nullptr, 0, WINSTA_ALL_ACCESS | READ_CONTROL | WRITE_DAC, &everyone);
+    if (without) REQUIRE(SetProcessWindowStation(without));  // else this program was started so itself
+    std::string rights, again;  // on a desktop of its own
+    std::thread([&] {  // a desktop belongs to a thread
+        const auto desktop = CreateDesktopW(L"cyxwiz_test", nullptr, nullptr, 0, GENERIC_ALL, &everyone);
+        if (!desktop || !SetThreadDesktop(desktop)) return;
+        cyxwiz::servernode::core::OpenProgramToJobs(CYXWIZ_NODE_JOB);
+        rights = RightsOn(desktop);
+        cyxwiz::servernode::core::OpenProgramToJobs(CYXWIZ_NODE_JOB);
+        again = RightsOn(desktop);
+    }).join();
+    SetProcessWindowStation(station);
+    INFO(rights);
+    CHECK(rights.find("S-1-15-3-") != std::string::npos);  // a capability
+    CHECK(again == rights);
+}
+
 TEST_CASE("The node tries the program of jobs", "[job_program][closed_in]") {
     namespace fs = std::filesystem;
     const DataDir own(fs::temp_directory_path() / ("cyxwiz_tried_" + std::to_string(std::random_device{}())));

@@ -29,6 +29,7 @@
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "mincore.lib")  // DeriveCapabilitySidsFromName
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "user32.lib")
 #pragma comment(lib, "userenv.lib")
 #endif
 
@@ -85,12 +86,18 @@ const std::string& JobCapability() {
     return sid;
 }
 
-// The rights on a file or folder: `acl` belongs to `memory`
+// The rights on a file or folder, or on a desktop: `acl` belongs to `memory`
 struct Rights {
     explicit Rights(const fs::path& path) {
         PSECURITY_DESCRIPTOR descriptor = nullptr;
         error = GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &acl,
                                       nullptr, &descriptor);
+        memory.reset(descriptor);
+    }
+    explicit Rights(HANDLE desktop) {
+        PSECURITY_DESCRIPTOR descriptor = nullptr;
+        error = GetSecurityInfo(desktop, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &acl, nullptr,
+                                &descriptor);
         memory.reset(descriptor);
     }
     // Whether one of them gives all of `wanted` to one of these
@@ -126,6 +133,20 @@ bool IsContainer(PSID sid) {
            *GetSidSubAuthority(sid, 0) == SECURITY_APP_PACKAGE_BASE_RID;
 }
 
+// What is on `acl` and one right more, which belongs to `owned`. Returns Windows's error.
+DWORD OneMore(PACL acl, PSID to, DWORD rights, DWORD inheritance, std::unique_ptr<void, Free>& owned) {
+    EXPLICIT_ACCESSW entry{};
+    entry.grfAccessPermissions = rights;
+    entry.grfAccessMode = GRANT_ACCESS;
+    entry.grfInheritance = inheritance;
+    entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    entry.Trustee.ptstrName = static_cast<wchar_t*>(to);
+    PACL with = nullptr;
+    const DWORD error = SetEntriesInAclW(1, &entry, acl, &with);
+    owned.reset(with);
+    return error;
+}
+
 // Gives a right on a file or folder, and on what is in it by `inheritance`. Returns Windows's error.
 DWORD Give(const fs::path& path, PSID to, DWORD rights, DWORD inheritance) {
     const Rights before(path);
@@ -140,17 +161,31 @@ DWORD Give(const fs::path& path, PSID to, DWORD rights, DWORD inheritance) {
             DeleteAce(before.acl, i);
         }
     }
-    EXPLICIT_ACCESSW entry{};
-    entry.grfAccessPermissions = rights;
-    entry.grfAccessMode = GRANT_ACCESS;
-    entry.grfInheritance = inheritance;
-    entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-    entry.Trustee.ptstrName = static_cast<wchar_t*>(to);
-    PACL with = nullptr;
-    if (const DWORD error = SetEntriesInAclW(1, &entry, before.acl, &with)) return error;
-    const std::unique_ptr<void, Free> owned(with);
+    std::unique_ptr<void, Free> with;
+    if (const DWORD error = OneMore(before.acl, to, rights, inheritance, with)) return error;
     return SetNamedSecurityInfoW(const_cast<wchar_t*>(path.c_str()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr,
-                                 nullptr, with, nullptr);
+                                 nullptr, static_cast<PACL>(with.get()), nullptr);
+}
+
+// Each program with user32 in it, as the compute libraries have, asks for the desktop it starts
+// on, and ends when it may not. Windows opens that of a person's screen to every container, and
+// not the one without a screen that a node has when it was started over SSH or by a task.
+void OpenDesktopTo(PSID jobs, PSID every_container) {
+    const auto open = [&](HANDLE desktop, DWORD asks) {
+        const Rights before(desktop);
+        if (!before.error && !before.acl) return;  // all may use it
+        if (before.Allow(asks, {jobs, every_container})) return;
+        std::unique_ptr<void, Free> with;
+        DWORD error = before.error;
+        if (!error) error = OneMore(before.acl, jobs, asks, NO_INHERITANCE, with);
+        if (!error) {
+            error = SetSecurityInfo(desktop, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                                    static_cast<PACL>(with.get()), nullptr);
+        }
+        if (error) spdlog::warn("The programs of jobs may not start on the desktop of this node: {}", Words(error));
+    };
+    open(GetProcessWindowStation(), WINSTA_READATTRIBUTES);
+    open(GetThreadDesktop(GetCurrentThreadId()), DESKTOP_READOBJECTS);
 }
 
 std::vector<fs::path> LoadedLibraries() {
@@ -241,6 +276,7 @@ std::vector<fs::path> OpenProgramToJobs(const fs::path& program) {
         }
     };
 
+    OpenDesktopTo(jobs.get(), every_container.get());
     open(program);
     std::set<fs::path> folders{program.parent_path()};
     for (const auto& library : LoadedLibraries()) {
