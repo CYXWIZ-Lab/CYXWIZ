@@ -493,7 +493,13 @@ int main(int argc, char** argv) {
         std::_Exit(9);
     }
     if (does == "an unknown failure") SayEnd(nodejob::Ended::FAILED, 4711);
-    if (does == "says no more") std::fclose(stdout);
+    if (does == "says no more") {
+#ifdef _WIN32
+        std::fclose(stdout);
+#else
+        shutdown(STDOUT_FILENO, SHUT_WR);  // what it hears comes by the same socket, which stays open
+#endif
+    }
     if (does.rfind("model", 0) != 0) StayForever();
 
     SayEnd(nodejob::Ended::FINISHED);

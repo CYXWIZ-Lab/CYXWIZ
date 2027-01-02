@@ -367,10 +367,10 @@ void NodeMetadataRegistry::Initialize() {
     // Load template nodes from JSON files: resources/ beside the executable
     // (never the working folder, which a script run moves).
     const std::filesystem::path templates_path = core::ExecutableDirectory() / "resources" / "node_templates";
-    std::error_code not_open;  // the program of a node's job may be kept from looking there
-    if (std::filesystem::is_directory(templates_path, not_open)) {
-        LoadTemplates(templates_path.string());
-    }
+    // The program of a node's job may be kept from looking there. On Linux it still hears that the folder is there.
+    std::error_code not_open;
+    const std::filesystem::directory_iterator look(templates_path, not_open);
+    if (!not_open) LoadTemplates(templates_path.string());
 
     // Apply owner/support/lane truth after optional resource templates are in
     // the registry so generated inventory covers both sources consistently.
