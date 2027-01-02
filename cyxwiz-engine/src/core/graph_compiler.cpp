@@ -5784,6 +5784,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
     // checking whether config.issues contains any Error-level entries.
     const gui::MLNode* dataset_node = FindTrainingDataInput(nodes, links);
     std::shared_ptr<arrow::Schema> tabular_schema;
+    std::string requested_label_col;
     timing("dataset_topology");
     const std::unordered_set<int> dataset_reachable =
         dataset_node
@@ -6118,7 +6119,7 @@ TrainingConfiguration GraphCompiler::CompileRun(
             ? cat_it_lbl->second : std::string();
         const bool labels_from_structure = GraphCategoryLabelsFromStructure(cat_str);
 
-        const std::string requested_label_col = RequestedLabelColumn(*dataset_node, nodes, data_path);
+        requested_label_col = RequestedLabelColumn(*dataset_node, nodes, data_path);
 
         if (auto arrow_dataset = GraphArrowDataset(config.dataset_name)) {
             tabular_schema = arrow_dataset->GetSchema();
@@ -6781,13 +6782,25 @@ TrainingConfiguration GraphCompiler::CompileRun(
         AnalyzeMetricLearningGraphContract(config.graph_plan);
     config.bert_encoder_graph =
         AnalyzeBertEncoderGraphContract(config.graph_plan);
+    const auto& bert = config.bert_encoder_graph;
+    auto& batch = config.sequence_batch;
+    // The saved BERT token classifier names its aligned tags through the
+    // Label column. Honor the training split's override even before the
+    // table loads. Explicit sequence mappings and ordinary NER keep their
+    // own tag selection (including the default ner_tags).
+    if (bert.supported && bert.task == BertEncoderTask::TokenClassification &&
+        bert.input_kind == BertEncoderInputKind::TokenIds && batch.enabled && !batch.create_causal_lm_targets &&
+        !batch.token_column.empty() && batch.tag_column.empty() && batch.target_column.empty() &&
+        !requested_label_col.empty() &&
+        std::any_of(config.graph_plan.nodes.begin(), config.graph_plan.nodes.end(),
+                    bert_encoder_contract_detail::DeclaresBertStyle)) {
+        batch.tag_column = requested_label_col;
+    }
     // A prepared BERT classification table has one label per row. The
     // starter's logical token_ids pin otherwise selects the token-tagging
     // batcher, which asks for an unrelated ner_tags column. Only take this
     // route for the ordered, wide token layout the Arrow loaders consume.
     bool prepared_bert_table = false;
-    const auto& bert = config.bert_encoder_graph;
-    auto& batch = config.sequence_batch;
     if (dataset_node && tabular_schema && bert.supported &&
         bert.task == BertEncoderTask::SequenceClassification && bert.input_kind == BertEncoderInputKind::TokenIds &&
         batch.enabled && batch.batch_first && !batch.create_causal_lm_targets &&

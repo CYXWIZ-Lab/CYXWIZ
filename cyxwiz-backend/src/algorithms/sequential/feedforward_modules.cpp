@@ -155,20 +155,8 @@ std::string TimeDistributedDenseModule::GetName() const {
 // EmbeddingModule Implementation
 // ============================================================================
 //
-// The backend's EmbeddingLayer reads indices as int32, but CyxWiz's
-// IBatcher / training pipeline ships every tensor as float32 (for
-// uniformity with Dense/Conv/etc.). We bridge the type gap here by
-// building an int32 Tensor on every forward pass whose values are the
-// rounded floats from the upstream batch. This is the cost of dropping
-// Embedding into an otherwise float-only graph — worth it, since the
-// alternative (dual-typing the whole batching layer) is much bigger.
-//
-// Shape contract:
-//   Forward input:  [batch, seq_len]                float, integer values
-//   Forward output: [batch, seq_len, embedding_dim] float
-//
-// A Flatten module after this produces [batch, seq_len * embedding_dim]
-// which is what a Dense layer head expects.
+// EmbeddingLayer takes Int32 indices. Accept integer batches and exact
+// integer-valued Float32 IDs from table loaders, preserving token order.
 
 EmbeddingModule::EmbeddingModule(size_t num_embeddings, size_t embedding_dim,
                                  int padding_idx, float max_norm)
@@ -205,6 +193,7 @@ EmbeddingModule::EmbeddingModule(size_t num_embeddings, size_t embedding_dim,
 }
 
 Tensor EmbeddingModule::Forward(const Tensor& input) {
+    layer_->InvalidateForward();
 
     // Convert [batch, seq_len] token IDs to int32. Most production batchers
     // still carry token IDs as float32, while sequence/synthetic paths use
@@ -224,6 +213,9 @@ Tensor EmbeddingModule::Forward(const Tensor& input) {
         total *= d;
     }
 
+    if (total > static_cast<size_t>(std::numeric_limits<int>::max()) / embedding_dim_) {
+        throw std::invalid_argument("EmbeddingModule: output exceeds the device index range");
+    }
     const DataType dtype = input.GetDataType();
     if (dtype != DataType::Float32 && dtype != DataType::Int32 && dtype != DataType::Int64) {
         throw std::runtime_error(
@@ -235,13 +227,21 @@ Tensor EmbeddingModule::Forward(const Tensor& input) {
         // vocabulary. One scalar comes back; the offending id is looked up
         // only when the check fails.
         const af::array ids = input.GetRowMajorFlatArray();
-        const double vocab_max = static_cast<double>(num_embeddings_) - 1.0;
+        double vocab_max = static_cast<double>(num_embeddings_) - 1.0;
+        if (dtype == DataType::Float32) {
+            // AF compares a scalar at the array's precision. Rounding up above
+            // 2^24 would otherwise let an out-of-range ID reach the lookup.
+            const float bound = static_cast<float>(vocab_max);
+            if (bound > vocab_max) vocab_max = std::nextafter(bound, 0.0f);
+        }
         af::array invalid = (ids < 0.0) || (ids > vocab_max);
         if (dtype == DataType::Float32) {
             invalid = invalid || af::isNaN(ids) || af::isInf(ids) || (af::trunc(ids) != ids);
         }
-        const af::array first_bad = af::where(af::flat(invalid));
-        if (first_bad.elements() > 0) {
+        // A scalar reduction suffices for a valid batch. Compiling the
+        // scan kernels and building a list of positions is only useful on error.
+        if (af::anyTrue<bool>(invalid)) {
+            const af::array first_bad = af::where(af::flat(invalid));
             const Tensor position = Tensor::FromRowMajorFlatArray(first_bad(0), {1});
             const unsigned at = static_cast<unsigned>(position.ReadData<int64_t>()[0]);  // af::where: u32 -> Int64
             // Read in the device's precision: .as(f64) throws on devices
@@ -498,13 +498,19 @@ TiedOutputProjectionModule::TiedOutputProjectionModule(EmbeddingModule& embeddin
 }
 
 Tensor TiedOutputProjectionModule::Forward(const Tensor& input) {
+    cached_input_ = Tensor();
     const auto& shape = input.Shape();
     const size_t width = embedding_.EmbeddingDim();
     const size_t vocab = embedding_.NumEmbeddings();
     if (input.GetDataType() != DataType::Float32 || shape.size() != 3 || shape[2] != width) {
         throw std::runtime_error("TiedOutputProjection: input must be Float32 [batch, seq_len, embedding_dim]");
     }
-    cached_input_ = input;
+    // Both the activations and the expanded logits must be device-indexable.
+    constexpr size_t limit = (std::numeric_limits<int>::max)();
+    if (!shape[0] || !shape[1] || shape[0] > limit / shape[1] / width ||
+        shape[0] > limit / shape[1] / vocab) {
+        throw std::invalid_argument("TiedOutputProjection: expected nonempty, indexable input and output");
+    }
     try {
         const af::array x = input.GetSemanticArray();
         const dim_t rows = static_cast<dim_t>(shape[0] * shape[1]);
@@ -516,7 +522,10 @@ Tensor TiedOutputProjectionModule::Forward(const Tensor& input) {
         }
         logits = af::moddims(logits, af::dim4(x.dims(0), x.dims(1), static_cast<dim_t>(vocab)));
         logits.eval();
-        return Tensor::FromSemanticArray(logits, {shape[0], shape[1], vocab});
+        auto result = Tensor::FromSemanticArray(logits, {shape[0], shape[1], vocab});
+        // Keep the device activation only after a successful projection.
+        cached_input_ = Tensor::FromSemanticArray(x, shape);
+        return result;
     } catch (const af::exception& e) {
         throw std::runtime_error(std::string("TiedOutputProjectionModule::Forward failed on the ArrayFire device: ") + e.what());
     }
@@ -526,25 +535,35 @@ Tensor TiedOutputProjectionModule::Backward(const Tensor& grad_output) {
     const auto& shape = cached_input_.Shape();
     const size_t width = embedding_.EmbeddingDim();
     const size_t vocab = embedding_.NumEmbeddings();
-    if (grad_output.Shape() != std::vector<size_t>{shape[0], shape[1], vocab}) {
-        throw std::runtime_error("TiedOutputProjection: backward shape does not match forward");
+    if (shape.size() != 3) {
+        throw std::runtime_error("TiedOutputProjection: backward requires a successful forward");
+    }
+    if (grad_output.GetDataType() != DataType::Float32 ||
+        grad_output.Shape() != std::vector<size_t>{shape[0], shape[1], vocab}) {
+        throw std::runtime_error("TiedOutputProjection: expected a Float32 gradient matching the forward output");
     }
     try {
         const dim_t rows = static_cast<dim_t>(shape[0] * shape[1]);
         const af::array dy = af::moddims(grad_output.GetSemanticArray(), rows, static_cast<dim_t>(vocab));
-        const af::array x = af::moddims(cached_input_.GetSemanticArray(), rows, static_cast<dim_t>(width));
         const af::array weight = embedding_.GetLayer().GetWeight().GetSemanticArray();
-        af::array dweight = cyxwiz::DeviceMatMul(dy, x, AF_MAT_TRANS);  // [vocab, width]
-        af::array dx = af::moddims(cyxwiz::DeviceMatMul(dy, weight), cached_input_.GetSemanticArray().dims());
-        dweight.eval();
+        const auto dims = af::dim4(static_cast<dim_t>(shape[0]), static_cast<dim_t>(shape[1]), static_cast<dim_t>(width));
+        af::array dx = af::moddims(cyxwiz::DeviceMatMul(dy, weight), dims);
         dx.eval();
+        auto result = Tensor::FromSemanticArray(dx, shape);
         if (use_bias_) {
             af::array db = af::flat(af::sum(dy, 0));
             db.eval();
             grad_bias_ = Tensor::FromSemanticArray(db, {vocab});
         }
-        embedding_.GetLayer().AddPendingWeightGradient(Tensor::FromSemanticArray(dweight, {vocab, width}));
-        return Tensor::FromSemanticArray(dx, shape);
+        // A frozen lookup never consumes a pending table gradient. Its
+        // hidden-state gradient and the projection bias still train.
+        if (!embedding_.GetLayer().IsFrozen()) {
+            const af::array x = af::moddims(cached_input_.GetSemanticArray(), rows, static_cast<dim_t>(width));
+            af::array dweight = cyxwiz::DeviceMatMul(dy, x, AF_MAT_TRANS);
+            dweight.eval();
+            embedding_.GetLayer().AddPendingWeightGradient(Tensor::FromSemanticArray(dweight, {vocab, width}));
+        }
+        return result;
     } catch (const af::exception& e) {
         throw std::runtime_error(std::string("TiedOutputProjectionModule::Backward failed on the ArrayFire device: ") + e.what());
     }
@@ -558,9 +577,11 @@ std::map<std::string, Tensor> TiedOutputProjectionModule::GetParameters() {
 void TiedOutputProjectionModule::SetParameters(const std::map<std::string, Tensor>& params) {
     const auto it = params.find("bias");
     if (use_bias_ && it != params.end()) {
-        if (it->second.Shape() != std::vector<size_t>{embedding_.NumEmbeddings()}) {
-            throw std::invalid_argument("TiedOutputProjection bias must be [num_embeddings]");
+        if (it->second.GetDataType() != DataType::Float32 ||
+            it->second.Shape() != std::vector<size_t>{embedding_.NumEmbeddings()}) {
+            throw std::invalid_argument("TiedOutputProjection bias must be Float32 [num_embeddings]");
         }
+        cached_input_ = Tensor();
         bias_ = it->second;
     }
 }

@@ -21,6 +21,21 @@ Use one integer column per step, in order, and one class per row. Keep the start
 
 The generated PyCyxWiz programs take prepared Int32 batches. For each training batch pass token IDs shaped `[batch, steps]` and labels shaped `[batch]` for the sequence classifier or `[batch, steps]` for the token classifier. The wide CSV layout above is for the Engine sequence classifier only.
 
+## Training the token classifier on aligned tags
+
+Use a tabular CSV with one sequence per row. Separate tokens and tags with spaces. Choose `tag_ids` as the label and keep the starter's token column `token_ids`.
+
+```csv
+token_ids,tag_ids
+oak ash elm,B-TREE I-TREE O
+elm birch,B-WOOD I-WOOD
+ash,O
+```
+
+This snippet illustrates the row format. Each token needs one tag. The sequence loader builds its word and tag vocabularies from the training split. Include every class in that split and match the classifier width to the class count (five by default). An explicit tag column wins. Otherwise the token classifier uses the selected label from the training split or Data Input.
+
+Supply the learned word IDs to the exported ONNX model as Int32 rows of the trained length (eight by default). Right-pad shorter rows with ID zero. The output contains one score vector per position. Use the original lengths to skip padded positions when decoding.
+
 ## Scope Reminder
 
 Task 51 covers tested BERT-style encoder graph contracts, metadata, export/import, packaged text inference contract, and fail-closed unsupported features. These examples do not claim pretrained BERT checkpoint compatibility, HuggingFace loading, token_type/segment IDs, or GPU transformer kernels.
