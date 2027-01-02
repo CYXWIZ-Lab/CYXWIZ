@@ -368,15 +368,15 @@ private:
 
     void GiveRows(Run& run, uint64_t first_step) {
         const uint64_t every = job_.checkpoint_steps;
-        const uint64_t steps = std::min(every - (first_step - 1) % every, job_.Steps() + 1 - first_step);
+        const uint64_t given = std::min(every - (first_step - 1) % every, job_.Steps() + 1 - first_step);
         wire::StageMessage message;
         auto* work = message.mutable_work();
         work->set_first_step(first_step);
-        work->set_steps(steps);
+        work->set_steps(given);
         auto* lease = work->add_leases();
         lease->mutable_chunk()->set_local_path(job_.part);
         lease->set_row_offset((first_step - 1) * job_.batch);
-        lease->set_rows(std::min(steps * job_.batch, job_.rows - lease->row_offset()));
+        lease->set_rows(std::min(given * job_.batch, job_.rows - lease->row_offset()));
         Write(run, 0, message);
     }
 
