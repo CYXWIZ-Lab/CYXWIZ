@@ -14,6 +14,7 @@
 #include <cyxwiz/cyxwiz.h>
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/basic_file_sink.h>
+#include <spdlog/pattern_formatter.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include "core/runtime_log_sink.h"
 #include "core/arrayfire_backend_discovery_isolation.h"
@@ -33,7 +34,11 @@
 #include <fstream>
 #ifdef _WIN32
 #include "windows_dll_search.h"
+#include <io.h>
+#include <sys/stat.h>
+#include <spdlog/sinks/ostream_sink.h>
 #endif
+#include <chrono>
 #include <iostream>
 #include <filesystem>
 #include <map>
@@ -44,6 +49,23 @@
 #include <vector>
 
 namespace {
+
+spdlog::sink_ptr ConsoleOutput() {
+#ifdef _WIN32
+    // The Windows colour sink issues a separate WriteFile even for each
+    // debug line redirected to disk. Batch those through the CRT instead.
+    // Terminals, pipes and launches without a CRT console keep their sink.
+    const int fd = _fileno(stdout);
+    struct _stat64 status{};
+    if (fd >= 0 && _fstat64(fd, &status) == 0 && (status.st_mode & _S_IFMT) == _S_IFREG) {
+        auto output = std::make_shared<spdlog::sinks::ostream_sink_mt>(std::cout);
+        output->set_formatter(std::make_unique<spdlog::pattern_formatter>(
+            spdlog::pattern_time_type::local, "\n"));  // CRT supplies CRLF
+        return output;
+    }
+#endif
+    return std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
+}
 
 void SetLaunchCwdEnv(const std::filesystem::path& cwd) {
 #ifdef _WIN32
@@ -191,32 +213,46 @@ int RunPackageSmoke() {
 } // namespace
 
 int main(int argc, char** argv) {
+    using StartupClock = std::chrono::steady_clock;
+    const auto started = StartupClock::now();
+    const auto exe_dir = cyxwiz::core::ExecutableDirectory();
+    const auto runtime_root = cyxwiz::ActiveRuntimeRootFromEnvironment();
+    cyxwiz::runtime::ActiveRuntime checked_runtime;
     cyxwiz::runtime::RuntimeOperationLock engine_ownership;
     std::string ownership_error;
     if (!cyxwiz::runtime::AcquirePackagedEngineOwnership(
-            cyxwiz::core::ExecutableDirectory() / cyxwiz::runtime::CurrentEngineExecutableName(),
-            cyxwiz::ActiveRuntimeRootFromEnvironment(), engine_ownership, ownership_error)) {
+            exe_dir / cyxwiz::runtime::CurrentEngineExecutableName(),
+            runtime_root, engine_ownership, ownership_error, &checked_runtime)) {
         std::cerr << "CyxWiz Engine launch is blocked: " << ownership_error << '\n';
         return 78;
     }
+    const auto owned = StartupClock::now();
 #ifdef _WIN32
+    // Ownership has just resolved and validated this installed runtime.
+    // Keep the same lock and snapshot through DLL setup. Direct launches
+    // without an active runtime environment retain their original behavior.
+    // The async future joins on exit before we release engine ownership.
+    std::future<void> runtime_success_log;
     std::string runtime_search_error;
-    if (!cyxwiz::runtime::ConfigureActiveRuntimeDllSearchFromEnvironment(
-            runtime_search_error)) {
+    const bool configured = runtime_root.empty()
+        ? cyxwiz::runtime::ConfigureActiveRuntimeDllSearchFromEnvironment(runtime_search_error)
+        : cyxwiz::runtime::ConfigureActiveRuntimeDllSearch(
+              checked_runtime, runtime_search_error, &runtime_success_log);
+    if (!configured) {
         std::cerr << "CyxWiz runtime setup failed: "
                   << runtime_search_error << std::endl;
         return 78;
     }
 #endif
+    const auto runtime_ready = StartupClock::now();
     std::filesystem::path launch_cwd = std::filesystem::current_path();
     SetLaunchCwdEnv(launch_cwd);
 
-    std::filesystem::path exe_dir = cyxwiz::core::ExecutableDirectory();
     // The Engine only reads its own folder. An installed Engine keeps its log,
     // layout and working folder in the user's folders; a development build in
     // its build folder (core/user_folders.h). A stray relative write then
     // lands in the working folder, never in the installed base.
-    const auto run_files = cyxwiz::core::CurrentRunFileLocations();
+    const auto run_files = cyxwiz::core::RunFileLocationsFor(!checked_runtime.runtime_root.empty(), exe_dir);
     std::string working_dir_problem;  // logged once the logger exists
     if (run_files.working_dir.empty()) {
         working_dir_problem = "no user state folder is known";
@@ -245,6 +281,7 @@ int main(int argc, char** argv) {
         instance = instance_lock.Acquire(run_files.log_dir, instance_problem);
     }
     cyxwiz::core::SetEngineInstanceNumber(instance);
+    const auto folders_ready = StartupClock::now();
 
     // Logging: the console, the Console panel and this Engine's log file. Without a
     // writable log folder the Engine still runs and says why it has no file.
@@ -256,7 +293,7 @@ int main(int argc, char** argv) {
             log_file_problem = "no log folder is known";
         } else {
             std::error_code ec;
-            std::filesystem::create_directories(run_files.log_dir, ec);
+            // The instance lock above already prepared this directory.
             // Keep the last five launches (TOFIX159 D7): engine_log.txt is this one,
             // engine_log.1.txt the one before, ... engine_log.4.txt the oldest. A
             // crashed launch's log survives the restart that follows it. A second
@@ -273,13 +310,15 @@ int main(int argc, char** argv) {
                 log_file_problem = ex.what();
             }
         }
-        sinks.push_back(std::make_shared<spdlog::sinks::stdout_color_sink_mt>());
+        sinks.push_back(ConsoleOutput());
         sinks.push_back(std::make_shared<cyxwiz::RuntimeLogSinkMt>(cyxwiz::RuntimeLogStore::Instance()));
 
         auto logger = std::make_shared<spdlog::logger>("cyxwiz", sinks.begin(), sinks.end());
         logger->set_level(spdlog::level::info);
         spdlog::set_default_logger(logger);
-        spdlog::flush_on(spdlog::level::info);
+        // Batch routine startup messages. Warnings and errors are flushed
+        // immediately, and the font builder explicitly flushes before Build.
+        logger->flush_on(spdlog::level::warn);
         // The backend's lines go to the same sinks, at the same level.
         cyxwiz::UseHostLogger(logger);
     } catch (const spdlog::spdlog_ex& ex) {
@@ -338,6 +377,18 @@ int main(int argc, char** argv) {
     } else {
         spdlog::warn("The Engine log is not written to a file ({}): {}", log_path.string(), log_file_problem);
     }
+
+    const auto logging_ready = StartupClock::now();
+    const auto ms = [](auto a, auto b) {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    };
+    spdlog::info("Engine startup (ms): ownership {:.1f}, DLL setup {:.1f}, folders and instance {:.1f}, logging {:.1f}",
+                 ms(started, owned), ms(owned, runtime_ready), ms(runtime_ready, folders_ready),
+                 ms(folders_ready, logging_ready));
+    const bool headless = (argc >= 2 && std::string_view(argv[1]) == "--studio-regression") ||
+                          IsPackageSmokeRequested(argc, argv) || IsExportCodeRequested(argc, argv);
+    if (headless) spdlog::default_logger()->flush_on(spdlog::level::info);
+    spdlog::default_logger()->flush();
 
     const auto qualification_cache =
         cyxwiz::GetRouteQualificationCachePath();
@@ -450,7 +501,12 @@ int main(int argc, char** argv) {
 
     // Create and run application
     try {
+        const auto compute_ready = StartupClock::now();
         CyxWizApp app(argc, argv);
+        const auto window_ready = StartupClock::now();
+        spdlog::default_logger()->flush_on(spdlog::level::info);
+        spdlog::info("Engine initialized (ms): compute {:.1f}, window and fonts {:.1f}, total from main {:.1f}",
+                     ms(logging_ready, compute_ready), ms(compute_ready, window_ready), ms(started, window_ready));
 
         // Initialize plugin system
         {
@@ -468,8 +524,8 @@ int main(int argc, char** argv) {
             // Also when the installed Engine was started directly (a shortcut,
             // a double-click in the install folder): the same add-ons and the
             // same checks as through the bootstrapper.
-            if (const auto runtime_root = cyxwiz::core::InstalledRuntimeRoot(); !runtime_root.empty()) {
-                cyxwiz::plugin::ConfigureInstalledPluginPacks(pm, runtime_root);
+            if (!checked_runtime.runtime_root.empty()) {
+                cyxwiz::plugin::ConfigureInstalledPluginPacks(pm, checked_runtime.runtime_root);
             }
             // Plugins loaded in an earlier session and set to load at startup
             // (TOFIX125 step 2.9); others load from the Plugin Manager.

@@ -293,6 +293,7 @@ bool RunBackendPackRepair(
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    const auto entered = ::GetTickCount64();
     const auto executable_directory = ExecutableDirectory();
     if (executable_directory.empty()) {
         std::cerr << "CyxWiz launch failed: cannot resolve bootstrapper location\n";
@@ -342,9 +343,11 @@ int wmain(int argc, wchar_t** argv) {
             return Fail(runtime_root, "Engine launch is blocked: " + error);
         }
     }
+    const auto locked = ::GetTickCount64();
     if (!cyxwiz::runtime::ResolveActiveRuntime(runtime_root, runtime, error)) {
         return Fail(runtime_root, error);
     }
+    const auto resolved = ::GetTickCount64();
     cyxwiz::runtime::ActiveRuntimeState launched_runtime;
     launched_runtime.runtime_set_id = runtime.runtime_set_id;
     launched_runtime.generation = runtime.generation;
@@ -418,6 +421,7 @@ int wmain(int argc, wchar_t** argv) {
     // Preserve the caller's standard streams so command-line verification and
     // diagnostics emitted by the Engine remain observable through this stable
     // launcher. Engine mode also inherits the shared product-ownership handle.
+    const auto prepared = ::GetTickCount64();
     const BOOL created = ::CreateProcessW(
         launched_executable.c_str(), mutable_command.data(), nullptr, nullptr,
         TRUE, 0, nullptr, working_directory.c_str(), &startup, &process);
@@ -435,7 +439,11 @@ int wmain(int argc, wchar_t** argv) {
                                         : "launched runtime_set=") +
             runtime.runtime_set_id +
             " generation=" + std::to_string(runtime.generation) +
-            " base=" + runtime.base_pack_id);
+            " base=" + runtime.base_pack_id +
+            " setup_ms=" + std::to_string(locked - entered) +
+            " resolve_ms=" + std::to_string(resolved - locked) +
+            " prepare_ms=" + std::to_string(prepared - resolved) +
+            " create_process_ms=" + std::to_string(launched_at - prepared));
 
     // Do not pin this installed launcher while the external manager uninstalls.
     if (installer_mode) {

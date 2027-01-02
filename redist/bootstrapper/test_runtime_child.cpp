@@ -1,5 +1,6 @@
 #include "windows_dll_search.h"
 #include "engine_runtime_ownership.h"
+#include "runtime_layout.h"
 
 #include <cwchar>
 #include <iostream>
@@ -31,13 +32,15 @@ int main() {
         ::ExitProcess(static_cast<UINT>(std::wcstoul(forced_exit.c_str(), nullptr, 0)));
     }
     cyxwiz::runtime::RuntimeOperationLock engine_ownership;
-    if (!EnvironmentValue(L"CYXWIZ_RUNTIME_USE_TOKEN").empty()) {
+    cyxwiz::runtime::ActiveRuntime checked;
+    const bool has_engine_lock = !EnvironmentValue(L"CYXWIZ_RUNTIME_USE_TOKEN").empty();
+    if (has_engine_lock) {
         std::vector<wchar_t> executable(32768);
         const auto length = ::GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
         std::string error;
         if (!length || length >= executable.size() ||
             !cyxwiz::runtime::AcquirePackagedEngineOwnership(std::wstring(executable.data(), length),
-                EnvironmentValue(L"CYXWIZ_ACTIVE_RUNTIME_ROOT"), engine_ownership, error)) {
+                EnvironmentValue(L"CYXWIZ_ACTIVE_RUNTIME_ROOT"), engine_ownership, error, &checked)) {
             std::cerr << "child ownership failed: " << error << '\n';
             return 6;
         }
@@ -68,7 +71,13 @@ int main() {
         return 3;
     }
     std::string error;
-    if (!cyxwiz::runtime::ConfigureActiveRuntimeDllSearchFromEnvironment(error)) {
+    if (has_engine_lock && (checked.runtime_set_id != "set-v1" || checked.generation != 1 ||
+                   checked.base_pack_id != "base-v1" || checked.dll_directories.empty())) return 7;
+    std::future<void> success_log;
+    const bool configured = has_engine_lock
+        ? cyxwiz::runtime::ConfigureActiveRuntimeDllSearch(checked, error, &success_log)
+        : cyxwiz::runtime::ConfigureActiveRuntimeDllSearchFromEnvironment(error);
+    if (!configured) {
         std::cerr << "child could not configure restricted DLL search: " << error << '\n';
         return 4;
     }

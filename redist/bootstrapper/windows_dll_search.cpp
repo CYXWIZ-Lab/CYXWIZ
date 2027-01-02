@@ -30,6 +30,15 @@ bool ConfigureActiveRuntimeDllSearchFromEnvironment(std::string& error) {
         return false;
     }
 
+    return ConfigureActiveRuntimeDllSearch(runtime, error);
+}
+
+bool ConfigureActiveRuntimeDllSearch(const ActiveRuntime& runtime, std::string& error,
+                                     std::future<void>* success_log) {
+    if (runtime.runtime_root.empty() || runtime.dll_directories.empty()) {
+        error = "no validated runtime for engine DLL search";
+        return false;
+    }
     std::lock_guard<std::mutex> lock(g_search_mutex);
     if (!g_directory_cookies.empty()) {
         error = "active runtime DLL search was already configured";
@@ -59,10 +68,22 @@ bool ConfigureActiveRuntimeDllSearchFromEnvironment(std::string& error) {
         }
         g_directory_cookies.push_back(cookie);
     }
-    AppendBootstrapDiagnostic(
-        runtime.runtime_root,
-        "engine DLL search configured for runtime_set=" + runtime.runtime_set_id +
-            " generation=" + std::to_string(runtime.generation));
+    // DLL registration and all errors remain synchronous. Appending to the
+    // package log can stall for seconds on a busy installation drive.
+    const auto record = [root = runtime.runtime_root, id = runtime.runtime_set_id,
+                         generation = runtime.generation] {
+        AppendBootstrapDiagnostic(root, "engine DLL search configured for runtime_set=" +
+                                           id + " generation=" + std::to_string(generation));
+    };
+    if (success_log) {
+        try {
+            *success_log = std::async(std::launch::async, record);
+            return true;
+        } catch (const std::system_error&) {
+            // Fall back to the original write if no worker is available.
+        }
+    }
+    record();
     return true;
 }
 

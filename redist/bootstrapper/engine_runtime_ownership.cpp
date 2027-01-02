@@ -1,11 +1,14 @@
 #include "engine_runtime_ownership.h"
 #include "runtime_layout.h"
 
+#include <utility>
+
 namespace cyxwiz::runtime {
 bool AcquirePackagedEngineOwnership(
     const std::filesystem::path &executable,
     const std::filesystem::path &environment_runtime,
-    RuntimeOperationLock &ownership, std::string &error) {
+    RuntimeOperationLock &ownership, std::string &error, ActiveRuntime *resolved) {
+  if (resolved) *resolved = {};
   std::error_code code;
   const auto actual_executable = std::filesystem::canonical(executable, code);
   if (code) {
@@ -28,6 +31,7 @@ bool AcquirePackagedEngineOwnership(
     error = "This Engine executable is not the active installed package";
     return false;
   }
+  if (resolved) *resolved = std::move(active);
   return true;
 }
 } // namespace cyxwiz::runtime
