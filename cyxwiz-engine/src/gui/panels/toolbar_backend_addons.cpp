@@ -25,9 +25,11 @@
 namespace cyxwiz {
 namespace {
 
-// A button's hover text, with what the action does to other add-ons.
-std::string WithNote(std::string text, const std::string& note) {
-    return note.empty() ? text : text + " " + note;
+// The last button's hover text, with what the action does to other add-ons.
+// Put together only while the pointer is on the button.
+void ActionTooltip(const char* text, const std::string& note) {
+    if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) return;
+    ui::Tooltip(note.empty() ? text : (std::string(text) + " " + note).c_str());
 }
 
 }  // namespace
@@ -108,8 +110,7 @@ void ToolbarPanel::RenderBackendAddOns(
                                                core::EngineInstallerCatalog()));
             }
             if (installer_available) {
-                ui::Tooltip(WithNote("Opens the CyxWiz Installer with this add-on selected.",
-                                     card.needs_note).c_str());
+                ActionTooltip("Opens the CyxWiz Installer with this add-on selected.", card.needs_note);
             }
             action_drawn = true;
         }
@@ -123,8 +124,8 @@ void ToolbarPanel::RenderBackendAddOns(
                                                core::EngineInstallerCatalog()));
             }
             if (installer_available) {
-                ui::Tooltip(WithNote("Opens the CyxWiz Installer with this add-on selected for repair.",
-                                     card.needs_note).c_str());
+                ActionTooltip("Opens the CyxWiz Installer with this add-on selected for repair.",
+                              card.needs_note);
             }
             action_drawn = true;
         }
@@ -139,9 +140,9 @@ void ToolbarPanel::RenderBackendAddOns(
                                                core::EngineInstallerCatalog()));
             }
             if (installer_available) {
-                ui::Tooltip(WithNote("Opens the CyxWiz Installer to confirm. The Engine stops "
-                                     "loading it at its next start.",
-                                     card.uninstall_note).c_str());
+                ActionTooltip("Opens the CyxWiz Installer to confirm. The Engine stops "
+                              "loading it at its next start.",
+                              card.uninstall_note);
             }
             action_drawn = true;
         }

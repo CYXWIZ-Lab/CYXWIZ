@@ -570,31 +570,21 @@ bool IsBuiltForAnotherEngine(const BackendPackManagerRecord &record) {
 const BackendPackManagerRecord *
 OfferedAddOnPack(const std::vector<BackendPackManagerRecord> &records,
                  const std::string &plugin_id) {
-  std::vector<const BackendPackManagerRecord *> candidates;
+  const auto rank = [](const BackendPackManagerRecord &record) {
+    return record.update_available                       ? 0
+           : record.installed && record.active           ? 1
+           : IsBackendPackSelectableForInstaller(record) ? 2
+           : record.delivery_metadata_available          ? 3
+                                                         : 4;
+  };
+  const BackendPackManagerRecord *offered = nullptr;
   for (const auto &record : records) {
     if (IsPluginRecord(record) && record.plugin_id == plugin_id &&
-        !record.installed_for_other_base)
-      candidates.push_back(&record);
+        !record.installed_for_other_base &&
+        (offered == nullptr || rank(record) < rank(*offered)))
+      offered = &record;
   }
-  if (candidates.empty())
-    return nullptr;
-  for (const auto *record : candidates) {
-    if (record->update_available)
-      return record;
-  }
-  for (const auto *record : candidates) {
-    if (record->installed && record->active)
-      return record;
-  }
-  for (const auto *record : candidates) {
-    if (IsBackendPackSelectableForInstaller(*record))
-      return record;
-  }
-  for (const auto *record : candidates) {
-    if (record->delivery_metadata_available)
-      return record;
-  }
-  return candidates.front();
+  return offered;
 }
 
 AddOnNeeds
@@ -750,6 +740,19 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
     const BackendPackInstallerSelection &selection,
     const std::vector<BackendPackManagerRecord> &catalog_records,
     CyxWizInstallerMode mode) {
+  return BuildBackendPackInstallerPlan(
+      selection,
+      ResolveEffectiveSelection(
+          catalog_records,
+          {selection.pack_ids.begin(), selection.pack_ids.end()}, mode),
+      catalog_records, mode);
+}
+
+BackendPackInstallerPlan BuildBackendPackInstallerPlan(
+    const BackendPackInstallerSelection &selection,
+    const EffectiveInstallerSelection &effective,
+    const std::vector<BackendPackManagerRecord> &catalog_records,
+    CyxWizInstallerMode mode) {
   BackendPackInstallerPlan plan;
   if (mode == CyxWizInstallerMode::RecoveryRequired) {
     plan.message = "Recovery is required before this installation can be modified";
@@ -821,8 +824,6 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
   // What the ticks install: with the add-ons they need, in install order.
   const std::set<std::string> ticked(selection.pack_ids.begin(),
                                      selection.pack_ids.end());
-  const auto effective =
-      ResolveEffectiveSelection(catalog_records, ticked, mode);
   if (!effective.blocked.empty()) {
     plan.message = effective.blocked;
     return plan;

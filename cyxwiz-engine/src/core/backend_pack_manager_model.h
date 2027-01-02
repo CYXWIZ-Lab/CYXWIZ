@@ -330,6 +330,15 @@ BackendPackInstallerPlan BuildBackendPackInstallerPlan(
     const std::vector<BackendPackManagerRecord> &catalog_records,
     CyxWizInstallerMode mode = CyxWizInstallerMode::Maintenance);
 
+// The same plan for a caller that has what the ticks install already:
+// effective is ResolveEffectiveSelection of selection.pack_ids for the same
+// records and mode.
+BackendPackInstallerPlan BuildBackendPackInstallerPlan(
+    const BackendPackInstallerSelection &selection,
+    const EffectiveInstallerSelection &effective,
+    const std::vector<BackendPackManagerRecord> &catalog_records,
+    CyxWizInstallerMode mode);
+
 CyxWizInstallLocation ResolveCyxWizInstallLocation(
     std::filesystem::path install_root,
     CyxWizInstallScope scope = CyxWizInstallScope::CurrentUser);

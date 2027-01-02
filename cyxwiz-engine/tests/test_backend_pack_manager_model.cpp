@@ -1241,6 +1241,56 @@ void TestInstallerUninstallsTogether() {
         "One pack alone keeps its message");
 }
 
+// The one of an add-on's packs that its card shows: the update, the installed
+// one, one that can be installed, a deliverable one, any; the first listed of
+// two alike. The records are named by that order.
+void TestOfferedAddOnPack() {
+  std::vector<cyxwiz::BackendPackManagerRecord> packs(5);
+  for (std::size_t index = 0; index < packs.size(); ++index) {
+    packs[index].pack_kind = cyxwiz::BackendPackRecordKind::Plugin;
+    packs[index].plugin_id = "com.example.z-worlds";
+    packs[index].pack_id = std::to_string(index);
+    packs[index].delivery_metadata_available = index < 4;
+  }
+  packs[0].update_available = packs[0].installed = true;
+  packs[1].installed = packs[1].active = true;
+  packs[2].catalog_support = cyxwiz::BackendPackCatalogSupport::Supported;
+  packs[2].compatibility.emplace();
+  packs[2].compatibility->eligibility =
+      cyxwiz::runtime::BackendPackEligibility::Compatible;
+  packs[2].compatibility->install_recommendation = cyxwiz::runtime::
+      BackendPackInstallRecommendation::AvailableAfterVerification;
+  do {
+    std::vector<cyxwiz::BackendPackManagerRecord> listed;
+    for (const auto &pack : packs) {
+      listed.push_back(pack);
+      const auto first = std::min_element(
+          listed.begin(), listed.end(), [](const auto &left, const auto &right) {
+            return left.pack_id < right.pack_id;
+          });
+      const auto *offered =
+          cyxwiz::OfferedAddOnPack(listed, "com.example.z-worlds");
+      Check(offered == &*first, "Offered: pack " + offered->pack_id +
+                                    " instead of " + first->pack_id);
+      auto twice = listed;
+      twice.insert(twice.end(), listed.begin(), listed.end());
+      Check(cyxwiz::OfferedAddOnPack(twice, "com.example.z-worlds") ==
+                &twice[static_cast<std::size_t>(first - listed.begin())],
+            "Of two alike the first listed is offered");
+    }
+  } while (std::next_permutation(packs.begin(), packs.end(),
+                                 [](const auto &left, const auto &right) {
+                                   return left.pack_id < right.pack_id;
+                                 }));
+  auto elsewhere = packs;
+  for (auto &pack : elsewhere)
+    pack.installed_for_other_base = true;
+  Check(cyxwiz::OfferedAddOnPack(elsewhere, "com.example.z-worlds") ==
+                nullptr &&
+            cyxwiz::OfferedAddOnPack(packs, "com.example.other") == nullptr,
+        "Packs for another base, or of another add-on, are no offers");
+}
+
 // The plan installs a needed add-on before the one that needs it, and stops
 // before the second when the first fails.
 void TestPlanInstallsByNeed() {
@@ -1580,6 +1630,7 @@ int main(int argc, char** argv) {
   TestInstallerBaseUpdateExecution();
   TestInstallerAddOnExecution();
   TestInstallerUninstallsTogether();
+  TestOfferedAddOnPack();
   TestPlanInstallsByNeed();
   TestDamagedAddOnRecord();
   std::cout << "Backend pack manager model tests passed\n";

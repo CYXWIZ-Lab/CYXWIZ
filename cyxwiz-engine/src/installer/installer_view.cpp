@@ -582,6 +582,9 @@ void RenderPackRemovalConfirmation(InstallerViewState &state,
     ImGui::OpenPopup(kPopupId);
     state.pack_removal_confirmation_requested = false;
   }
+  // The words are worked out only while they are shown.
+  if (!ImGui::IsPopupOpen(kPopupId))
+    return;
   const auto wording =
       BuildPackRemovalWording(catalog.records, state.pending_pack_removal_id);
   const std::string title = wording.title + kPopupId;
@@ -1027,11 +1030,11 @@ void RenderSummary(InstallerViewState &state,
                    InstallerViewAction &action) {
   const auto selection = ResolveBackendPackInstallerSelection(
       state.choice, catalog.records, SelectedPackIds(state.custom_selection));
-  const auto plan =
-      BuildBackendPackInstallerPlan(selection, catalog.records, catalog.mode);
   const auto effective = ResolveEffectiveSelection(
       catalog.records, {selection.pack_ids.begin(), selection.pack_ids.end()},
       catalog.mode);
+  const auto plan = BuildBackendPackInstallerPlan(
+      selection, effective, catalog.records, catalog.mode);
 
   const bool downloads =
       !plan.pack_ids.empty() || !plan.plugin_pack_ids.empty();
