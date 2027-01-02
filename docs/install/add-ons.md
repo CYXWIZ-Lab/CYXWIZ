@@ -181,6 +181,13 @@ removes the add-on's files and its downloaded package. Your projects are not
 changed. In the Engine, **Uninstall add-on...** opens the installer at that
 confirmation; the Engine stops loading it at its next start.
 
+When an installed add-on needs the one you uninstall, both go. The
+confirmation **Uninstall Robot Worlds?** names them, and **Uninstall both**
+removes the one that needs the other first. When more than two go together,
+the button reads **Uninstall all 3** (or their number). If one cannot be
+removed, the installer stops there and says what is still installed.
+Uninstalling World Editor alone leaves Robot Worlds installed.
+
 ## Limits
 
 - An add-on is built for one CyxWiz Engine/CPU base. A different base shows

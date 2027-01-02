@@ -124,6 +124,56 @@ std::string NeededBy(const std::vector<BackendPackManagerRecord>& records,
     return " (needed by " + JoinWords(Titles(records, plugin_ids)) + ")";
 }
 
+const BackendPackManagerRecord& InstalledAddOn(
+    const std::vector<BackendPackManagerRecord>& records,
+    const std::string& installed_pack_id) {
+    return *std::find_if(records.begin(), records.end(), [&](const auto& record) {
+        return IsAddOn(record) && record.installed &&
+               record.installed_pack_id == installed_pack_id;
+    });
+}
+
+std::string AllOf(std::size_t count) {
+    return count == 2 ? std::string("both") : "all " + std::to_string(count);
+}
+
+// "World Editor needs Robot Worlds, so both are uninstalled". together is
+// PacksUninstalledWith's: the add-on asked for is the last one.
+std::string UninstallTogether(
+    const std::vector<BackendPackManagerRecord>& records,
+    const std::vector<std::string>& together) {
+    std::vector<std::string> needing;
+    for (const auto& pack_id : together) {
+        if (pack_id != together.back()) {
+            needing.push_back(InstalledAddOn(records, pack_id).plugin_id);
+        }
+    }
+    const auto& needed = InstalledAddOn(records, together.back());
+    return NeedWords(Titles(records, needing),
+                     AddOnWordsFor(records, needed.plugin_id).title) +
+           ", so " + AllOf(together.size()) + " are uninstalled";
+}
+
+// One of the add-ons that go together, with what it needs of the others.
+PackRemovalSubject RemovedAddOn(
+    const std::vector<BackendPackManagerRecord>& records,
+    const std::vector<std::string>& together, const std::string& pack_id) {
+    const auto& record = InstalledAddOn(records, pack_id);
+    PackRemovalSubject subject{AddOnWordsFor(records, record.plugin_id).title, {}};
+    if (pack_id == together.back()) return subject;
+    std::vector<std::string> needed;
+    for (const auto& other : together) {
+        const auto& plugin_id = InstalledAddOn(records, other).plugin_id;
+        if (std::find(record.installed_requires.begin(),
+                      record.installed_requires.end(),
+                      plugin_id) != record.installed_requires.end()) {
+            needed.push_back(plugin_id);
+        }
+    }
+    subject.needs = "(needs " + JoinWords(Titles(records, needed)) + ")";
+    return subject;
+}
+
 void AddDetail(std::vector<AddOnDetail>& details, std::string key,
                std::string value) {
     if (!value.empty()) details.emplace_back(std::move(key), std::move(value));
@@ -488,6 +538,13 @@ AddOnCardView BuildCard(const std::string& plugin_id,
         if (!next_blocked.empty()) next = nullptr;
     }
     if (next) record = next;
+    if (installed) {
+        const auto together =
+            PacksUninstalledWith(records, installed->installed_pack_id);
+        if (together.size() > 1) {
+            card.uninstall_note = UninstallTogether(records, together) + ".";
+        }
+    }
 
     card.pack_id = record->pack_id;
     if (installed) card.installed_pack_id = installed->installed_pack_id;
@@ -802,18 +859,38 @@ PackRemovalWording BuildPackRemovalWording(
             return IsAddOn(record) && (record.installed_pack_id == pack_id ||
                                        record.pack_id == pack_id);
         });
+    const auto together = PacksUninstalledWith(records, pack_id);
+    if (add_on != records.end() && together.size() > 1) {
+        const std::string all = AllOf(together.size());
+        PackRemovalWording wording;
+        wording.title =
+            "Uninstall " + AddOnWordsFor(records, add_on->plugin_id).title + "?";
+        wording.body = UninstallTogether(records, together) + ":";
+        // The one asked for first, then those that go with it, the nearest to
+        // it first: the removal order the other way round.
+        for (auto id = together.rbegin(); id != together.rend(); ++id) {
+            wording.subjects.push_back(RemovedAddOn(records, together, *id));
+        }
+        wording.reassurance =
+            "The Engine stops loading them at its next start; your projects are "
+            "not changed. You can install " + all + " again from this installer.";
+        wording.confirm = "Uninstall " + all;
+        wording.keep = "Cancel";
+        return wording;
+    }
     if (add_on != records.end()) {
         return {"Uninstall add-on",
                 "CyxWiz removes this add-on's files and its downloaded "
                 "package. The Engine stops loading it at its next start; your "
                 "projects are not changed.",
-                "Add-on: " + AddOnWordsFor(records, add_on->plugin_id).title,
+                {{"Add-on: " + AddOnWordsFor(records, add_on->plugin_id).title, {}}},
+                {},
                 "Uninstall add-on", "Keep add-on"};
     }
     return {"Uninstall backend component",
             "CyxWiz will deactivate this compute route, remove its versioned "
             "package files, and clear its downloaded package cache.",
-            "Component: " + pack_id, "Uninstall", "Keep component"};
+            {{"Component: " + pack_id, {}}}, {}, "Uninstall", "Keep component"};
 }
 
 }  // namespace cyxwiz

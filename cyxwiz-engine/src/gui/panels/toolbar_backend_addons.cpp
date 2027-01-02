@@ -138,10 +138,10 @@ void ToolbarPanel::RenderBackendAddOns(
                                                 card.installed_pack_id},
                                                core::EngineInstallerCatalog()));
             }
-            if (installer_available && ImGui::IsItemHovered()) {
-                ImGui::SetTooltip(
-                    "Opens the CyxWiz Installer to confirm. The Engine stops loading it at "
-                    "its next start.");
+            if (installer_available) {
+                ui::Tooltip(WithNote("Opens the CyxWiz Installer to confirm. The Engine stops "
+                                     "loading it at its next start.",
+                                     card.uninstall_note).c_str());
             }
             action_drawn = true;
         }

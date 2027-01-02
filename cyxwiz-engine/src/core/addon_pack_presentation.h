@@ -67,6 +67,9 @@ struct AddOnCardView {
     bool can_install = false;        // Engine: Install add-on... (opens the installer)
     bool can_repair = false;         // Engine: Repair add-on... (opens the installer, ticked)
     bool can_uninstall = false;      // Uninstall add-on
+    // The hover text of Uninstall when other add-ons go with this one:
+    // "World Editor needs Robot Worlds, so both are uninstalled."
+    std::string uninstall_note;
     std::vector<AddOnDetail> details;  // every fact, empty values skipped
 };
 
@@ -112,12 +115,23 @@ std::string ResolvePackToSelect(
     const std::vector<BackendPackManagerRecord>& records,
     const std::string& requested, CyxWizInstallerMode mode);
 
+// What an uninstall confirmation names: "Add-on: Simulation (MuJoCo)" or
+// "Component: <pack id>"; of several add-ons that go together, one's name and
+// what it needs of the others: "World Editor", "(needs Robot Worlds)".
+struct PackRemovalSubject {
+    std::string name;
+    std::string needs;  // empty when it needs none of them
+};
+
 // The words of the uninstall confirmation for one pack: an add-on's own
-// wording, or the compute component's.
+// wording, the one for an add-on that others need, or the compute component's.
 struct PackRemovalWording {
     std::string title;
     std::string body;
-    std::string subject;   // "Add-on: Simulation (MuJoCo)" or "Component: <pack id>"
+    // More than one when the add-ons that need this one go with it: the one
+    // asked for, then those.
+    std::vector<PackRemovalSubject> subjects;
+    std::string reassurance;  // after the names; empty when the body says it
     std::string confirm;
     std::string keep;
 };

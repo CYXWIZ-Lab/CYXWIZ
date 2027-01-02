@@ -375,12 +375,15 @@ void RenderAddOnCard(InstallerViewState &state,
   if (!card.files_note.empty())
     ImGui::TextDisabled("%s", card.files_note.c_str());
   ImGui::PopTextWrapPos();
-  if (card.can_uninstall &&
-      cyxwiz::ui::DangerButton("Uninstall add-on", !operation_running,
-                               "Wait for the current change to finish",
-                               cyxwiz::ui::ButtonSize::Regular)) {
-    state.pending_pack_removal_id = card.installed_pack_id;
-    state.pack_removal_confirmation_requested = true;
+  if (card.can_uninstall) {
+    if (cyxwiz::ui::DangerButton("Uninstall add-on", !operation_running,
+                                 "Wait for the current change to finish",
+                                 cyxwiz::ui::ButtonSize::Regular)) {
+      state.pending_pack_removal_id = card.installed_pack_id;
+      state.pack_removal_confirmation_requested = true;
+    }
+    if (!operation_running)
+      cyxwiz::ui::Tooltip(card.uninstall_note.c_str());
   }
   ImGui::Unindent(indent);
   ImGui::EndChild();
@@ -582,26 +585,73 @@ void RenderPackRemovalConfirmation(InstallerViewState &state,
   }
   ImGui::TextWrapped("%s", wording.body.c_str());
   ImGui::Spacing();
-  ImGui::TextDisabled("%s", wording.subject.c_str());
+  const bool together = wording.subjects.size() > 1;
+  for (const auto &subject : wording.subjects) {
+    if (!together) {
+      ImGui::TextDisabled("%s", subject.name.c_str());
+      continue;
+    }
+    ImGui::BulletText("%s", subject.name.c_str());
+    if (!subject.needs.empty()) {
+      ImGui::SameLine();
+      ImGui::TextColored(cyxwiz::ui::CurrentTokens().accent_text, "%s",
+                         subject.needs.c_str());
+    }
+  }
   ImGui::Spacing();
-  const bool can_remove =
-      !operation_running && !state.pending_pack_removal_id.empty();
-  if (cyxwiz::ui::DangerButton(wording.confirm.c_str(), can_remove,
-                               "Wait for the current change to finish",
-                               cyxwiz::ui::ButtonSize::Regular)) {
+  if (!wording.reassurance.empty()) {
+    ImGui::PushStyleColor(ImGuiCol_Text, cyxwiz::ui::CurrentTokens().text_dim);
+    ImGui::TextWrapped("%s", wording.reassurance.c_str());
+    ImGui::PopStyleColor();
+    ImGui::Spacing();
+  }
+  const auto confirm = [&] {
+    const bool can_remove =
+        !operation_running && !state.pending_pack_removal_id.empty();
+    if (!cyxwiz::ui::DangerButton(wording.confirm.c_str(), can_remove,
+                                  "Wait for the current change to finish",
+                                  cyxwiz::ui::ButtonSize::Regular))
+      return;
     action.kind = InstallerViewActionKind::ApplyPlan;
     action.plan.valid = true;
-    action.plan.remove_pack_ids = {state.pending_pack_removal_id};
-    state.custom_selection.erase(state.pending_pack_removal_id);
+    action.plan.remove_pack_ids =
+        PacksUninstalledWith(catalog.records, state.pending_pack_removal_id);
+    // What is uninstalled is not ticked any more, in any version.
+    for (const auto &pack_id : action.plan.remove_pack_ids) {
+      state.custom_selection.erase(pack_id);
+      for (const auto &record : catalog.records) {
+        if (record.installed_pack_id == pack_id)
+          state.custom_selection.erase(record.pack_id);
+      }
+    }
     state.choice = BackendPackInstallChoice::Custom;
     state.pending_pack_removal_id.clear();
     ImGui::CloseCurrentPopup();
-  }
-  ImGui::SameLine();
-  if (cyxwiz::ui::SecondaryButton(wording.keep.c_str(), true, nullptr,
-                                  cyxwiz::ui::ButtonSize::Regular)) {
-    state.pending_pack_removal_id.clear();
-    ImGui::CloseCurrentPopup();
+  };
+  const auto keep = [&] {
+    if (cyxwiz::ui::SecondaryButton(wording.keep.c_str(), true, nullptr,
+                                    cyxwiz::ui::ButtonSize::Regular)) {
+      state.pending_pack_removal_id.clear();
+      ImGui::CloseCurrentPopup();
+    }
+  };
+  if (together) {
+    // Several go: the way back comes first, both at the right edge.
+    constexpr auto kSize = cyxwiz::ui::ButtonSize::Regular;
+    const float width =
+        cyxwiz::ui::ButtonWidth(wording.keep.c_str(), kSize) +
+        ImGui::GetStyle().ItemSpacing.x +
+        cyxwiz::ui::ButtonWidth(wording.confirm.c_str(), kSize);
+    ImGui::SetCursorPosX(
+        ImGui::GetCursorPosX() +
+        std::max(0.0f, ImGui::GetContentRegionAvail().x - width));
+    keep();
+    ImGui::SameLine();
+    confirm();
+  } else {
+    confirm();
+    ImGui::SameLine();
+    keep();
   }
   ImGui::EndPopup();
 }

@@ -68,7 +68,8 @@ struct BackendPackManagerRecord {
   // The plugin ids of the add-ons this plugin pack needs, from its signed
   // manifest. Ids only: the Engine checks the versions at plugin start.
   std::vector<std::string> plugin_requires;
-  // The same for the installed pack, which may be another one than pack_id.
+  // The same for the installed pack, which may be another one than pack_id:
+  // what uninstalling an add-on takes with it follows what is installed.
   std::vector<std::string> installed_requires;
   std::string pack_id;
   std::string installed_pack_id;
@@ -155,6 +156,7 @@ struct BackendPackInstallerPlan {
   // need them: pack id -> the plugin ids of those add-ons
   // (InstallerSelectedPack::needed_by).
   std::map<std::string, std::vector<std::string>> needed_plugin_packs;
+  // In order: an add-on before the one it needs (PacksUninstalledWith).
   std::vector<std::string> remove_pack_ids;
   std::vector<std::string> deactivate_backends;
   std::uint64_t download_size_bytes = 0;
@@ -286,6 +288,14 @@ EffectiveInstallerSelection ResolveEffectiveSelection(
     const std::vector<BackendPackManagerRecord> &records,
     const std::set<std::string> &ticked_pack_ids,
     const BackendPackManagerRecord *base_update = nullptr);
+
+// The packs that go when one installed pack is uninstalled, in the order to
+// remove them: the installed add-ons that need it, through the chain, each
+// before the ones it needs, and the pack itself last. Just the pack itself
+// when nothing needs it, and for a compute pack.
+std::vector<std::string>
+PacksUninstalledWith(const std::vector<BackendPackManagerRecord> &records,
+                     const std::string &installed_pack_id);
 
 // selection.pack_ids are the user's own ticks; the plan takes what they
 // install (ResolveEffectiveSelection).

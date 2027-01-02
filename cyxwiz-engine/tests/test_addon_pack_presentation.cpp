@@ -147,6 +147,16 @@ std::string Detail(const cyxwiz::AddOnCardView& card, const std::string& key) {
     return {};
 }
 
+// What an uninstall confirmation lists, one line each.
+std::string Subjects(const cyxwiz::PackRemovalWording& wording) {
+    std::string lines;
+    for (const auto& subject : wording.subjects) {
+        lines += (lines.empty() ? "" : "\n") + subject.name +
+                 (subject.needs.empty() ? "" : " " + subject.needs);
+    }
+    return lines;
+}
+
 void TestPluginManifestBecomesAnAddOnRecord() {
     const auto records = cyxwiz::BuildBackendPackCatalogRecords(Catalog(), {});
     Check(records.size() == 2, "Fresh install lists the base and the add-on");
@@ -276,7 +286,7 @@ void TestInstalledCard() {
     Check(card.select_disabled_reason == "Installed. Use Uninstall add-on to remove it.",
           "The disabled checkbox's reason is shown on the card");
     const auto wording = cyxwiz::BuildPackRemovalWording(records, kMuJoCoPack);
-    Check(wording.title == "Uninstall add-on" && wording.subject == "Add-on: Simulation (MuJoCo)" &&
+    Check(wording.title == "Uninstall add-on" && Subjects(wording) == "Add-on: Simulation (MuJoCo)" &&
               wording.confirm == "Uninstall add-on" && wording.keep == "Keep add-on" &&
               wording.body.find("compute route") == std::string::npos,
           "The uninstall confirmation speaks of an add-on");
@@ -495,7 +505,7 @@ void TestAddOnWordsComeFromThePack() {
     active.base_pack_id = kBase;
     active.plugins.push_back({kFluidPlugin, kFluidPack});
     const auto installed = cyxwiz::BuildBackendPackCatalogRecords(snapshot, ActiveBase(), active);
-    Check(cyxwiz::BuildPackRemovalWording(installed, kFluidPack).subject == "Add-on: Fluid Lab",
+    Check(Subjects(cyxwiz::BuildPackRemovalWording(installed, kFluidPack)) == "Add-on: Fluid Lab",
           "The uninstall confirmation names the add-on by its own name");
     Check(cyxwiz::SummaryAddOnLines({}, {kFluidPack}, offered) ==
               std::vector<std::string>{"Fluid Lab"},
@@ -542,7 +552,7 @@ void TestAddOnWordsComeFromThePack() {
           "The add-on's words are its newest named pack's: " + words.title);
     Check(fluid_card(InstallerCards(mixed_records, {})).title == "Fluid Lab" &&
               fluid_card(EngineCards(mixed_records)).title == "Fluid Lab" &&
-              cyxwiz::BuildPackRemovalWording(mixed_records, kFluidPack).subject == "Add-on: Fluid Lab" &&
+              Subjects(cyxwiz::BuildPackRemovalWording(mixed_records, kFluidPack)) == "Add-on: Fluid Lab" &&
               cyxwiz::SummaryAddOnLines({}, {kFluidPack}, mixed_records) ==
                   std::vector<std::string>{"Fluid Lab"} &&
               cyxwiz::SummaryAddOnLines({}, {kFluidNext}, mixed_records) ==
@@ -560,7 +570,7 @@ void TestAddOnWordsComeFromThePack() {
     const auto two_name_records = cyxwiz::BuildBackendPackCatalogRecords(two_names, ActiveBase(), active);
     Check(cyxwiz::AddOnWordsFor(two_name_records, kFluidPlugin).title == "Fluid Lab" &&
               fluid_card(InstallerCards(two_name_records, {})).title == "Fluid Lab" &&
-              cyxwiz::BuildPackRemovalWording(two_name_records, kFluidPack).subject == "Add-on: Fluid Lab",
+              Subjects(cyxwiz::BuildPackRemovalWording(two_name_records, kFluidPack)) == "Add-on: Fluid Lab",
           "A renamed add-on shows its newest name");
     // Equal generation times are usual (a release build signs its packs with
     // one): the choice still never follows the order of the list.
@@ -1400,8 +1410,13 @@ void TestNeedsInACircle() {
         AddOnRecords({AddOn(kWorlds, {kEditor}), AddOn(kEditor, {kTools}), AddOn(kTools, {kWorlds})});
     expect(three, kWorlds,
            "Needs itself through the World Editor and Asset Tools add-ons, so it cannot be installed.");
-    // All ticked at once
+    // All ticked at once, and installed by hand: still no hang
     Check(!PlanFor(three, {PackOf(kWorlds), PackOf(kEditor), PackOf(kTools)}).valid, "All three ticked");
+    const AddOns circle{AddOn(kWorlds, {kEditor}), AddOn(kEditor, {kWorlds})};
+    const auto installed = AddOnRecords(circle, circle);
+    Check(cyxwiz::PacksUninstalledWith(installed, PackOf(kWorlds)) ==
+              Lines{PackOf(kEditor), PackOf(kWorlds)},
+          "Uninstalling one of a circle takes the other, and the one asked for last");
 }
 
 // A needed add-on that is there already, or has to be put right first.
@@ -1413,7 +1428,7 @@ void TestNeededAddOnAlreadyInstalled() {
               Card(cards, kEditor).facts.ends_with("Requires: CPU Engine (this release), Robot Worlds"),
           "Nothing comes along when it is installed; the facts still name it");
     Check(Card(cards, kWorlds).status == cyxwiz::AddOnCardStatus::Installed && !Card(cards, kWorlds).held &&
-              Card(cards, kWorlds).held_note.empty(),
+              Card(cards, kWorlds).held_note.empty() && Card(cards, kWorlds).uninstall_note.empty(),
           "An installed add-on is not held by a tick");
     Check(PlanFor(records, {PackOf(kEditor)}).plugin_pack_ids == Lines{PackOf(kEditor)},
           "An installed need is not downloaded again");
@@ -1558,6 +1573,67 @@ void TestBaseUpdateWithNeeds() {
           "One add-on, lost by its need alone");
 }
 
+// Uninstalling an add-on that installed ones need takes them with it.
+void TestUninstallTogether() {
+    const AddOns both{AddOn(kEditor, {kWorlds}), AddOn(kWorlds)};
+    const auto records = AddOnRecords(both, both);
+    Check(cyxwiz::PacksUninstalledWith(records, PackOf(kWorlds)) == Lines{PackOf(kEditor), PackOf(kWorlds)},
+          "The needing add-on goes first");
+    Check(cyxwiz::PacksUninstalledWith(records, PackOf(kEditor)) == Lines{PackOf(kEditor)},
+          "An add-on that none needs goes alone");
+    Check(cyxwiz::PacksUninstalledWith(records, "opencl-v1") == Lines{"opencl-v1"},
+          "So does a compute pack");
+    const auto wording = cyxwiz::BuildPackRemovalWording(records, PackOf(kWorlds));
+    Check(wording.title == "Uninstall Robot Worlds?" &&
+              wording.body == "World Editor needs Robot Worlds, so both are uninstalled:" &&
+              Subjects(wording) == "Robot Worlds\nWorld Editor (needs Robot Worlds)" &&
+              wording.confirm == "Uninstall both" && wording.keep == "Cancel",
+          "The confirmation names both: " + wording.body + "\n" + Subjects(wording));
+    Check(wording.reassurance ==
+              "The Engine stops loading them at its next start; your projects are not changed. You can "
+              "install both again from this installer.",
+          "and what stays: " + wording.reassurance);
+    Check(Card(InstallerCards(records, {}), kWorlds).uninstall_note ==
+                  "World Editor needs Robot Worlds, so both are uninstalled." &&
+              Card(EngineCards(records), kWorlds).uninstall_note ==
+                  Card(InstallerCards(records, {}), kWorlds).uninstall_note &&
+              Card(InstallerCards(records, {}), kEditor).uninstall_note.empty(),
+          "Uninstall says so on hover, in both screens");
+    const auto lone = cyxwiz::BuildPackRemovalWording(records, PackOf(kEditor));
+    Check(lone.title == "Uninstall add-on" && Subjects(lone) == "Add-on: World Editor" &&
+              lone.reassurance.empty(),
+          "A lone add-on keeps its confirmation");
+
+    // Several, one of them through another
+    const AddOns three{AddOn(kTools, {kEditor}), AddOn(kEditor, {kWorlds}), AddOn(kWorlds)};
+    const auto chain = AddOnRecords(three, three);
+    Check(cyxwiz::PacksUninstalledWith(chain, PackOf(kWorlds)) ==
+              Lines{PackOf(kTools), PackOf(kEditor), PackOf(kWorlds)},
+          "Through the chain, each before what it needs");
+    const auto chained = cyxwiz::BuildPackRemovalWording(chain, PackOf(kWorlds));
+    Check(chained.body == "Asset Tools and World Editor need Robot Worlds, so all 3 are uninstalled:" &&
+              Subjects(chained) ==
+                  "Robot Worlds\nWorld Editor (needs Robot Worlds)\nAsset Tools (needs World Editor)" &&
+              chained.confirm == "Uninstall all 3" &&
+              chained.reassurance.ends_with("You can install all 3 again from this installer."),
+          "Three: " + chained.body + "\n" + Subjects(chained));
+    const AddOns four{AddOn(kTools, {kWorlds}), AddOn(kTracks, {kWorlds}), AddOn(kEditor, {kWorlds}),
+                      AddOn(kWorlds)};
+    Check(cyxwiz::BuildPackRemovalWording(AddOnRecords(four, four), PackOf(kWorlds)).body ==
+              "Asset Tools, Track Lab and World Editor need Robot Worlds, so all 4 are uninstalled:",
+          "Four");
+
+    // What counts is the installed pack's need, not the catalog's newer one
+    const auto newer = AddOnRecords({AddOn(kEditor, {kWorlds}, "2"), AddOn(kWorlds)},
+                                    {AddOn(kEditor), AddOn(kWorlds)});
+    Check(cyxwiz::PacksUninstalledWith(newer, PackOf(kWorlds)) == Lines{PackOf(kWorlds)},
+          "An installed version that needs nothing stays");
+    // and it counts when the catalog lists neither any more
+    Check(cyxwiz::PacksUninstalledWith(AddOnRecords({}, both), PackOf(kWorlds)) ==
+              Lines{PackOf(kEditor), PackOf(kWorlds)},
+          "Add-ons the catalog dropped still go together");
+}
+
 }  // namespace
 
 int main() {
@@ -1589,6 +1665,7 @@ int main() {
     TestNeededAddOnAlreadyInstalled();
     TestUpdateWithAnUnmetNeed();
     TestBaseUpdateWithNeeds();
+    TestUninstallTogether();
     std::cout << "test_addon_pack_presentation: all checks passed\n";
     return 0;
 }

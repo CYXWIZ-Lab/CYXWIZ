@@ -662,6 +662,43 @@ EffectiveInstallerSelection ResolveEffectiveSelection(
   return result;
 }
 
+std::vector<std::string>
+PacksUninstalledWith(const std::vector<BackendPackManagerRecord> &records,
+                     const std::string &installed_pack_id) {
+  // The installed add-ons by pack id. Several records may show one (every
+  // catalog pack of an installed add-on names it).
+  std::map<std::string, const BackendPackManagerRecord *> installed;
+  for (const auto &record : records) {
+    if (IsPluginRecord(record) && record.installed)
+      installed.emplace(record.installed_pack_id, &record);
+  }
+  const auto needs = [&](const std::string &pack_id, const std::string &other) {
+    const auto &required = installed.at(pack_id)->installed_requires;
+    return std::find(required.begin(), required.end(),
+                     installed.at(other)->plugin_id) != required.end();
+  };
+  std::set<std::string> needing;
+  if (installed.contains(installed_pack_id)) {
+    std::vector<std::string> open = {installed_pack_id};
+    while (!open.empty()) {
+      const std::string needed = std::move(open.back());
+      open.pop_back();
+      for (const auto &[pack_id, record] : installed) {
+        if (pack_id != installed_pack_id && needs(pack_id, needed) &&
+            needing.insert(pack_id).second)
+          open.push_back(pack_id);
+      }
+    }
+  }
+  auto ordered =
+      InOrder(std::move(needing),
+              [&](const std::string &left, const std::string &right) {
+                return needs(right, left);
+              });
+  ordered.push_back(installed_pack_id);
+  return ordered;
+}
+
 BackendPackInstallerPlan BuildBackendPackInstallerPlan(
     const BackendPackInstallerSelection &selection,
     const std::vector<BackendPackManagerRecord> &catalog_records,

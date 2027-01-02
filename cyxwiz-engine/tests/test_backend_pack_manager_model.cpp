@@ -1191,6 +1191,44 @@ void TestInstallerAddOnExecution() {
         "A damaged add-on goes to the helper's repair, the others to install");
 }
 
+// Add-ons that go together are uninstalled in the plan's order; the first
+// failure ends it and the message says what is still installed.
+void TestInstallerUninstallsTogether() {
+  cyxwiz::BackendPackInstallerPlan plan;
+  plan.remove_pack_ids = {"world-editor-v1", "robot-worlds-v1"};
+  RecordingInstallerPlatform platform;
+  const auto done = cyxwiz::installer::ExecuteInstallerPlan(platform, plan);
+  Check(done.succeeded &&
+            platform.calls == std::vector<std::string>{"remove:world-editor-v1",
+                                                       "remove:robot-worlds-v1"} &&
+            done.message.find("Still installed") == std::string::npos,
+        "Both are uninstalled, the needing add-on first");
+
+  RecordingInstallerPlatform first;
+  first.failing_id = "world-editor-v1";
+  const auto neither = cyxwiz::installer::ExecuteInstallerPlan(first, plan);
+  Check(!neither.succeeded &&
+            first.calls == std::vector<std::string>{"remove:world-editor-v1"} &&
+            neither.message == "world-editor-v1 failed\nStill installed: "
+                               "world-editor-v1 and robot-worlds-v1.",
+        "The first failure stops the rest: " + neither.message);
+
+  RecordingInstallerPlatform second;
+  second.failing_id = "robot-worlds-v1";
+  const auto one_left = cyxwiz::installer::ExecuteInstallerPlan(second, plan);
+  Check(!one_left.succeeded &&
+            one_left.message == "world-editor-v1 completed\nrobot-worlds-v1 "
+                                "failed\nStill installed: robot-worlds-v1.",
+        "The one that remains is named: " + one_left.message);
+
+  plan.remove_pack_ids = {"robot-worlds-v1"};
+  RecordingInstallerPlatform lone;
+  lone.failing_id = "robot-worlds-v1";
+  Check(cyxwiz::installer::ExecuteInstallerPlan(lone, plan).message ==
+            "robot-worlds-v1 failed",
+        "One pack alone keeps its message");
+}
+
 // The plan installs a needed add-on before the one that needs it, and stops
 // before the second when the first fails.
 void TestPlanInstallsByNeed() {
@@ -1461,6 +1499,7 @@ int main(int argc, char** argv) {
   TestInstallerPlanExecution();
   TestInstallerBaseUpdateExecution();
   TestInstallerAddOnExecution();
+  TestInstallerUninstallsTogether();
   TestPlanInstallsByNeed();
   TestDamagedAddOnRecord();
   std::cout << "Backend pack manager model tests passed\n";

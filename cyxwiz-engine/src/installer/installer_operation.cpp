@@ -1,4 +1,5 @@
 #include "installer_operation.h"
+#include "core/join_words.h"
 
 #include <algorithm>
 #include <utility>
@@ -233,7 +234,9 @@ InstallerPlanExecutionResult ExecuteInstallerPlan(
     ++completed_steps;
   }
 
-  for (const auto &pack_id : plan.remove_pack_ids) {
+  for (auto next = plan.remove_pack_ids.begin();
+       next != plan.remove_pack_ids.end(); ++next) {
+    const auto &pack_id = *next;
     Report(observer, completed_steps, total_steps,
            "Uninstalling " + pack_id);
     const auto result = platform.RemovePack(
@@ -242,8 +245,16 @@ InstallerPlanExecutionResult ExecuteInstallerPlan(
                        0, 0, {});
         });
     AppendMessage(batch.message, result.message);
-    if (!result.succeeded)
+    if (!result.succeeded) {
+      // Packs that go together: the one that needs the other goes first, so
+      // what is left still has what it needs.
+      if (plan.remove_pack_ids.size() > 1) {
+        AppendMessage(batch.message,
+                      "Still installed: " +
+                          JoinWords({next, plan.remove_pack_ids.end()}) + ".");
+      }
       return batch;
+    }
     ++completed_steps;
   }
 
