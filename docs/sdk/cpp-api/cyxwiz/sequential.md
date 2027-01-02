@@ -2857,6 +2857,12 @@ LayerNorm without the mean and the shift: its only weight is `gamma`. Several tr
 
   Returns: Map of parameter name -> gradient tensor (empty if no parameters)
 
+- `void ReleaseGradients() override`: Let go of the gradients of the last Backward.
+
+  Called once their reader has taken them, so that the device holds one layer's gradients at a time and not the whole model's: a batch worked through in pieces adds each layer's to a sum right after its Backward. Until the next Backward, which makes them anew, GetGradients has nothing to give: its tensors may be missing, empty or zero. Nothing else changes, neither the parameters nor what Forward kept for Backward.
+
+  A module that keeps its gradients in members drops them here; one that wraps another module calls that module's. The default does nothing: the module still trains, and holds its gradients until the next Backward.
+
 - `bool HasParameters() const override`: Check if module has trainable parameters.
 
 - `std::string GetName() const override`: Get module name for debugging.

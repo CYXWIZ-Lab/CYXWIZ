@@ -252,7 +252,7 @@ int main() {
              {"AttentivePool", "BatchNorm", "BatchNorm2D", "BiGRU", "BiLSTM", "BiRNN", "Conv1D", "Conv2D", "Conv3D", "ConvTranspose2D",
               "CosineDense", "CrossAttention", "CyxTransformerDecoder", "DepthwiseConv2D", "Embedding", "GRU", "GroupNorm",
               "InstanceNorm2D", "LSTM", "LayerNorm", "LearnedPositionalEmbedding", "Linear", "LinearAttention", "MultiHeadAttention",
-              "PReLU", "RNN", "SequenceBatchNorm", "SequenceFeatureFusion", "SequenceSqueezeExcitation", "SqueezeExcitation",
+              "PReLU", "RMSNorm", "RNN", "SequenceBatchNorm", "SequenceFeatureFusion", "SequenceSqueezeExcitation", "SqueezeExcitation",
               "TiedOutputProjection", "TimeDistributedDense", "TransformerDecoder", "TransformerEncoder"})
             Check(checked.count(module) == 1, std::string("no check here has a ") + module);
     } catch (const std::exception& e) {

@@ -339,6 +339,8 @@ std::map<std::string, Tensor> RMSNormModule::GetGradients() {
     return {{"gamma", found->second}};
 }
 
+void RMSNormModule::ReleaseGradients() { layer_->ReleaseGradients(); }
+
 std::string RMSNormModule::GetName() const {
     std::string shape;
     for (const int dimension : normalized_shape_) {
