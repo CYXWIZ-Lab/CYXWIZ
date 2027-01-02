@@ -418,13 +418,14 @@ void NodeEditor::Render() {
     rl_playback_->Render();
 
     navigation_.DrawOutline(*this);
+    // Data Studio waits for a run with the Studio window closed.
+    SyncPipelineExecutionVisualization();
     if (!show_window_) {
         LeaveDashboards();  // their windows are not drawn either
         return;
     }
 
     SyncParameterDrivenPins();
-    SyncPipelineExecutionVisualization();
 
     // Set the editor context for this node editor instance
     ImNodes::EditorContextSet(editor_context_);
