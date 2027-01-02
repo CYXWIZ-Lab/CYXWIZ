@@ -1596,17 +1596,24 @@ public:
         if (module_) cuModuleUnload(module_);
     }
 
-    bool Ensure(int native_device, std::string& failure) {
+    bool Ensure(int native_device, NeuralOp op, std::string& failure) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (ready_) {
-            if (device_ == native_device) return true;
+        if (device_ != -1 && device_ != native_device) {
             failure = "device-resident module is bound to CUDA device " + std::to_string(device_);
             return false;
         }
+        // Attention compiles a separate module per head width and uses its
+        // own scratch. Only bind the context here. A later non-attention
+        // operation still needs the general kernels and cuBLAS handle.
+        const bool attention = op == NeuralOp::AttentionForward || op == NeuralOp::AttentionBackward;
+        if (ready_ || (attention && device_ == native_device)) return true;
+        // Delayed general initialization can run on a different host thread.
         if (cudaSetDevice(native_device) != cudaSuccess || cudaFree(nullptr) != cudaSuccess) {
             failure = "CUDA context for device " + std::to_string(native_device) + " failed";
             return false;
         }
+        device_ = native_device;
+        if (attention) return true;
         int major = 0, minor = 0;
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, native_device);
         cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, native_device);
@@ -1650,15 +1657,18 @@ public:
             cuModuleGetFunction(&ppo_sample_, module_, "cyxwiz_ppo_sample") != CUDA_SUCCESS ||
             cuModuleGetFunction(&ppo_loss_, module_, "cyxwiz_ppo_loss") != CUDA_SUCCESS ||
             cuModuleGetFunction(&ppo_gae_, module_, "cyxwiz_ppo_gae") != CUDA_SUCCESS) {
+            if (module_) cuModuleUnload(module_);
+            module_ = nullptr;
             failure = "device kernel module load failed";
             return false;
         }
         if (cublasCreate(&cublas_) != CUBLAS_STATUS_SUCCESS) {
             cublas_ = nullptr;
+            cuModuleUnload(module_);
+            module_ = nullptr;
             failure = "cuBLAS handle for device-resident ops failed";
             return false;
         }
-        device_ = native_device;
         ready_ = true;
         return true;
     }
@@ -3258,57 +3268,38 @@ private:
                                  NeuralDeviceOpBuffers& buffers) override {
         const NeuralCapability capability = QueryCapability(request);
         if (!capability.supported) return Fail(capability.reason, capability.detail);
-        if (buffers.queue.platform != DeviceType::CUDA || buffers.queue.native_device < 0) {
+        if (!request.device_resident || buffers.queue.platform != DeviceType::CUDA || buffers.queue.native_device < 0) {
             return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
                         "device-resident execution needs a CUDA queue");
         }
-        if (request.op == NeuralOp::AttentionForward || request.op == NeuralOp::AttentionBackward) {
-            std::string failure;
-            if (!device_state_.Ensure(buffers.queue.native_device, failure)) {
-                return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, failure);
-            }
-            return request.op == NeuralOp::AttentionForward ? ExecuteAttentionForward(request, buffers)
-                                                            : ExecuteAttentionBackward(request, buffers);
-        }
-        if (request.op == NeuralOp::AdamStep) {
-            std::string failure;
-            if (!device_state_.Ensure(buffers.queue.native_device, failure)) {
-                return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, failure);
-            }
-            return ExecuteAdamStep(request, buffers);
-        }
-        if (request.op == NeuralOp::PpoSample || request.op == NeuralOp::PpoLoss || request.op == NeuralOp::PpoGae) {
-            std::string failure;
-            if (!device_state_.Ensure(buffers.queue.native_device, failure)) {
-                return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, failure);
-            }
-            return ExecutePpo(request, buffers);
-        }
-        if (request.op == NeuralOp::MlpForward || request.op == NeuralOp::MlpBackward) {
-            std::string failure;
-            if (!device_state_.Ensure(buffers.queue.native_device, failure)) {
-                return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, failure);
-            }
-            return request.op == NeuralOp::MlpForward ? ExecuteMlpForward(request, buffers)
-                                                      : ExecuteMlpBackward(request, buffers);
-        }
-        if (request.op == NeuralOp::Conv2dForward || request.op == NeuralOp::Conv2dBackward) {
-            std::string failure;
-            if (!device_state_.Ensure(buffers.queue.native_device, failure)) {
-                return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, failure);
-            }
-            return request.op == NeuralOp::Conv2dForward ? ExecuteConv2dForward(request, buffers)
-                                                         : ExecuteConv2dBackward(request, buffers);
-        }
-        if (buffers.inputs.size() != 1 || buffers.outputs.size() != 1 ||
-            buffers.inputs[0].elements != request.elements ||
-            buffers.outputs[0].elements != request.elements) {
+        if (request.op == NeuralOp::DeviceProbe &&
+            (buffers.inputs.size() != 1 || buffers.outputs.size() != 1 ||
+             buffers.inputs[0].elements != request.elements ||
+             buffers.outputs[0].elements != request.elements)) {
             return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
                         "device_probe needs one input and one output of request.elements");
         }
         std::string failure;
-        if (!device_state_.Ensure(buffers.queue.native_device, failure)) {
+        if (!device_state_.Ensure(buffers.queue.native_device, request.op, failure)) {
             return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, failure);
+        }
+        if (request.op == NeuralOp::AttentionForward || request.op == NeuralOp::AttentionBackward) {
+            return request.op == NeuralOp::AttentionForward ? ExecuteAttentionForward(request, buffers)
+                                                            : ExecuteAttentionBackward(request, buffers);
+        }
+        if (request.op == NeuralOp::AdamStep) {
+            return ExecuteAdamStep(request, buffers);
+        }
+        if (request.op == NeuralOp::PpoSample || request.op == NeuralOp::PpoLoss || request.op == NeuralOp::PpoGae) {
+            return ExecutePpo(request, buffers);
+        }
+        if (request.op == NeuralOp::MlpForward || request.op == NeuralOp::MlpBackward) {
+            return request.op == NeuralOp::MlpForward ? ExecuteMlpForward(request, buffers)
+                                                      : ExecuteMlpBackward(request, buffers);
+        }
+        if (request.op == NeuralOp::Conv2dForward || request.op == NeuralOp::Conv2dBackward) {
+            return request.op == NeuralOp::Conv2dForward ? ExecuteConv2dForward(request, buffers)
+                                                         : ExecuteConv2dBackward(request, buffers);
         }
         const int n = static_cast<int>(request.elements);
         void* x = buffers.inputs[0].handle;
