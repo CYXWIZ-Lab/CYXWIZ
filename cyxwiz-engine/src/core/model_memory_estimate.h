@@ -24,6 +24,12 @@
 // [heads, steps, steps] weights, and what its provider holds besides is named
 // too.
 //
+// A batch in pieces (PiecesOfBatch) has the rows of one piece in the modules. A
+// stage in the middle keeps the inputs of all of them besides (the first stage's
+// are the batch, on the host). The gradients a step adds up take the place of the
+// modules' own; beside them come, a layer at a time, a piece's gradients and the
+// tensors their sum goes into (ModelStage).
+//
 // It counts live tensors: not the training data, the compute runtime, nor the
 // freed buffers ArrayFire keeps for reuse and gives back when it needs room.
 // What it cannot know is named in `not_counted`, never guessed.
@@ -68,7 +74,7 @@ struct ModelMemoryEstimate {
     uint64_t gradient_bytes = 0;
     uint64_t optimizer_bytes = 0;
     uint64_t state_bytes = 0;
-    uint64_t activation_bytes = 0;       // for the batch
+    uint64_t activation_bytes = 0;       // for the batch, or one piece and the inputs kept of the others
     // Held for a moment on top of them, never both at once
     uint64_t backward_bytes = 0;
     uint64_t optimizer_step_bytes = 0;
@@ -139,9 +145,10 @@ bool ReadModelLayers(const TrainingConfiguration& config, ModelLayers& layers, s
 
 // For the calling thread's ArrayFire device (whether the joint Adam step and a
 // layer's neural provider run there). A stage's is what its own machine holds:
-// its input is what the stage before sends.
-ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelLayers& layers);
-ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelStageRange* stage = nullptr);
+// its input is what the stage before sends. pieces: what a batch is cut by.
+ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelLayers& layers, size_t pieces = 1);
+ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelStageRange* stage = nullptr,
+                                           size_t pieces = 1);
 
 // The new values an optimizer step holds beside the old at its worst
 // (ApplyOptimizerStep, layer by layer). trained: each parameter's name and

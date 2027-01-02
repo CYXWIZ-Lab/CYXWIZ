@@ -16,9 +16,15 @@
 // type, shape and byte count against the stage's shapes (Accepts...). Each
 // stage steps its own optimizer after every batch.
 //
+// A batch may travel in pieces (ModelStage), which Open works out from the whole
+// job, so every stage gives the same number. The forwards of a step's pieces come
+// in order and so do their backwards, one or the other next as they arrive; then
+// one Step. A piece out of turn is refused with the reason.
+//
 // Every call must come from the thread that opened the session: the session
 // holds the run's compute device on it.
 
+#include "model_cut_contract.h"
 #include "model_stage.h"
 #include "optimizer_state_place.h"
 #include "round_training_session.h"
@@ -42,7 +48,7 @@ class ScopedExecutionDeviceContext;
 class GpuRunLease;
 
 struct PipelineStageOptions {
-    ModelStageRange range;
+    ModelStageRange range;  // one of the parts `cut_layers` makes, where several pieces are asked for
     // The run's seed: every stage builds its part of one model from it. It
     // replaces the graph's own model seed.
     uint64_t model_seed = 0;
@@ -54,6 +60,11 @@ struct PipelineStageOptions {
     uint64_t memory_cap_bytes = 0;
     // Auto: this machine decides for its own stage (optimizer_state_place.h).
     OptimizerStateChoice optimizer_state = OptimizerStateChoice::Auto;
+    // What a batch is cut by where the model allows it
+    // (PiecesOfBatch), and for that the first layer of every stage of the job after
+    // the first.
+    size_t pieces = 1;
+    std::vector<size_t> cut_layers = {};
 };
 
 // Where a stage's state goes (SendState). A call that returns false stops it.
@@ -109,20 +120,25 @@ public:
     // The stage's stored values: its own layout, the whole model's names
     const ModelStateLayout& Layout() const { return layout_; }
     int BatchSize() const { return batch_size_; }
+    // What a batch is cut by: the number asked for, or 1 with the reason. Every
+    // piece but a batch's last has RowsPerPiece rows, so its rows may make fewer.
+    size_t Pieces() const { return pieces_.pieces; }
+    const std::string& OnePieceReason() const { return pieces_.one_piece_reason; }
+    size_t RowsPerPiece() const { return stage_->RowsPerPiece(); }
     // The compute device the stage runs on, for people
     const std::string& DeviceName() const { return device_name_; }
 
-    // Why a tensor with this header cannot be what the stage takes; empty
+    // Why a tensor with this header cannot be what the stage takes now; empty
     // when it can. Checked before its bytes are read.
-    //  - input: the activation of a later stage ([rows, InputShape], Float32,
-    //    1 to BatchSize rows);
+    //  - input: the activation of a later stage for the piece that is next
+    //    ([rows, InputShape], Float32, the piece's rows);
     //  - targets: the last stage's ([rows] or [rows, ...], Float32 or Int32,
     //    at most the model output's values a row);
     //  - output gradient: a stage that is not the last, the gradient of its
-    //    last output (that output's shape, Float32).
-    std::string InputProblem(DataType type, const std::vector<size_t>& shape) const;
+    //    output for the piece whose backward is next (that output's shape, Float32).
+    std::string InputProblem(const StagePiece& piece, DataType type, const std::vector<size_t>& shape) const;
     std::string TargetsProblem(DataType type, const std::vector<size_t>& shape, size_t rows) const;
-    std::string OutputGradientProblem(DataType type, const std::vector<size_t>& shape) const;
+    std::string OutputGradientProblem(const StagePiece& piece, DataType type, const std::vector<size_t>& shape) const;
 
     // The first stage: rows for the steps that follow, after the rows given
     // before; trained in this order, one batch a step.
@@ -130,33 +146,42 @@ public:
     // Batches left in the rows given
     uint64_t StepsReady() const;
 
-    // The first stage: the next batch's forward. `output` is the stage's
-    // output, `targets` what the loss reads (as the trainer reads a batch:
-    // TrainingPassBatches). The first stage that is also the last (the whole
-    // model) takes its own targets in LossAndBackward instead.
-    bool ForwardNext(StageTensorBytes& output, StageTensorBytes& targets, RoundFailure& failure);
-    // A later stage that is not the last: the forward of `input`.
-    bool Forward(const StageTensorBytes& input, StageTensorBytes& output, RoundFailure& failure);
+    // The first stage: the forward of the next piece, of the batch in hand or the
+    // next one; `piece` says which. `output` is the stage's output, `targets` what
+    // the loss reads (as the trainer reads a batch: TrainingPassBatches), the
+    // piece's rows of both. The first stage that is also the last (the whole
+    // model) takes its own targets in LossAndBackward instead, which comes
+    // before the next piece.
+    bool ForwardNext(StagePiece& piece, StageTensorBytes& output, StageTensorBytes& targets, RoundFailure& failure);
+    // A later stage that is not the last: the forward of `input`, the piece's.
+    bool Forward(const StagePiece& piece, const StageTensorBytes& input, StageTensorBytes& output, RoundFailure& failure);
     // The last stage: the forward of `input` (none for the whole model: the
-    // batch ForwardNext read), the loss on `targets` and the backward. Gives
-    // the step's loss and, unless it is also the first, the gradient of its
-    // input. A loss that is not a finite number is refused.
-    bool LossAndBackward(const StageTensorBytes* input, const StageTensorBytes* targets, double& loss,
-                         StageTensorBytes* input_gradient, RoundFailure& failure);
+    // piece ForwardNext ran), the loss on `targets` and the backward. Gives the
+    // loss (with the step's last piece the batch's, and the divisor every stage's
+    // last backward takes) and, unless it is also the first, the gradient of its
+    // input. A loss that is not a finite number is refused; a piece that counts
+    // nothing is not, unless the whole batch does.
+    bool LossAndBackward(const StagePiece& piece, const StageTensorBytes* input, const StageTensorBytes* targets,
+                         StageLoss& loss, StageTensorBytes* input_gradient, RoundFailure& failure);
     // A stage that is not the last: the backward from the gradient of its
-    // last output. Gives the gradient of its input unless it is the first.
-    bool Backward(const StageTensorBytes& output_gradient, StageTensorBytes* input_gradient, RoundFailure& failure);
-    // The optimizer step of the last backward's gradients.
+    // output for the piece. Gives the gradient of its input unless it is the
+    // first. `divisor`: with the step's last piece the last stage's
+    // (StageLoss::divisor); not read before.
+    bool Backward(const StagePiece& piece, double divisor, const StageTensorBytes& output_gradient,
+                  StageTensorBytes* input_gradient, RoundFailure& failure);
+    // The optimizer step, after the backward of the step's last piece.
     bool Step(RoundFailure& failure);
 
     // Gives the stage's whole state to `sink`: its values in its layout's
     // order (every tensor, float32), then its optimizer's state as a
     // checkpoint writes it (optimizer/state.bin, checkpoint_payload_io.h). One
     // tensor at a time is in the host's memory, beside an optimizer's state
-    // kept there. False with an empty `error` when the sink stopped it.
+    // kept there. False with an empty `error` when the sink stopped it. Refused
+    // while a step's pieces are on their way: the state is a finished step's.
     bool SendState(const StageStateSink& sink, std::string& error);
     // Puts a state SendState gave into the stage in place of what it holds: its
-    // values, its optimizer's state and the rows it was given. A tensor at a
+    // values, its optimizer's state, the rows it was given and the pieces of a
+    // step in flight, with the gradients they added up. A tensor at a
     // time goes from the source to where the stage keeps it, and the optimizer's
     // old state is let go first, so this holds less than a step does. Unless it
     // is Loaded the stage holds a part of a state: it refuses every forward,
@@ -179,6 +204,8 @@ private:
     PipelineStageSession();
     static bool ToBytes(const Tensor& tensor, StageTensorBytes& out, std::string& error);
     static Tensor FromBytes(const StageTensorBytes& tensor);
+    // The last stage's step on `targets`, which the session keeps.
+    TrainingStepInput StepOn(Tensor targets);
     // Estimates the stage and chooses where its optimizer's state goes; false
     // when it is over the cap either way.
     bool PlaceInMemory(const PipelineStageOptions& options, RoundFailure& failure);
@@ -195,6 +222,7 @@ private:
     std::unique_ptr<ModelStage> stage_;
     ModelStateLayout layout_;
     int batch_size_ = 1;
+    BatchPieces pieces_;
     bool as_built_ = true;
     bool holds_state_ = true;
     uint64_t memory_cap_ = 0;
@@ -206,10 +234,11 @@ private:
     // The first stage's batches, in order: one batcher for each AddRows
     struct Rows;
     std::deque<std::unique_ptr<Rows>> pending_;
-    // The batch of the step in flight (the first stage) and its targets
-    std::unique_ptr<Batch> batch_;
-    TrainingStepInput step_;
-    Tensor last_output_;  // the stage's output of the step in flight
+    TrainingStepInput step_;  // the first stage's batch in hand
+    Tensor targets_;          // the last stage's, of the piece it trains
+    Tensor predictions_;      // the whole model's, until its loss
+    // A stage that is not the last: of the pieces run forward, until their backward
+    std::deque<std::vector<size_t>> output_shapes_;
 };
 
 }  // namespace cyxwiz

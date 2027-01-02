@@ -60,6 +60,15 @@ std::string PipelineRefusal(const PreparedGroupJob& job) {
     return {};
 }
 
+// The stage is one of the parts that the job's cuts make.
+bool IsPartOf(const std::vector<size_t>& cut_layers, const ModelStageRange& range, size_t layers) {
+    std::vector<size_t> starts{0};
+    starts.insert(starts.end(), cut_layers.begin(), cut_layers.end());
+    starts.push_back(layers);
+    const auto first = std::find(starts.begin(), starts.end() - 1, range.first_layer);
+    return first != starts.end() - 1 && first[1] == range.end_layer;
+}
+
 // The compute device and the host's memory, as the optimizer state's place
 // depends on them. The device's free memory is read now, with nothing built.
 OptimizerStateLimits ReadStateLimits(const ExecutionDeviceContext& device, const PipelineStageOptions& options) {
@@ -121,8 +130,7 @@ PipelineStageSession::PipelineStageSession() = default;
 PipelineStageSession::~PipelineStageSession() {
     // The batches and the model go before the device they live on.
     pending_.clear();
-    batch_.reset();
-    last_output_ = Tensor();
+    targets_ = predictions_ = Tensor();
     stage_.reset();
     gpu_lease_.reset();
     device_scope_.reset();
@@ -141,6 +149,13 @@ std::unique_ptr<PipelineStageSession> PipelineStageSession::Open(const GraphTrai
     // Kept a non-negative int like the graph's own.
     config.model_seed = static_cast<int>(options.model_seed & 0x7fffffffu);
     session->batch_size_ = std::max(1, config.batch_size);
+    if (options.pieces > 1 && !IsPartOf(options.cut_layers, options.range, config.layers.size())) {
+        failure = Failure(TrainingFailureKind::Refused, "layers " + std::to_string(options.range.first_layer) + " to " +
+                                                            std::to_string(options.range.end_layer) +
+                                                            " are not a part that the job's cuts make");
+        return nullptr;
+    }
+    session->pieces_ = PiecesOfBatch(config, options.cut_layers, options.pieces);
 
     // The run's device, on this thread, as a training run takes it.
     try {
@@ -164,7 +179,7 @@ std::unique_ptr<PipelineStageSession> PipelineStageSession::Open(const GraphTrai
     // whole model's weights.
     SeedCurrentArrayFireRandomEngine(static_cast<uint64_t>(config.model_seed));
     std::string error;
-    session->stage_ = ModelStage::Build(config, options.range, error, session->job_.labels.get());
+    session->stage_ = ModelStage::Build(config, options.range, error, session->job_.labels.get(), session->pieces_.pieces);
     if (!session->stage_) {
         failure = Failure(TrainingFailureKind::Refused, "this stage cannot be built: " + error);
         return nullptr;
@@ -186,6 +201,12 @@ std::unique_ptr<PipelineStageSession> PipelineStageSession::Open(const GraphTrai
                  options.range.first_layer, options.range.end_layer, config.layers.size(),
                  session->layout_.total_count, session->layout_.hash, ShapeText(session->InputShape()),
                  ShapeText(session->OutputShape()), session->device_name_);
+    if (session->Pieces() > 1) {
+        spdlog::info("Pipeline stage: a batch of {} rows travels in {} pieces of up to {} rows", session->batch_size_,
+                     session->stage_->PiecesOf(static_cast<size_t>(session->batch_size_)), session->RowsPerPiece());
+    } else if (options.pieces > 1) {
+        spdlog::info("Pipeline stage: a batch travels whole, not in {} pieces: {}", options.pieces, session->OnePieceReason());
+    }
     return session;
 }
 
@@ -210,11 +231,13 @@ bool PipelineStageSession::PlaceInMemory(const PipelineStageOptions& options, Ro
         place(ModelMemoryEstimate{});
         return true;
     }
+    const size_t piece_rows = cyxwiz::RowsPerPiece(static_cast<size_t>(batch_size_), Pieces());
+    const std::string in_pieces = Pieces() > 1 ? " in pieces of " + std::to_string(piece_rows) + " rows" : "";
     const auto refuse = [&](const std::string& needs, const std::string& why_not_less) {
         failure = Failure(TrainingFailureKind::OutOfMemory,
                           "layers " + std::to_string(options.range.first_layer) + " to " + std::to_string(options.range.end_layer) +
                               " need " + needs + " of memory to train at batch size " + std::to_string(batch_size_) +
-                              "; this node allows " + MemoryText(memory_cap_) +
+                              in_pieces + "; this node allows " + MemoryText(memory_cap_) +
                               (why_not_less.empty() ? "" : " (the optimizer's state stays on the device: " + why_not_less + ")"));
         return false;
     };
@@ -231,7 +254,7 @@ bool PipelineStageSession::PlaceInMemory(const PipelineStageOptions& options, Ro
             return refuse("over " + MemoryText(memory_cap_) + " for the weights of '" + layer.name + "' alone", {});
         }
     }
-    const ModelMemoryEstimate estimate = EstimateTrainingMemory(config, &options.range);
+    const ModelMemoryEstimate estimate = EstimateTrainingMemory(config, &options.range, Pieces());
     FreeUnusedDeviceMemory();
     if (!estimate.available) {
         const std::string problem = "this stage's memory cannot be estimated: " + estimate.unavailable_reason;
@@ -283,16 +306,19 @@ bool PipelineStageSession::WithinMemoryCap(const char* what, RoundFailure& failu
     return false;
 }
 
-std::string PipelineStageSession::InputProblem(DataType type, const std::vector<size_t>& shape) const {
+std::string PipelineStageSession::InputProblem(const StagePiece& piece, DataType type, const std::vector<size_t>& shape) const {
     if (IsFirst()) return "the first stage takes rows, not an activation";
+    if (const std::string problem = stage_->ForwardProblem(piece); !problem.empty()) return problem;
+    if (const size_t full = stage_->PiecesOf(static_cast<size_t>(batch_size_)); piece.count > full)
+        return "a step of " + std::to_string(piece.count) + " pieces; this job's batches have at most " + std::to_string(full);
     const std::vector<size_t>& sample = InputShape();
-    const bool fits = type == DataType::Float32 && shape.size() == sample.size() + 1 && shape[0] >= 1 &&
-                      shape[0] <= static_cast<size_t>(batch_size_) &&
+    const size_t most = RowsPerPiece(), least = piece.IsLast() ? 1 : most;
+    const bool fits = type == DataType::Float32 && shape.size() == sample.size() + 1 && shape[0] >= least && shape[0] <= most &&
                       std::equal(sample.begin(), sample.end(), shape.begin() + 1);
     if (fits) return {};
-    return "the activation is " + std::string(type == DataType::Float32 ? "float32 " : "not float32, ") +
-           ShapeText(shape) + "; this stage takes float32 [1 to " + std::to_string(batch_size_) + " rows, " +
-           ShapeText(sample).substr(1);
+    return "the activation is " + std::string(type == DataType::Float32 ? "float32 " : "not float32, ") + ShapeText(shape) +
+           "; this stage takes float32 [" + (least == most ? "" : std::to_string(least) + " to ") + std::to_string(most) +
+           " rows, " + ShapeText(sample).substr(1);
 }
 
 std::string PipelineStageSession::TargetsProblem(DataType type, const std::vector<size_t>& shape, size_t rows) const {
@@ -314,12 +340,15 @@ std::string PipelineStageSession::TargetsProblem(DataType type, const std::vecto
     return {};
 }
 
-std::string PipelineStageSession::OutputGradientProblem(DataType type, const std::vector<size_t>& shape) const {
+std::string PipelineStageSession::OutputGradientProblem(const StagePiece& piece, DataType type,
+                                                        const std::vector<size_t>& shape) const {
     if (IsLast()) return "the last stage's backward starts from its loss";
-    if (last_output_.NumElements() == 0) return "a gradient came before the step's forward";
-    if (type == DataType::Float32 && shape == last_output_.Shape()) return {};
+    if (const std::string problem = stage_->BackwardProblem(piece); !problem.empty()) return problem;
+    if (output_shapes_.empty()) return "a gradient came before the step's forward";
+    const std::vector<size_t>& output = output_shapes_.front();
+    if (type == DataType::Float32 && shape == output) return {};
     return "the gradient is " + std::string(type == DataType::Float32 ? "float32 " : "not float32, ") + ShapeText(shape) +
-           "; the stage's output was float32 " + ShapeText(last_output_.Shape());
+           "; the stage's output was float32 " + ShapeText(output);
 }
 
 bool PipelineStageSession::ToBytes(const Tensor& tensor, StageTensorBytes& out, std::string& error) {
@@ -366,6 +395,14 @@ Tensor PipelineStageSession::FromBytes(const StageTensorBytes& tensor) {
     return Tensor(tensor.shape, tensor.bytes.data(), tensor.type);
 }
 
+TrainingStepInput PipelineStageSession::StepOn(Tensor targets) {
+    targets_ = std::move(targets);
+    TrainingStepInput step;
+    step.targets = &targets_;
+    step.size = targets_.Shape()[0];
+    return step;
+}
+
 bool PipelineStageSession::AddRows(const RoundData& data, RoundFailure& failure) {
     if (!IsFirst()) {
         failure = Failure(TrainingFailureKind::Internal, "only the first stage reads rows");
@@ -400,30 +437,46 @@ uint64_t PipelineStageSession::StepsReady() const {
     return steps;
 }
 
-bool PipelineStageSession::ForwardNext(StageTensorBytes& output, StageTensorBytes& targets, RoundFailure& failure) {
+bool PipelineStageSession::ForwardNext(StagePiece& piece, StageTensorBytes& output, StageTensorBytes& targets,
+                                       RoundFailure& failure) {
     if (!IsFirst()) {
         failure = Failure(TrainingFailureKind::Internal, "only the first stage reads rows");
         return false;
     }
     if (!HoldsState(failure)) return false;
-    // The rows of the step before are done with now.
-    while (!pending_.empty() && pending_.front()->left == 0) pending_.pop_front();
-    if (pending_.empty()) {
-        failure = Failure(TrainingFailureKind::DataError, "the stage was given no rows for this step");
-        return false;
-    }
-    Rows& rows = *pending_.front();
     try {
-        if (!rows.pass->Next(step_)) {
-            failure = Failure(TrainingFailureKind::DataError, "the rows ended before their batches did");
-            return false;
+        if (const ModelStage::StepInFlight& step = stage_->InFlight(); step.pieces > 0) {
+            piece = {step.forwards + 1, step.pieces};
+            if (const std::string problem = stage_->ForwardProblem(piece); !problem.empty()) {
+                failure = Failure(TrainingFailureKind::Internal, problem);
+                return false;
+            }
+        } else {
+            // The rows of the step before are done with now.
+            while (!pending_.empty() && pending_.front()->left == 0) pending_.pop_front();
+            if (pending_.empty()) {
+                failure = Failure(TrainingFailureKind::DataError, "the stage was given no rows for this step");
+                return false;
+            }
+            Rows& rows = *pending_.front();
+            if (!rows.pass->Next(step_)) {
+                failure = Failure(TrainingFailureKind::DataError, "the rows ended before their batches did");
+                return false;
+            }
+            --rows.left;
+            piece = {1, stage_->PiecesOf(step_.size)};
+            output_shapes_.clear();
         }
-        --rows.left;
-        last_output_ = stage_->ForwardBatch(*step_.batch);
+        Tensor result = stage_->ForwardBatch(*step_.batch, piece);
         if (!WithinMemoryCap("a forward", failure)) return false;
-        if (IsLast()) return true;  // the whole model: its loss comes next, on its own targets
+        if (IsLast()) {  // the whole model: its loss comes next, on its own targets
+            predictions_ = std::move(result);
+            return true;
+        }
+        output_shapes_.push_back(result.Shape());
         std::string error;
-        if (!ToBytes(last_output_, output, error) || !ToBytes(*step_.targets, targets, error)) {
+        if (!ToBytes(result, output, error) ||
+            !ToBytes(piece.count == 1 ? *step_.targets : stage_->RowsOf(*step_.targets, piece), targets, error)) {
             failure = Failure(TrainingFailureKind::Internal, error);
             return false;
         }
@@ -434,18 +487,21 @@ bool PipelineStageSession::ForwardNext(StageTensorBytes& output, StageTensorByte
     return true;
 }
 
-bool PipelineStageSession::Forward(const StageTensorBytes& input, StageTensorBytes& output, RoundFailure& failure) {
-    if (const std::string problem = InputProblem(input.type, input.shape); !problem.empty() || IsLast()) {
+bool PipelineStageSession::Forward(const StagePiece& piece, const StageTensorBytes& input, StageTensorBytes& output,
+                                   RoundFailure& failure) {
+    if (const std::string problem = InputProblem(piece, input.type, input.shape); !problem.empty() || IsLast()) {
         failure = Failure(TrainingFailureKind::Internal, problem.empty() ? "the last stage's forward comes with its loss" : problem);
         return false;
     }
     if (!HoldsState(failure)) return false;
     as_built_ = false;
     try {
-        last_output_ = stage_->Forward(FromBytes(input));
+        if (piece.index == 1) output_shapes_.clear();
+        const Tensor result = stage_->Forward(FromBytes(input), piece);
         if (!WithinMemoryCap("a forward", failure)) return false;
+        output_shapes_.push_back(result.Shape());
         std::string error;
-        if (!ToBytes(last_output_, output, error)) {
+        if (!ToBytes(result, output, error)) {
             failure = Failure(TrainingFailureKind::Internal, error);
             return false;
         }
@@ -456,7 +512,8 @@ bool PipelineStageSession::Forward(const StageTensorBytes& input, StageTensorByt
     return true;
 }
 
-bool PipelineStageSession::LossAndBackward(const StageTensorBytes* input, const StageTensorBytes* targets, double& loss,
+bool PipelineStageSession::LossAndBackward(const StagePiece& piece, const StageTensorBytes* input,
+                                           const StageTensorBytes* targets, StageLoss& loss,
                                            StageTensorBytes* input_gradient, RoundFailure& failure) {
     if (!IsLast()) {
         failure = Failure(TrainingFailureKind::Internal, "only the last stage owns the loss");
@@ -465,32 +522,29 @@ bool PipelineStageSession::LossAndBackward(const StageTensorBytes* input, const 
     if (!HoldsState(failure)) return false;
     as_built_ = false;
     try {
+        TrainingStepInput step;
         if (!IsFirst()) {
             if (!input || !targets) {
                 failure = Failure(TrainingFailureKind::Internal, "the last stage needs the activation and the targets");
                 return false;
             }
-            std::string problem = InputProblem(input->type, input->shape);
+            std::string problem = InputProblem(piece, input->type, input->shape);
             if (problem.empty()) problem = TargetsProblem(targets->type, targets->shape, input->shape[0]);
             if (!problem.empty()) {
                 failure = Failure(TrainingFailureKind::Internal, problem);
                 return false;
             }
-            last_output_ = stage_->Forward(FromBytes(*input));
-            batch_ = std::make_unique<Batch>();
-            batch_->labels = FromBytes(*targets);
-            batch_->size = input->shape[0];
-            step_ = TrainingStepInput{};
-            step_.batch = batch_.get();
-            step_.targets = &batch_->labels;
-            step_.size = batch_->size;
+            predictions_ = stage_->Forward(FromBytes(*input), piece);
+            step = StepOn(FromBytes(*targets));
         } else if (!step_.batch) {
             failure = Failure(TrainingFailureKind::Internal, "the loss came before the step's forward");
             return false;
+        } else {
+            step = piece.count == 1 ? step_ : StepOn(stage_->RowsOf(*step_.targets, piece));
         }
-        const ModelStage::LossBackward result = stage_->LossAndBackward(last_output_, step_);
-        loss = static_cast<double>(result.loss.ReadData<float>()[0]);
-        if (!std::isfinite(loss)) {
+        const ModelStage::LossBackward result = stage_->LossAndBackward(predictions_, step, piece);
+        loss = result.loss;
+        if (!std::isfinite(loss.sum) || (piece.IsLast() && !std::isfinite(loss.batch_loss))) {
             failure = Failure(TrainingFailureKind::Internal, "the loss is not a finite number");
             return false;
         }
@@ -509,14 +563,15 @@ bool PipelineStageSession::LossAndBackward(const StageTensorBytes* input, const 
     return true;
 }
 
-bool PipelineStageSession::Backward(const StageTensorBytes& output_gradient, StageTensorBytes* input_gradient,
-                                    RoundFailure& failure) {
-    if (const std::string problem = OutputGradientProblem(output_gradient.type, output_gradient.shape); !problem.empty()) {
+bool PipelineStageSession::Backward(const StagePiece& piece, double divisor, const StageTensorBytes& output_gradient,
+                                    StageTensorBytes* input_gradient, RoundFailure& failure) {
+    if (const std::string problem = OutputGradientProblem(piece, output_gradient.type, output_gradient.shape); !problem.empty()) {
         failure = Failure(TrainingFailureKind::Internal, problem);
         return false;
     }
     try {
-        const Tensor gradient = stage_->Backward(FromBytes(output_gradient));
+        const Tensor gradient = stage_->Backward(FromBytes(output_gradient), piece, divisor);
+        output_shapes_.pop_front();
         if (!WithinMemoryCap("a backward", failure)) return false;
         if (!IsFirst() && input_gradient) {
             std::string error;
@@ -548,6 +603,10 @@ bool PipelineStageSession::SendState(const StageStateSink& sink, std::string& er
         error = failure.text;
         return false;
     }
+    if (const ModelStage::StepInFlight& step = stage_->InFlight(); step.pieces > 0) {
+        error = "the stage is in the middle of a step of " + std::to_string(step.pieces) + " pieces: its state is the finished step's";
+        return false;
+    }
     // What the step kept for reuse makes room for the copies.
     FreeUnusedDeviceMemory();
     // The optimizer's size is known before any of the state is read; its
@@ -575,9 +634,10 @@ StageLoad PipelineStageSession::LoadState(const StageStateSource& source, RoundF
     holds_state_ = false;
     as_built_ = false;
     pending_.clear();
-    batch_.reset();
+    stage_->DropStepInFlight();
     step_ = TrainingStepInput{};
-    last_output_ = Tensor();
+    targets_ = predictions_ = Tensor();
+    output_shapes_.clear();
     bool over_cap = false;
     const auto within_cap = [&](std::string& error) {
         over_cap = !WithinMemoryCap("taking a tensor of its state", failure);

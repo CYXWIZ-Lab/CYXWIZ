@@ -321,7 +321,7 @@ uint64_t LayerByLayerStepBytes(const std::map<std::string, uint64_t>& trained, s
     return peak;
 }
 
-ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelLayers& layers) try {
+ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelLayers& layers, size_t pieces) try {
     ModelMemoryEstimate out;
     if (!layers.contract) {
         out.unavailable_reason = layers.no_contract;
@@ -335,11 +335,18 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     const ModelCutContract& contract = *layers.contract;
     out.batch_size = (std::max)(1, config.batch_size);
     const uint64_t batch = static_cast<uint64_t>(out.batch_size);
+    const uint64_t rows = RowsPerPiece(static_cast<size_t>(batch), (std::max<size_t>)(1, pieces));  // in the modules at once
+    const bool keeps_replaced = af::getActiveBackend() == AF_BACKEND_CPU;
 
     std::map<std::string, uint64_t> trained;  // bytes by name, in the step's order
     out.optimizer_tensors_per_parameter = optimizer->StateTensorsPerParameter();
     const bool host_state = optimizer->SetStateInHostMemory(true, out.no_host_state);
     uint64_t frozen_elements = 0, largest_tensor = 0, muon_workspace = 0;
+    struct LayerGradients {
+        uint64_t elements = 0;            // its modules make these
+        uint64_t added = 0, largest = 0;  // those that go into the step's sums
+    };
+    std::map<std::string, LayerGradients> layer_gradients;  // by module
     for (const CutState& tensor : layers.state) {
         const auto limit = (std::numeric_limits<uint64_t>::max)();
         if (!tensor.shape || tensor.shape->empty()) {
@@ -388,7 +395,15 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
             if (host_state && count * kFloat >= Optimizer::kHostStateBytes) out.host_state_bytes += elements * copies * kFloat;
         }
         if (tensor.role == ModelStateRole::Frozen) frozen_elements += count;
-        if (tensor.role != ModelStateRole::Statistic) largest_tensor = (std::max)(largest_tensor, count);
+        if (tensor.role != ModelStateRole::Statistic) {
+            largest_tensor = (std::max)(largest_tensor, count);
+            LayerGradients& layer = layer_gradients[tensor.name.substr(0, tensor.name.find('.'))];
+            layer.elements += count;
+            if (trains) {
+                layer.added += count;
+                layer.largest = (std::max)(layer.largest, count);
+            }
+        }
     }
 
     const Outputs outputs = OutputsOf(config, layers);
@@ -409,7 +424,11 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     out.parameter_bytes = out.trained_elements * kFloat;
     out.gradient_bytes = (out.trained_elements + frozen_elements) * kFloat;
     out.state_bytes = out.state_elements * kFloat;
-    out.activation_bytes = MemoryProduct(MemoryProduct(out.activation_elements_per_sample, batch), kFloat);
+    out.activation_bytes = MemoryProduct(MemoryProduct(out.activation_elements_per_sample, rows), kFloat);
+    if (layers.first_layer > 0 && layers.end_layer < config.layers.size()) {
+        out.activation_bytes =
+            MemorySum(out.activation_bytes, MemoryProduct(MemoryProduct(outputs.input, batch - rows), kFloat));
+    }
     out.checkpoint_bytes = MemoryProduct(largest_tensor, 2 * kFloat);
 
     // A tensor's new gradient is made beside its last one, a recurrent level's
@@ -417,8 +436,17 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     // holds a gradient of its own for it until the Embedding's backward adds
     // the two.
     // Only the current pass's gradients coexist with a looped block's running sum.
-    const auto new_gradients = MemorySum((std::max)(largest_tensor, held.gradient_sums), held.pass_gradients);
-    const auto backward = MemorySum(MemoryProduct(out.backward_elements_per_sample, batch), new_gradients);
+    uint64_t beside_the_last = (std::max)(largest_tensor, held.gradient_sums);
+    if (rows < batch) {
+        // A layer's gradients are its own until all are made; then each goes into
+        // its sum. The CPU's queue keeps the old sums until the layer is done.
+        for (const auto& [name, layer] : layer_gradients) {
+            const uint64_t adding = keeps_replaced ? layer.added : layer.largest;
+            beside_the_last = (std::max)(beside_the_last, MemorySum(layer.elements, (std::max)(adding, held.gradient_sums)));
+        }
+    }
+    const auto new_gradients = MemorySum(beside_the_last, held.pass_gradients);
+    const auto backward = MemorySum(MemoryProduct(out.backward_elements_per_sample, rows), new_gradients);
     out.backward_bytes = MemorySum(MemoryProduct(backward, kFloat), held.provider_bytes);
     size_t first_unit = 0, end_unit = contract.units.size();
     if (layers.first_layer > 0 || layers.end_layer < config.layers.size()) {
@@ -443,7 +471,6 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     const bool in_turn =
         config.optimizer_type == gui::NodeType::Adam || config.optimizer_type == gui::NodeType::AdamW;
     out.optimizer_step_bytes = MemorySum(out.optimizer_step_bytes, muon_workspace);
-    const bool keeps_replaced = af::getActiveBackend() == AF_BACKEND_CPU;
     // The joint step would hold the whole state on the device: never then
     if (host_state)
         out.host_state_step_bytes = MemorySum(
@@ -478,10 +505,10 @@ ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, 
     return unavailable;
 }
 
-ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelStageRange* stage) {
+ModelMemoryEstimate EstimateTrainingMemory(const TrainingConfiguration& config, const ModelStageRange* stage, size_t pieces) {
     ModelLayers layers;
     std::string error;
-    if (ReadModelLayers(config, layers, error, stage)) return EstimateTrainingMemory(config, layers);
+    if (ReadModelLayers(config, layers, error, stage)) return EstimateTrainingMemory(config, layers, pieces);
     ModelMemoryEstimate out;
     out.unavailable_reason = error;
     return out;

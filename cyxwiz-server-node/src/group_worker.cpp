@@ -1008,23 +1008,24 @@ private:
 
     // The first stage: the next batch's forward, on to the next stage.
     Step SendForward(StageStream& stream, StageRun& run) {
+        StagePiece piece;  // the whole batch: this worker asks for one
         StageTensorBytes output, targets;
         RoundFailure failure;
         const auto started = Clock::now();
-        if (!stage_->ForwardNext(output, targets, failure)) return Fail(ReasonOf(failure.kind), failure.text);
+        if (!stage_->ForwardNext(piece, output, targets, failure)) return Fail(ReasonOf(failure.kind), failure.text);
         const double forward_seconds = std::chrono::duration<double>(Clock::now() - started).count();
         run.in_flight = true;
         run.step = run.next_step++;
         if (stage_->IsLast()) {
             // The whole model in one stage: its loss and backward here.
             const auto loss_started = Clock::now();
-            double loss = 0.0;
-            if (!stage_->LossAndBackward(nullptr, nullptr, loss, nullptr, failure)) return Fail(ReasonOf(failure.kind), failure.text);
+            StageLoss loss;
+            if (!stage_->LossAndBackward(piece, nullptr, nullptr, loss, nullptr, failure)) return Fail(ReasonOf(failure.kind), failure.text);
             if (!stage_->Step(failure)) return Fail(ReasonOf(failure.kind), failure.text);
             pb::StageMessage message;
             pb::StageBackward* backward = message.mutable_backward();
             backward->set_step(run.step);
-            backward->set_loss(loss);
+            backward->set_loss(loss.batch_loss);
             backward->set_compute_seconds(forward_seconds + std::chrono::duration<double>(Clock::now() - loss_started).count());
             if (!stream.Write(message)) return FinishLink(stream, "send the step's loss");
             return Step::Ok;  // the coordinator answers with the step's flags (no gradient)
@@ -1051,10 +1052,11 @@ private:
                         "the coordinator sent step " + std::to_string(forward.step()) + "'s activation; this stage expects step " +
                             std::to_string(run.steps + 1));
         }
+        const StagePiece piece;  // the whole batch: this worker asks for one
         StageTensorBytes input, targets;
         uint64_t input_bytes = 0, target_bytes = 0;
         std::string problem = TensorFrom(forward.output(), kMaxStepBytes, input.type, input.shape, input_bytes);
-        if (problem.empty()) problem = stage_->InputProblem(input.type, input.shape);
+        if (problem.empty()) problem = stage_->InputProblem(piece, input.type, input.shape);
         if (problem.empty()) problem = TensorFrom(forward.targets(), kMaxStepBytes, targets.type, targets.shape, target_bytes);
         if (problem.empty() && stage_->IsLast()) problem = stage_->TargetsProblem(targets.type, targets.shape, input.shape[0]);
         if (problem.empty() && forward.bytes() != input_bytes + target_bytes) {
@@ -1073,7 +1075,7 @@ private:
         const auto started = Clock::now();
         if (!stage_->IsLast()) {
             StageTensorBytes output;
-            if (!stage_->Forward(input, output, failure)) return Fail(ReasonOf(failure.kind), failure.text);
+            if (!stage_->Forward(piece, input, output, failure)) return Fail(ReasonOf(failure.kind), failure.text);
             pb::StageMessage message;
             pb::StageForward* next = message.mutable_forward();
             next->set_step(forward.step());
@@ -1087,20 +1089,20 @@ private:
             }
             return Step::Ok;
         }
-        double loss = 0.0;
+        StageLoss loss;
         StageTensorBytes gradient;
-        if (!stage_->LossAndBackward(&input, &targets, loss, &gradient, failure)) return Fail(ReasonOf(failure.kind), failure.text);
+        if (!stage_->LossAndBackward(piece, &input, &targets, loss, &gradient, failure)) return Fail(ReasonOf(failure.kind), failure.text);
         pb::StageMessage message;
         pb::StageBackward* backward = message.mutable_backward();
         backward->set_step(forward.step());
         PutTensor(gradient, *backward->mutable_gradient());
         backward->set_bytes(gradient.bytes.size());
-        backward->set_loss(loss);
+        backward->set_loss(loss.batch_loss);
         backward->set_compute_seconds(std::chrono::duration<double>(Clock::now() - started).count());
         if (!stream.Write(message) || !WritePieces(stream, gradient.bytes)) return FinishLink(stream, "send the step's gradient");
         // The optimizer step while the gradient travels back.
         if (!stage_->Step(failure)) return Fail(ReasonOf(failure.kind), failure.text);
-        Stepped(run, forward.step(), loss, true);
+        Stepped(run, forward.step(), loss.batch_loss, true);
         if (forward.checkpoint()) return SendCheckpoint(stream, forward.step());
         return Step::Ok;
     }
@@ -1122,16 +1124,17 @@ private:
             if (backward.checkpoint()) return SendCheckpoint(stream, backward.step());
             return Step::Ok;
         } else {
+            const StagePiece piece;  // the whole batch: this worker asks for one
             StageTensorBytes gradient;
             uint64_t bytes = 0;
             std::string problem = TensorFrom(backward.gradient(), kMaxStepBytes, gradient.type, gradient.shape, bytes);
-            if (problem.empty()) problem = stage_->OutputGradientProblem(gradient.type, gradient.shape);
+            if (problem.empty()) problem = stage_->OutputGradientProblem(piece, gradient.type, gradient.shape);
             if (problem.empty() && backward.bytes() != bytes) problem = "the gradient's bytes do not match its shape";
             if (!problem.empty()) return Fail(pb::LeaveRequest::REASON_TRAINING_ERROR, "step " + std::to_string(backward.step()) + ": " + problem);
             if (const Step read = ReadPieces(stream, bytes, gradient.bytes, "read the step's gradient"); read != Step::Ok) return read;
             RoundFailure failure;
             StageTensorBytes before;
-            if (!stage_->Backward(gradient, stage_->IsFirst() ? nullptr : &before, failure)) return Fail(ReasonOf(failure.kind), failure.text);
+            if (!stage_->Backward(piece, 1.0, gradient, stage_->IsFirst() ? nullptr : &before, failure)) return Fail(ReasonOf(failure.kind), failure.text);
             if (!stage_->IsFirst()) {
                 pb::StageMessage message;
                 pb::StageBackward* back = message.mutable_backward();
